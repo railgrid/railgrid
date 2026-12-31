@@ -291,13 +291,12 @@ func (responsesWire) call(ctx context.Context, c *http.Client, s resolve.Setting
 	for _, p := range ordered {
 		out.ToolCalls = append(out.ToolCalls, p.call)
 	}
-	if !incomplete {
-		switch {
-		case refused:
-			out.StopReason = StopReasonRefusal
-		case len(out.ToolCalls) > 0:
+	if refused {
+		out.StopReason = StopReasonRefusal
+	} else if !incomplete {
+		if len(out.ToolCalls) > 0 {
 			out.StopReason = StopReasonToolUse
-		default:
+		} else {
 			out.StopReason = StopReasonEndTurn
 		}
 	}

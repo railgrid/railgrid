@@ -995,6 +995,14 @@ func TestChatStopReasons(t *testing.T) {
 			want: StopReasonEndTurn,
 		},
 		{
+			name: "negative choice index ignored",
+			chunks: []string{
+				`{"choices":[{"index":0,"delta":{"content":"a"},"finish_reason":"stop"},{"index":-1,"delta":{"content":"neg"},"finish_reason":"content_filter"}]}`,
+				`[DONE]`,
+			},
+			want: StopReasonEndTurn,
+		},
+		{
 			name: "stop with tool_calls normalizes to tool_use",
 			chunks: []string{
 				`{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"c1","function":{"name":"look","arguments":"{}"}}]}}]}`,
@@ -1051,8 +1059,8 @@ func TestChatStopReasons(t *testing.T) {
 			if resp.StopReason != tc.want {
 				t.Fatalf("StopReason = %q, want %q", resp.StopReason, tc.want)
 			}
-			if tc.name == "choice index > 0 ignored" && resp.Content != "a" {
-				t.Fatalf("Content = %q, want %q (choice 1 should be ignored)", resp.Content, "a")
+			if (tc.name == "choice index > 0 ignored" || tc.name == "negative choice index ignored") && resp.Content != "a" {
+				t.Fatalf("Content = %q, want %q (non-zero choice should be ignored)", resp.Content, "a")
 			}
 			if tc.name == "structured delta.refusal with finish_reason stop maps to refusal" && (resp.Content != "I cannot comply." || streamed.String() != "I cannot comply.") {
 				t.Fatalf("refusal content=%q streamed=%q", resp.Content, streamed.String())
@@ -1149,6 +1157,14 @@ func TestResponsesStopReasons(t *testing.T) {
 			},
 			want: StopReasonRefusal,
 		},
+		{
+			name: "refusal delta with incomplete max_output_tokens stays refusal",
+			events: []string{
+				`{"type":"response.refusal.delta","item_id":"m1","output_index":0,"content_index":0,"delta":"I cannot help with"}`,
+				`{"type":"response.incomplete","response":{"incomplete_details":{"reason":"max_output_tokens"}}}`,
+			},
+			want: StopReasonRefusal,
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := &fake{replies: []func(http.ResponseWriter){sse(tc.events...)}}
@@ -1179,6 +1195,10 @@ func TestResponsesStopReasons(t *testing.T) {
 				}
 			case "refusal content part on output_item.done only":
 				if resp.Content != "Blocked." || streamed.String() != "Blocked." {
+					t.Fatalf("refusal content=%q streamed=%q", resp.Content, streamed.String())
+				}
+			case "refusal delta with incomplete max_output_tokens stays refusal":
+				if resp.Content != "I cannot help with" || streamed.String() != "I cannot help with" {
 					t.Fatalf("refusal content=%q streamed=%q", resp.Content, streamed.String())
 				}
 			}
@@ -1436,5 +1456,8 @@ func TestModelMetrics(t *testing.T) {
 	}
 	if p, w := metricLabels(resolve.Settings{Type: aiv1alpha1.ModelProviderType("custom-high-cardinality-name")}); p != "unknown" || w != "chat" {
 		t.Fatalf("metricLabels(unknown) = (%q, %q), want (unknown, chat)", p, w)
+	}
+	if p, w := metricLabels(resolve.Settings{Type: aiv1alpha1.ModelProviderOpenAI, Wire: aiv1alpha1.ModelWire("custom-wire")}); p != "openai" || w != "unknown" {
+		t.Fatalf("metricLabels(unknown wire) = (%q, %q), want (openai, unknown)", p, w)
 	}
 }

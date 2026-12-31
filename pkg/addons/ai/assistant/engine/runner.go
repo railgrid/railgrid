@@ -123,7 +123,7 @@ func (e *Engine) launchWith(ctx context.Context, turn assistant.Turn, decision *
 		leased.Status, leased.FinishedAt, leased.RunningSince = assistant.TurnFailed, time.Now(), time.Time{}
 		leased.Error = mustJSON(map[string]string{"message": fmt.Sprintf("the turn cannot be resumed: %v", err)})
 		if _, uerr := e.cfg.Store.UpdateTurn(ctx, leased); uerr == nil {
-			recordTurnMetric(ck.Runtime, leased.Status, turnDuration(leased))
+			recordTurnMetric(e.runtimeLabel(ck.Runtime), leased.Status, turnDuration(leased))
 		}
 		release()
 		return assistant.Turn{}, false, err
@@ -428,6 +428,15 @@ func (r *runner) runtimeOf() runtime.Runtime {
 	return r.rt
 }
 
+// runtimeLabel normalizes a runtime name against the engine's registered
+// runtimes so Prometheus labels stay bounded to known runtimes or "unknown".
+func (e *Engine) runtimeLabel(name string) string {
+	if name == "" || e == nil || e.cfg.Runtimes[name] == nil {
+		return "unknown"
+	}
+	return name
+}
+
 func (r *runner) runtimeName() string {
 	r.mu.Lock()
 	name := r.ck.Runtime
@@ -436,15 +445,9 @@ func (r *runner) runtimeName() string {
 		name = r.session.Runtime
 	}
 	if name == "" {
-		if r.e != nil && r.e.cfg.Runtimes[modelruntime.Name] != nil {
-			return modelruntime.Name
-		}
-		return "unknown"
+		name = modelruntime.Name
 	}
-	if r.e != nil && len(r.e.cfg.Runtimes) > 0 && r.e.cfg.Runtimes[name] == nil {
-		return "unknown"
-	}
-	return name
+	return r.e.runtimeLabel(name)
 }
 
 func (r *runner) current() assistant.Turn {
@@ -510,15 +513,15 @@ func (r *runner) drive(decision *runtime.Decision) {
 		name = modelruntime.Name
 	}
 	rt := r.e.cfg.Runtimes[name]
-	if rt == nil {
-		fail(fmt.Errorf("unknown runtime %q", name))
-		return
-	}
 	r.mu.Lock()
 	r.rt = rt
 	r.ck.Runtime = name
 	state = r.ck.State
 	r.mu.Unlock()
+	if rt == nil {
+		fail(fmt.Errorf("unknown runtime %q", name))
+		return
+	}
 
 	in, closeSources, err := r.input(prepCtx, plan)
 	defer closeSources()
@@ -535,6 +538,7 @@ func (r *runner) drive(decision *runtime.Decision) {
 		// already made from running twice.
 		transcript, err := r.e.cfg.Store.Transcript(ctx, r.cluster, r.session.ID)
 		if err != nil {
+			r.stopWork()
 			fail(err)
 			return
 		}
@@ -1941,6 +1945,7 @@ func (r *runner) finish(ctx context.Context, out runtime.Outcome, runErr error) 
 		r.stopSubagentTimers()
 		return
 	}
+	r.stopWork()
 	ctx = context.WithoutCancel(ctx)
 	r.mu.Lock()
 	if runErr == nil && r.sinkErr != nil {

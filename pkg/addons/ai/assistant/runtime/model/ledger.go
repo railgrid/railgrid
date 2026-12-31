@@ -42,20 +42,57 @@ const (
 	maxLedgerFilesModified = 25
 	maxLedgerFilesRead     = 25
 	maxLedgerDeferredTools = 20
+
+	spillHandlePrefix       = "toolout-"
+	maxSpillHandleSuffixLen = 120
+
+	// unfinishedToolResult matches assistant/engine/transcript.go's projection
+	// for a tool call whose turn ended before it settled.
+	unfinishedToolResult = "[the call did not finish]"
 )
 
-var spillHandlePattern = regexp.MustCompile(`(?:^|[^A-Za-z0-9_])(toolout-[A-Za-z0-9_-]{1,120})`)
+var spillHandlePattern = regexp.MustCompile(`toolout-[A-Za-z0-9_-]+`)
+
+func isSpillHandleChar(b byte) bool {
+	return (b >= 'a' && b <= 'z') ||
+		(b >= 'A' && b <= 'Z') ||
+		(b >= '0' && b <= '9') ||
+		b == '_' || b == '-'
+}
+
+func isASCIIAlphaNum(b byte) bool {
+	return (b >= 'a' && b <= 'z') ||
+		(b >= 'A' && b <= 'Z') ||
+		(b >= '0' && b <= '9')
+}
 
 func extractSpillHandles(content string) []string {
-	matches := spillHandlePattern.FindAllStringSubmatch(content, -1)
-	if len(matches) == 0 {
+	locs := spillHandlePattern.FindAllStringIndex(content, -1)
+	if len(locs) == 0 {
 		return nil
 	}
-	out := make([]string, 0, len(matches))
-	for _, m := range matches {
-		if len(m) > 1 && m[1] != "" {
-			out = append(out, m[1])
+	out := make([]string, 0, len(locs))
+	for _, loc := range locs {
+		start, end := loc[0], loc[1]
+		// Require a non-identifier, non-hyphen boundary on the left.
+		// The greedy [A-Za-z0-9_-]+ match already guarantees the right boundary.
+		if start > 0 && isSpillHandleChar(content[start-1]) {
+			continue
 		}
+		suffix := content[start+len(spillHandlePrefix) : end]
+		if idx := strings.Index(suffix, "--"); idx >= 0 {
+			suffix = suffix[:idx]
+		}
+		if len(suffix) == 0 || len(suffix) > maxSpillHandleSuffixLen {
+			continue
+		}
+		if !isASCIIAlphaNum(suffix[0]) || !isASCIIAlphaNum(suffix[len(suffix)-1]) {
+			continue
+		}
+		out = append(out, spillHandlePrefix+suffix)
+	}
+	if len(out) == 0 {
+		return nil
 	}
 	return out
 }
@@ -166,9 +203,6 @@ func buildCompactionLedgerWithBudget(messages []runtime.Message, maxBytes int) (
 		*victim = (*victim)[:len(*victim)-1]
 		rendered = renderLedger(spills, modified, read, deferred)
 	}
-	if len(rendered) > maxBytes {
-		rendered = truncateUTF8Bytes(rendered, maxBytes)
-	}
 
 	stats := ledgerStats{
 		spillHandles:  len(spills),
@@ -215,14 +249,68 @@ func isLedgerHeaderLine(line string) bool {
 }
 
 func isLedgerTerminatingHeading(trimmed string) bool {
-	return strings.HasPrefix(trimmed, "# ") || (strings.HasPrefix(trimmed, "## ") && !strings.HasPrefix(trimmed, "### "))
+	return strings.HasPrefix(trimmed, "# ") || strings.HasPrefix(trimmed, "## ")
+}
+
+type codeFenceState struct {
+	char byte
+	len  int
+}
+
+func (f *codeFenceState) inFence() bool {
+	return f.char != 0
+}
+
+// update processes one line (without trailing '\n') and updates CommonMark
+// fenced code block state (§4.5). It returns true when the line is part of a
+// fenced code block (including its opening and closing fence lines).
+func (f *codeFenceState) update(line string) bool {
+	line = strings.TrimSuffix(line, "\r")
+	indent := 0
+	for indent < len(line) && line[indent] == ' ' && indent < 4 {
+		indent++
+	}
+	if indent > 3 || indent >= len(line) {
+		return f.inFence()
+	}
+	rest := line[indent:]
+	ch := rest[0]
+	if ch != '`' && ch != '~' {
+		return f.inFence()
+	}
+	run := 0
+	for run < len(rest) && rest[run] == ch {
+		run++
+	}
+	if run < 3 {
+		return f.inFence()
+	}
+	tail := rest[run:]
+	if !f.inFence() {
+		if ch == '`' && strings.ContainsRune(tail, '`') {
+			return false
+		}
+		f.char = ch
+		f.len = run
+		return true
+	}
+	if ch == f.char && run >= f.len && strings.Trim(tail, " \t") == "" {
+		f.char = 0
+		f.len = 0
+		return true
+	}
+	return true
 }
 
 func parsePriorLedger(content string) parsedLedger {
 	var out parsedLedger
 	var current *[]string
 	inLedger := false
+	var fence codeFenceState
 	for line := range strings.SplitSeq(content, "\n") {
+		if fence.update(line) {
+			continue
+		}
 		trimmed := strings.TrimSpace(line)
 		if !inLedger {
 			if isLedgerHeaderLine(trimmed) {
@@ -265,6 +353,7 @@ func parsePriorLedger(content string) parsedLedger {
 
 func findLedgerHeaderSpan(s string) (start, afterHeader int, ok bool) {
 	offset := 0
+	var fence codeFenceState
 	for offset < len(s) {
 		nl := strings.IndexByte(s[offset:], '\n')
 		var line string
@@ -276,7 +365,7 @@ func findLedgerHeaderSpan(s string) (start, afterHeader int, ok bool) {
 			line = s[offset : offset+nl]
 			nextOffset = offset + nl + 1
 		}
-		if isLedgerHeaderLine(line) {
+		if !fence.update(line) && isLedgerHeaderLine(line) {
 			return offset, nextOffset, true
 		}
 		offset = nextOffset
@@ -295,9 +384,11 @@ func stripCompactionLedger(summary string) string {
 		}
 		before := strings.TrimRight(s[:start], " \t\r\n")
 		rest := s[afterHeader:]
-		// Advance until the next level-1 or level-2 heading (not ###), or end of string.
+		// Advance until the next level-1 or level-2 heading (not ###) outside
+		// a fenced code block, or end of string.
 		after := ""
 		offset := 0
+		var fence codeFenceState
 		for offset < len(rest) {
 			nl := strings.IndexByte(rest[offset:], '\n')
 			var line string
@@ -308,6 +399,10 @@ func stripCompactionLedger(summary string) string {
 			} else {
 				line = rest[offset : offset+nl]
 				nextOffset = offset + nl + 1
+			}
+			if fence.update(line) {
+				offset = nextOffset
+				continue
 			}
 			trimmed := strings.TrimSpace(line)
 			if isLedgerTerminatingHeading(trimmed) {
@@ -331,7 +426,8 @@ func stripCompactionLedger(summary string) string {
 func isFailedToolMessage(m runtime.Message) bool {
 	return strings.HasPrefix(m.Content, "error: ") ||
 		strings.HasPrefix(m.Content, "the user denied this tool call") ||
-		strings.HasPrefix(m.Content, prunedToolErrorPrefix)
+		strings.HasPrefix(m.Content, prunedToolErrorPrefix) ||
+		m.Content == unfinishedToolResult
 }
 
 func unwrapToolCall(call runtime.ToolCall) (effName string, effArgs map[string]any, deferredName string) {

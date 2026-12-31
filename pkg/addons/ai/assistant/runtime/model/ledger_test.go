@@ -337,6 +337,9 @@ func TestTier1PrunePreservesFailedToolStatusForTier2Ledger(t *testing.T) {
 	if !strings.HasPrefix(stub, prunedToolErrorPrefix) {
 		t.Fatalf("expected pruned error stub prefix %q, got %q", prunedToolErrorPrefix, stub)
 	}
+	if strings.Contains(stub, "toolout-nonexistent999") {
+		t.Fatalf("pruned error stub must not advertise bogus spill handle: %q", stub)
+	}
 	if !isFailedToolMessage(l.st.Messages[2]) {
 		t.Fatalf("expected pruned error stub recognized by isFailedToolMessage: %q", stub)
 	}
@@ -356,13 +359,13 @@ func TestTier1PrunePreservesFailedToolStatusForTier2Ledger(t *testing.T) {
 }
 
 func TestTier1PruneSpillHandleBoundaryCapAndImageOnlyFallback(t *testing.T) {
-	t.Run("caps handles to 6 and ignores identifier-prefixed toolout tokens", func(t *testing.T) {
+	t.Run("caps handles to 6 and ignores identifier/hyphen-prefixed and overlong toolout tokens", func(t *testing.T) {
 		var b strings.Builder
-		b.WriteString("ignored foo_toolout-bad1 and xtoolout-bad2 and 9toolout-bad3\n")
+		b.WriteString("ignored foo_toolout-bad1 and xtoolout-bad2 and 9toolout-bad3 and my-toolout-helper and --toolout-dir\n")
 		for i := 1; i <= 12; i++ {
 			fmt.Fprintf(&b, "line %02d padding padding padding padding toolout-handle_%02d\n", i, i)
 		}
-		// Include an overly long handle (>120 chars after toolout-).
+		// Include an overly long handle (>120 chars after toolout-) that must be rejected rather than truncated.
 		b.WriteString("huge toolout-" + strings.Repeat("a", 250) + "\n")
 		b.WriteString(strings.Repeat("body padding text for prune threshold\n", 80))
 
@@ -385,19 +388,22 @@ func TestTier1PruneSpillHandleBoundaryCapAndImageOnlyFallback(t *testing.T) {
 		if !strings.HasPrefix(stub, prunedToolOutputPrefix) {
 			t.Fatalf("expected pruned stub, got %q", stub)
 		}
-		for _, bad := range []string{"toolout-bad1", "toolout-bad2", "toolout-bad3"} {
+		for _, bad := range []string{"toolout-bad1", "toolout-bad2", "toolout-bad3", "toolout-helper", "toolout-dir", "toolout-aaa"} {
 			if strings.Contains(stub, bad) {
-				t.Errorf("stub matched identifier-prefixed token %q: %q", bad, stub)
+				t.Errorf("stub matched rejected token %q: %q", bad, stub)
 			}
 		}
 		handles := extractSpillHandles(stub)
-		if len(handles) != pruneMaxSpillHandles {
-			t.Fatalf("stub handle count = %d (%v), want %d", len(handles), handles, pruneMaxSpillHandles)
+		want := []string{
+			"toolout-handle_07",
+			"toolout-handle_08",
+			"toolout-handle_09",
+			"toolout-handle_10",
+			"toolout-handle_11",
+			"toolout-handle_12",
 		}
-		for _, h := range handles {
-			if len(h) > len("toolout-")+120 {
-				t.Errorf("handle len %d exceeded cap: %q", len(h), h)
-			}
+		if strings.Join(handles, ",") != strings.Join(want, ",") {
+			t.Fatalf("stub handles = %v, want %v", handles, want)
 		}
 	})
 
@@ -535,5 +541,164 @@ func TestFailedToolMentioningSpillHandleNotAddedToLedger(t *testing.T) {
 	}
 	if stats.spillHandles != 0 || stats.filesRead != 1 {
 		t.Fatalf("unexpected stats %+v", stats)
+	}
+}
+
+func TestLedgerIgnoresFencedCodeBlocks(t *testing.T) {
+	t.Run("repro A: hash comment inside fenced block in echoed ledger does not truncate strip", func(t *testing.T) {
+		in := strings.Join([]string{
+			"Summary intro.",
+			"",
+			compactionLedgerHeader,
+			"### Files read/inspected",
+			"- a.go",
+			"",
+			"```bash",
+			"# run tests",
+			"go test ./...",
+			"```",
+			"",
+			"## Next Steps",
+			"Ship it.",
+		}, "\n")
+
+		got := stripCompactionLedger(in)
+		want := "Summary intro.\n\n## Next Steps\nShip it."
+		if got != want {
+			t.Fatalf("stripCompactionLedger (with trailing section) =\n%q\nwant:\n%q", got, want)
+		}
+
+		// Same without a trailing heading: must strip through closing fence to EOF without leaving unmatched fence.
+		inEOF := strings.Join([]string{
+			"Summary intro.",
+			"",
+			compactionLedgerHeader,
+			"### Files read/inspected",
+			"- a.go",
+			"",
+			"   ~~~yaml",
+			"# yaml comment",
+			"key: val",
+			"   ~~~~",
+		}, "\n")
+		if gotEOF := stripCompactionLedger(inEOF); gotEOF != "Summary intro." {
+			t.Fatalf("stripCompactionLedger (to EOF) = %q, want %q", gotEOF, "Summary intro.")
+		}
+
+		// parsePriorLedger also ignores # comments inside fenced blocks within the ledger.
+		inParse := strings.Join([]string{
+			compactionLedgerHeader,
+			"### Files read/inspected",
+			"- first.go",
+			"```sh",
+			"# comment should not terminate",
+			"- not-a-file.go",
+			"```",
+			"### Files modified/created/deleted",
+			"- second.go",
+		}, "\n")
+		parsed := parsePriorLedger(inParse)
+		if strings.Join(parsed.read, ",") != "first.go" || strings.Join(parsed.modified, ",") != "second.go" {
+			t.Fatalf("parsePriorLedger = %+v, want read=[first.go] modified=[second.go]", parsed)
+		}
+	})
+
+	t.Run("repro B: quoted ledger header inside fenced block preserves prose and real prior ledger", func(t *testing.T) {
+		in := strings.Join([]string{
+			"Discussing the ledger format:",
+			"",
+			"````markdown",
+			"```",
+			compactionLedgerHeader,
+			"### Files read/inspected",
+			"- fake.go",
+			"```",
+			"````",
+			"",
+			"Trailing summary prose.",
+			"",
+			compactionLedgerHeader,
+			"### Spilled tool outputs (inspect with `read_chat_attachment`)",
+			"- toolout-real99",
+			"### Files read/inspected",
+			"- real.go",
+		}, "\n")
+
+		parsed := parsePriorLedger(in)
+		if strings.Join(parsed.spills, ",") != "toolout-real99" || strings.Join(parsed.read, ",") != "real.go" {
+			t.Fatalf("parsePriorLedger = %+v, want spills=[toolout-real99] read=[real.go]", parsed)
+		}
+
+		stripped := stripCompactionLedger(in)
+		wantStripped := strings.Join([]string{
+			"Discussing the ledger format:",
+			"",
+			"````markdown",
+			"```",
+			compactionLedgerHeader,
+			"### Files read/inspected",
+			"- fake.go",
+			"```",
+			"````",
+			"",
+			"Trailing summary prose.",
+		}, "\n")
+		if stripped != wantStripped {
+			t.Fatalf("stripCompactionLedger =\n%q\nwant:\n%q", stripped, wantStripped)
+		}
+	})
+}
+
+func TestExtractSpillHandlesBoundariesAndLength(t *testing.T) {
+	exact120 := "toolout-" + strings.Repeat("x", 120)
+	over121 := "toolout-" + strings.Repeat("y", 121)
+
+	in := strings.Join([]string{
+		"ok toolout-abc123 toolout-alpha_1,toolout-beta-2",
+		`"toolout-quoted9" (toolout-paren8) toolout-end.`,
+		"prose toolout-emdash7--note and toolout-emend6--",
+		"exact " + exact120,
+		"rejected: my-toolout-helper --toolout-dir foo_toolout-bad1 xtoolout-bad2 9toolout-bad3",
+		"rejected2: " + over121 + " toolout--double toolout-trailing- toolout-_lead toolout-",
+	}, "\n")
+
+	got := extractSpillHandles(in)
+	want := []string{
+		"toolout-abc123",
+		"toolout-alpha_1",
+		"toolout-beta-2",
+		"toolout-quoted9",
+		"toolout-paren8",
+		"toolout-end",
+		"toolout-emdash7",
+		"toolout-emend6",
+		exact120,
+	}
+	if strings.Join(got, ",") != strings.Join(want, ",") {
+		t.Fatalf("extractSpillHandles =\n%v\nwant:\n%v", got, want)
+	}
+}
+
+func TestUnfinishedToolProjectionExcludedFromLedger(t *testing.T) {
+	msgs := []runtime.Message{
+		{Role: runtime.RoleAssistant, ToolCalls: []runtime.ToolCall{
+			{ID: "u1", Name: "write_file", Arguments: `{"path":"pkg/interrupted.go"}`},
+			{ID: "u2", Name: "call_tool", Arguments: `{"name":"code__edit_file","arguments":{"path":"pkg/interrupted_deferred.go"}}`},
+			{ID: "ok1", Name: "write_file", Arguments: `{"path":"pkg/committed.go"}`},
+		}},
+		{Role: runtime.RoleTool, ToolCallID: "u1", Name: "write_file", Content: unfinishedToolResult},
+		{Role: runtime.RoleTool, ToolCallID: "u2", Name: "call_tool", Content: unfinishedToolResult},
+		{Role: runtime.RoleTool, ToolCallID: "ok1", Name: "write_file", Content: "wrote 42 bytes"},
+	}
+
+	if !isFailedToolMessage(msgs[1]) {
+		t.Fatalf("expected %q to be treated as failed tool message", unfinishedToolResult)
+	}
+	ledger, stats := buildCompactionLedgerWithStats(msgs)
+	if strings.Contains(ledger, "pkg/interrupted.go") || strings.Contains(ledger, "pkg/interrupted_deferred.go") || strings.Contains(ledger, "code__edit_file") {
+		t.Fatalf("unfinished tool call leaked into ledger:\n%s", ledger)
+	}
+	if stats.filesModified != 1 || stats.deferredTools != 0 || !strings.Contains(ledger, "pkg/committed.go") {
+		t.Fatalf("unexpected stats %+v\nledger:\n%s", stats, ledger)
 	}
 }

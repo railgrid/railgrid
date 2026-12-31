@@ -334,18 +334,22 @@ func (c *Client) retryDelay(ctx context.Context, err error, attempt int) (wait t
 		}
 		if d > 0 {
 			base := min(max(d, c.delay(attempt)), c.maxRetryWait)
-			capWait := c.maxRetryWait
-			if deadline, ok := ctx.Deadline(); ok {
-				if now.Add(base).After(deadline) {
-					return 0, false, "retry_after_exceeded"
-				}
-				capWait = min(capWait, deadline.Sub(now))
+			deadline, hasDeadline := ctx.Deadline()
+			if hasDeadline && !now.Add(base).Before(deadline) {
+				return 0, false, "retry_after_exceeded"
 			}
-			jittered := c.retryJitter(base)
-			return min(max(jittered, base), capWait), true, "retry_after"
+			wait = min(max(c.retryJitter(base), base), c.maxRetryWait)
+			if hasDeadline && !now.Add(wait).Before(deadline) {
+				wait = base
+			}
+			return wait, true, "retry_after"
 		}
 	}
-	return min(max(c.jitter(c.delay(attempt)), 0), 10*time.Second), true, "backoff"
+	wait = min(max(c.jitter(c.delay(attempt)), 0), 10*time.Second)
+	if deadline, ok := ctx.Deadline(); ok && !now.Add(wait).Before(deadline) {
+		return 0, false, "backoff_exceeded"
+	}
+	return wait, true, "backoff"
 }
 
 func (c *Client) delay(attempt int) time.Duration {

@@ -145,6 +145,44 @@ func TestIsMCPSessionBroken(t *testing.T) {
 		{name: "http2 response body closed", err: errors.New("http2: response body closed"), want: true},
 		{name: "http2 stream error", err: errors.New("stream error: stream ID 3; INTERNAL_ERROR"), want: true},
 		{name: "closed idle connection", err: errors.New("http: server closed idle connection"), want: true},
+		// go-sdk wraps http.Client.Do errors with jsonrpc2.ErrRejected (-32005, "rejected by transport").
+		{
+			name: "ErrRejected wrapping http2 goaway",
+			err:  fmt.Errorf("calling %q: %w: %w", "tools/call", &jsonrpc.Error{Code: -32005, Message: "rejected by transport"}, errors.New("http2: server sent GOAWAY and closed the connection")),
+			want: true,
+		},
+		{
+			name: "ErrRejected wrapping http2 client connection lost",
+			err:  fmt.Errorf("calling %q: %w: %w", "tools/call", &jsonrpc.Error{Code: -32005, Message: "rejected by transport"}, errors.New("http2: client connection lost")),
+			want: true,
+		},
+		{
+			name: "ErrRejected wrapping http2 stream error",
+			err:  fmt.Errorf("calling %q: %w: %w", "tools/call", &jsonrpc.Error{Code: -32005, Message: "rejected by transport"}, errors.New("stream error: stream ID 3; INTERNAL_ERROR")),
+			want: true,
+		},
+		{
+			name: "ErrRejected wrapping closed idle connection",
+			err:  fmt.Errorf("calling %q: %w: %w", "tools/call", &jsonrpc.Error{Code: -32005, Message: "rejected by transport"}, errors.New("http: server closed idle connection")),
+			want: true,
+		},
+		{
+			name: "non-ErrRejected jsonrpc error with code -32005",
+			err:  &jsonrpc.Error{Code: -32005, Message: "custom error: connection reset"},
+			want: false,
+		},
+		{name: "HTTP 410 Gone", err: errors.New(`sending "tools/call": Gone`), want: true},
+		{name: "jsonrpc error with gone", err: &jsonrpc.Error{Code: -32000, Message: "resource: gone"}, want: false},
+		{
+			name: "ErrConnectionClosed wrapping unauthorized (call 2 after 401)",
+			err:  fmt.Errorf("calling %q: %w: sending %q: Unauthorized", "tools/call", mcp.ErrConnectionClosed, "tools/call"),
+			want: false,
+		},
+		{
+			name: "ErrConnectionClosed wrapping forbidden (call 2 after 403)",
+			err:  fmt.Errorf("calling %q: %w: sending %q: Forbidden", "tools/call", mcp.ErrConnectionClosed, "tools/call"),
+			want: false,
+		},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -163,19 +201,23 @@ type reconnectTestServer struct {
 	readExec  atomic.Int32
 	writeExec atomic.Int32
 
-	mu               sync.Mutex
-	deadSessions     map[string]bool
-	firstSession     string
-	dropFirstCall    bool
-	hijackFirst      bool
-	sseDropFirst     bool
-	unauthCalls      bool
-	appErrCalls      bool
-	failInit         bool
-	rpcErrMsg        string
-	blockCallCh      chan struct{}
-	callStartedCh    chan struct{}
-	hijackAfterBlock bool
+	mu                      sync.Mutex
+	deadSessions            map[string]bool
+	firstSession            string
+	dropFirstCall           bool
+	dropCallsRemaining      int
+	goneFirstCall           bool
+	hijackFirst             bool
+	sseDropFirst            bool
+	unauthCalls             bool
+	forbiddenCalls          bool
+	appErrCalls             bool
+	appErrAfterFirstSession bool
+	failInit                bool
+	rpcErrMsg               string
+	blockCallCh             chan struct{}
+	callStartedCh           chan struct{}
+	hijackAfterBlock        bool
 }
 
 func newReconnectTestServer(t *testing.T) *reconnectTestServer {
@@ -193,7 +235,7 @@ func newReconnectTestServer(t *testing.T) *reconnectTestServer {
 	}, func(_ context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		n := ts.readExec.Add(1)
 		ts.mu.Lock()
-		appErr := ts.appErrCalls
+		appErr := ts.appErrCalls || (ts.appErrAfterFirstSession && ts.initCount.Load() >= 2)
 		ts.mu.Unlock()
 		if appErr {
 			return &mcp.CallToolResult{
@@ -260,6 +302,11 @@ func newReconnectTestServer(t *testing.T) *reconnectTestServer {
 				http.Error(w, "unauthorized", http.StatusUnauthorized)
 				return
 			}
+			if ts.forbiddenCalls {
+				ts.mu.Unlock()
+				http.Error(w, "forbidden", http.StatusForbidden)
+				return
+			}
 			if rpcErrMsg != "" {
 				ts.mu.Unlock()
 				w.Header().Set("Content-Type", "application/json")
@@ -288,6 +335,17 @@ func newReconnectTestServer(t *testing.T) *reconnectTestServer {
 					fl.Flush()
 				}
 				return
+			}
+			if ts.goneFirstCall && sessID != "" && sessID == ts.firstSession {
+				ts.deadSessions[sessID] = true
+				ts.goneFirstCall = false
+				ts.mu.Unlock()
+				http.Error(w, "gone", http.StatusGone)
+				return
+			}
+			if ts.dropCallsRemaining > 0 && sessID != "" {
+				ts.deadSessions[sessID] = true
+				ts.dropCallsRemaining--
 			}
 			if ts.dropFirstCall && sessID != "" && sessID == ts.firstSession {
 				ts.deadSessions[sessID] = true
@@ -570,6 +628,11 @@ func TestMCPUnauthorizedDoesNotResetOrRetry(t *testing.T) {
 	cache := newMemoryCatalogCache()
 	const cacheKey = "unauth-no-reset"
 
+	beforeRetryOK := metricCounterValue(t, "railgrid_ai_mcp_reconnects_total", "outcome", "retried_ok")
+	beforeRetryErr := metricCounterValue(t, "railgrid_ai_mcp_reconnects_total", "outcome", "retried_error")
+	beforeWriteNoRetry := metricCounterValue(t, "railgrid_ai_mcp_reconnects_total", "outcome", "reset_write_no_retry")
+	beforeEvict := metricCounterValue(t, "railgrid_ai_mcp_catalog_cache_total", "result", "evict")
+
 	set, err := (MCP{
 		Prefix:       "srv",
 		Endpoint:     ts.server.URL,
@@ -587,21 +650,115 @@ func TestMCPUnauthorizedDoesNotResetOrRetry(t *testing.T) {
 	ts.mu.Unlock()
 
 	readTool := findToolByName(t, set, "srv__read_item")
+	writeTool := findToolByName(t, set, "srv__write_item")
+
+	// Call 1 (HTTP 401 kills go-sdk's session).
 	_, err = readTool.Exec(ctx, json.RawMessage(`{"id":"x"}`))
 	if err == nil {
-		t.Fatal("expected 401 error")
+		t.Fatal("expected 401 error on call 1")
 	}
 	if !strings.Contains(err.Error(), "reconnect it in AI → Tool connections") {
-		t.Fatalf("expected OAuth reconnect message, got: %v", err)
+		t.Fatalf("expected OAuth reconnect message on call 1, got: %v", err)
 	}
+
+	// Call 2 (read) hits the locally closed session (ErrConnectionClosed wrapping
+	// Unauthorized) and must preserve the OAuth reconnect prompt without
+	// resetting, retrying, or evicting cache.
+	_, err = readTool.Exec(ctx, json.RawMessage(`{"id":"y"}`))
+	if err == nil {
+		t.Fatal("expected 401 error on call 2")
+	}
+	if !strings.Contains(err.Error(), "reconnect it in AI → Tool connections") {
+		t.Fatalf("expected OAuth reconnect message on call 2, got: %v", err)
+	}
+
+	// Call 3 (write) on the same poisoned session must also preserve the OAuth
+	// reconnect prompt instead of mislabeling as a lost write session.
+	_, err = writeTool.Exec(ctx, json.RawMessage(`{"id":"w"}`))
+	if err == nil {
+		t.Fatal("expected 401 error on call 3")
+	}
+	if !strings.Contains(err.Error(), "reconnect it in AI → Tool connections") {
+		t.Fatalf("expected OAuth reconnect message on write call 3, got: %v", err)
+	}
+	if strings.Contains(err.Error(), "was lost during write tool") {
+		t.Fatalf("write call 3 must not be mislabeled as lost session, got: %v", err)
+	}
+
 	if ts.initCount.Load() != 1 {
 		t.Fatalf("401 must not reset/re-dial session: initCount=%d", ts.initCount.Load())
 	}
 	if ts.callCount.Load() != 1 {
-		t.Fatalf("401 must not retry: callCount=%d", ts.callCount.Load())
+		t.Fatalf("401 must not retry: callCount=%d, want 1", ts.callCount.Load())
 	}
 	if _, ok := cache.Get(cacheKey); !ok {
 		t.Fatal("401 must not evict catalog cache")
+	}
+	if got := metricCounterValue(t, "railgrid_ai_mcp_reconnects_total", "outcome", "retried_ok"); got != beforeRetryOK {
+		t.Fatalf("retried_ok changed: got %v, want %v", got, beforeRetryOK)
+	}
+	if got := metricCounterValue(t, "railgrid_ai_mcp_reconnects_total", "outcome", "retried_error"); got != beforeRetryErr {
+		t.Fatalf("retried_error changed: got %v, want %v", got, beforeRetryErr)
+	}
+	if got := metricCounterValue(t, "railgrid_ai_mcp_reconnects_total", "outcome", "reset_write_no_retry"); got != beforeWriteNoRetry {
+		t.Fatalf("reset_write_no_retry changed: got %v, want %v", got, beforeWriteNoRetry)
+	}
+	if got := metricCounterValue(t, "railgrid_ai_mcp_catalog_cache_total", "result", "evict"); got != beforeEvict {
+		t.Fatalf("evict counter changed: got %v, want %v", got, beforeEvict)
+	}
+}
+
+func TestMCPForbiddenTwoCallsDoNotResetOrEvict(t *testing.T) {
+	ctx := context.Background()
+	ts := newReconnectTestServer(t)
+	cache := newMemoryCatalogCache()
+	const cacheKey = "forbidden-two-calls"
+
+	beforeWriteNoRetry := metricCounterValue(t, "railgrid_ai_mcp_reconnects_total", "outcome", "reset_write_no_retry")
+	beforeEvict := metricCounterValue(t, "railgrid_ai_mcp_catalog_cache_total", "result", "evict")
+
+	set, err := (MCP{
+		Prefix:       "srv",
+		Endpoint:     ts.server.URL,
+		CatalogCache: cache,
+		CatalogKey:   cacheKey,
+	}).Open(ctx, TurnInfo{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = set.Close() }()
+
+	ts.mu.Lock()
+	ts.forbiddenCalls = true
+	ts.mu.Unlock()
+
+	readTool := findToolByName(t, set, "srv__read_item")
+	writeTool := findToolByName(t, set, "srv__write_item")
+
+	if _, err := readTool.Exec(ctx, json.RawMessage(`{"id":"r1"}`)); err == nil {
+		t.Fatal("expected 403 error on call 1")
+	}
+	_, err = writeTool.Exec(ctx, json.RawMessage(`{"id":"w1"}`))
+	if err == nil {
+		t.Fatal("expected 403 error on call 2")
+	}
+	if strings.Contains(err.Error(), "was lost during write tool") {
+		t.Fatalf("403 call 2 must not be mislabeled as lost session, got: %v", err)
+	}
+	if ts.initCount.Load() != 1 {
+		t.Fatalf("403 must not reset/re-dial session: initCount=%d", ts.initCount.Load())
+	}
+	if ts.callCount.Load() != 1 {
+		t.Fatalf("403 must not retry: callCount=%d, want 1", ts.callCount.Load())
+	}
+	if _, ok := cache.Get(cacheKey); !ok {
+		t.Fatal("403 must not evict catalog cache")
+	}
+	if got := metricCounterValue(t, "railgrid_ai_mcp_reconnects_total", "outcome", "reset_write_no_retry"); got != beforeWriteNoRetry {
+		t.Fatalf("reset_write_no_retry changed: got %v, want %v", got, beforeWriteNoRetry)
+	}
+	if got := metricCounterValue(t, "railgrid_ai_mcp_catalog_cache_total", "result", "evict"); got != beforeEvict {
+		t.Fatalf("evict counter changed: got %v, want %v", got, beforeEvict)
 	}
 }
 
@@ -1105,4 +1262,510 @@ func TestMCPAndToolSearchMetrics(t *testing.T) {
 	if got := metricCounterValue(t, "railgrid_ai_tool_search_total", "result", "miss"); got != beforeSearchMiss+1 {
 		t.Errorf("tool_search miss = %v, want %v", got, beforeSearchMiss+1)
 	}
+}
+
+func TestMCPReconnectReadOnlyOnErrRejectedTransportErrors(t *testing.T) {
+	cases := []struct {
+		name string
+		err  error
+	}{
+		{name: "http2 goaway", err: errors.New("http2: server sent GOAWAY and closed the connection")},
+		{name: "closed idle connection", err: errors.New("http: server closed idle connection")},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			ts := newReconnectTestServer(t)
+
+			var injectNext atomic.Bool
+			baseRT := ts.server.Client().Transport
+			if baseRT == nil {
+				baseRT = http.DefaultTransport
+			}
+			client := &http.Client{
+				Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+					if r.Method == http.MethodPost && injectNext.CompareAndSwap(true, false) {
+						return nil, tc.err
+					}
+					return baseRT.RoundTrip(r)
+				}),
+			}
+
+			set, err := (MCP{
+				Prefix:     "srv",
+				Endpoint:   ts.server.URL,
+				HTTPClient: client,
+			}).Open(ctx, TurnInfo{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = set.Close() }()
+
+			readTool := findToolByName(t, set, "srv__read_item")
+			if _, err := readTool.Exec(ctx, json.RawMessage(`{"id":"warmup"}`)); err != nil {
+				t.Fatalf("warmup read failed: %v", err)
+			}
+
+			// Next POST fails at RoundTrip with a transport error that go-sdk
+			// wraps in jsonrpc2.ErrRejected (-32005).
+			injectNext.Store(true)
+			got, err := readTool.Exec(ctx, json.RawMessage(`{"id":"after-transport-err"}`))
+			if err != nil {
+				t.Fatalf("read after %s should reconnect and succeed, got: %v", tc.name, err)
+			}
+			if got != "read:after-transport-err:2" {
+				t.Fatalf("got %q, want read:after-transport-err:2", got)
+			}
+			if ts.initCount.Load() != 2 {
+				t.Fatalf("expected 2 initializations (initial + reconnect), got %d", ts.initCount.Load())
+			}
+		})
+	}
+}
+
+func TestDeleteTimeoutTransport(t *testing.T) {
+	t.Run("DELETE gets bounded deadline while POST and GET keep caller context unchanged", func(t *testing.T) {
+		const timeout = 150 * time.Millisecond
+		var (
+			mu         sync.Mutex
+			seenMethod []string
+			hasDL      []bool
+			remaining  []time.Duration
+		)
+		rt := deleteTimeoutTransport{
+			timeout: timeout,
+			base: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+				dl, ok := r.Context().Deadline()
+				mu.Lock()
+				seenMethod = append(seenMethod, r.Method)
+				hasDL = append(hasDL, ok)
+				if ok {
+					remaining = append(remaining, time.Until(dl))
+				} else {
+					remaining = append(remaining, 0)
+				}
+				mu.Unlock()
+				return &http.Response{
+					StatusCode: http.StatusOK,
+					Body:       io.NopCloser(strings.NewReader("ok")),
+				}, nil
+			}),
+		}
+
+		for _, method := range []string{http.MethodDelete, http.MethodPost, http.MethodGet} {
+			req, err := http.NewRequestWithContext(context.Background(), method, "http://example.invalid/mcp", nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			resp, err := rt.RoundTrip(req)
+			if err != nil {
+				t.Fatalf("%s RoundTrip failed: %v", method, err)
+			}
+			body, err := io.ReadAll(resp.Body)
+			if err != nil {
+				t.Fatalf("%s read body failed: %v", method, err)
+			}
+			if err := resp.Body.Close(); err != nil {
+				t.Fatalf("%s close body failed: %v", method, err)
+			}
+			if string(body) != "ok" {
+				t.Fatalf("%s body = %q, want ok", method, string(body))
+			}
+		}
+
+		if len(seenMethod) != 3 {
+			t.Fatalf("expected 3 requests, got %d", len(seenMethod))
+		}
+		if !hasDL[0] || remaining[0] <= 0 || remaining[0] > timeout {
+			t.Fatalf("DELETE expected bounded deadline <= %v, got hasDL=%v remaining=%v", timeout, hasDL[0], remaining[0])
+		}
+		if hasDL[1] {
+			t.Fatalf("POST must not add deadline to caller context, got remaining=%v", remaining[1])
+		}
+		if hasDL[2] {
+			t.Fatalf("GET must not add deadline to caller context, got remaining=%v", remaining[2])
+		}
+	})
+
+	t.Run("hung DELETE cancels at timeout", func(t *testing.T) {
+		const timeout = 50 * time.Millisecond
+		rt := deleteTimeoutTransport{
+			timeout: timeout,
+			base: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+				<-r.Context().Done()
+				return nil, r.Context().Err()
+			}),
+		}
+		req, err := http.NewRequestWithContext(context.Background(), http.MethodDelete, "http://example.invalid/mcp", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		start := time.Now()
+		_, err = rt.RoundTrip(req)
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("expected context.DeadlineExceeded on hung DELETE, got: %v", err)
+		}
+		if elapsed := time.Since(start); elapsed > 2*time.Second {
+			t.Fatalf("hung DELETE took %v, expected ~%v", elapsed, timeout)
+		}
+	})
+
+	t.Run("MCP.Open wraps transport so Close DELETE has bounded deadline", func(t *testing.T) {
+		ctx := context.Background()
+		ts := newReconnectTestServer(t)
+
+		baseRT := ts.server.Client().Transport
+		if baseRT == nil {
+			baseRT = http.DefaultTransport
+		}
+		var (
+			mu         sync.Mutex
+			deleteSeen bool
+			deleteDL   time.Duration
+		)
+		client := &http.Client{
+			Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+				if r.Method == http.MethodDelete {
+					if dl, ok := r.Context().Deadline(); ok {
+						mu.Lock()
+						deleteSeen = true
+						deleteDL = time.Until(dl)
+						mu.Unlock()
+					}
+				}
+				return baseRT.RoundTrip(r)
+			}),
+		}
+
+		set, err := (MCP{
+			Prefix:     "srv",
+			Endpoint:   ts.server.URL,
+			HTTPClient: client,
+		}).Open(ctx, TurnInfo{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := set.Close(); err != nil {
+			t.Fatalf("Close failed: %v", err)
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		if !deleteSeen {
+			t.Fatal("expected Close() to issue HTTP DELETE with a bounded deadline")
+		}
+		if deleteDL <= 0 || deleteDL > mcpDeleteTimeout+time.Second {
+			t.Fatalf("expected DELETE deadline <= %v, got %v", mcpDeleteTimeout, deleteDL)
+		}
+	})
+}
+
+func TestLazyMCPSessionFailingDialDoesNotEvictLiveSession(t *testing.T) {
+	ctx := context.Background()
+	ts := newReconnectTestServer(t)
+
+	dialLive := func() *mcp.ClientSession {
+		client := mcp.NewClient(&mcp.Implementation{Name: "test", Version: "v1"}, nil)
+		sess, err := client.Connect(ctx, &mcp.StreamableClientTransport{
+			Endpoint: ts.server.URL, DisableStandaloneSSE: true,
+		}, nil)
+		if err != nil {
+			t.Fatalf("dial live session: %v", err)
+		}
+		t.Cleanup(func() { _ = sess.Close() })
+		return sess
+	}
+
+	t.Run("live session skips dial and does not evict", func(t *testing.T) {
+		live := dialLive()
+		var connectCalls atomic.Int32
+		lazy := &lazyMCPSession{
+			session: live,
+			connect: func(context.Context) (*mcp.ClientSession, error) {
+				connectCalls.Add(1)
+				return nil, errors.New("should not dial")
+			},
+		}
+		got, shouldEvict, err := lazy.getWithEvict(ctx)
+		if err != nil {
+			t.Fatalf("unexpected err: %v", err)
+		}
+		if got != live {
+			t.Fatalf("expected existing live session")
+		}
+		if shouldEvict {
+			t.Fatal("live session must never request cache eviction")
+		}
+		if connectCalls.Load() != 0 {
+			t.Fatalf("expected 0 dial calls, got %d", connectCalls.Load())
+		}
+	})
+
+	t.Run("failing dial followed by succeeding dial does not evict live cache", func(t *testing.T) {
+		cache := newMemoryCatalogCache()
+		const cacheKey = "lazy-live-no-evict"
+		cache.Set(cacheKey, MCPCatalog{Tools: []MCPCatalogTool{{Name: "read_item", ReadOnly: true}}})
+
+		live := dialLive()
+		var attempt atomic.Int32
+		g1Returned := make(chan struct{})
+		g2Succeeded := make(chan struct{})
+		lazy := &lazyMCPSession{
+			connect: func(context.Context) (*mcp.ClientSession, error) {
+				if attempt.Add(1) == 1 {
+					return nil, errors.New("transient dial failure")
+				}
+				return live, nil
+			},
+		}
+
+		// G1 fails dial transiently, then pauses before deciding whether to evict
+		// while G2 dials and succeeds, making a live session available.
+		g1Done := make(chan struct{})
+		go func() {
+			defer close(g1Done)
+			_, shouldEvict, err := lazy.getWithEvict(ctx)
+			if err == nil {
+				t.Errorf("G1 expected transient dial error")
+			}
+			close(g1Returned)
+			<-g2Succeeded
+			if shouldEvict && !lazy.hasSession() {
+				cache.Delete(cacheKey)
+			}
+		}()
+
+		<-g1Returned
+		sess, shouldEvict2, err := lazy.getWithEvict(ctx)
+		if err != nil {
+			t.Fatalf("G2 dial failed: %v", err)
+		}
+		if sess != live || shouldEvict2 {
+			t.Fatalf("G2 unexpected result: sess=%v shouldEvict=%v", sess, shouldEvict2)
+		}
+		close(g2Succeeded)
+		<-g1Done
+
+		if _, ok := cache.Get(cacheKey); !ok {
+			t.Fatal("failing dial must not evict catalog cache once a live session is established")
+		}
+		lazy.mu.Lock()
+		dialEvicted := lazy.dialEvicted
+		hasSess := lazy.session == live
+		lazy.mu.Unlock()
+		if !hasSess {
+			t.Fatal("expected live session to remain cached")
+		}
+		if dialEvicted {
+			t.Fatal("expected dialEvicted to remain false while live session is active")
+		}
+	})
+
+	t.Run("repeated dial failures while session is nil evict only once", func(t *testing.T) {
+		lazy := &lazyMCPSession{
+			connect: func(context.Context) (*mcp.ClientSession, error) {
+				return nil, errors.New("still down")
+			},
+		}
+		_, evict1, err1 := lazy.getWithEvict(ctx)
+		if err1 == nil || !evict1 {
+			t.Fatalf("first failing dial: evict=%v err=%v, want true, non-nil", evict1, err1)
+		}
+		_, evict2, err2 := lazy.getWithEvict(ctx)
+		if err2 == nil || evict2 {
+			t.Fatalf("second failing dial: evict=%v err=%v, want false, non-nil", evict2, err2)
+		}
+	})
+}
+
+func TestMCPReconnectOnHTTP410Gone(t *testing.T) {
+	ctx := context.Background()
+	ts := newReconnectTestServer(t)
+	cache := newMemoryCatalogCache()
+	const cacheKey = "reconnect-410-gone"
+
+	beforeRetryOK := metricCounterValue(t, "railgrid_ai_mcp_reconnects_total", "outcome", "retried_ok")
+	beforeWriteNoRetry := metricCounterValue(t, "railgrid_ai_mcp_reconnects_total", "outcome", "reset_write_no_retry")
+
+	set, err := (MCP{
+		Prefix:       "srv",
+		Endpoint:     ts.server.URL,
+		CatalogCache: cache,
+		CatalogKey:   cacheKey,
+	}).Open(ctx, TurnInfo{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = set.Close() }()
+
+	readTool := findToolByName(t, set, "srv__read_item")
+	writeTool := findToolByName(t, set, "srv__write_item")
+
+	// Warm up session 1.
+	if _, err := readTool.Exec(ctx, json.RawMessage(`{"id":"r1"}`)); err != nil {
+		t.Fatalf("warmup read failed: %v", err)
+	}
+
+	// Return HTTP 410 Gone on next read: must reset, evict cache, reconnect, and retry.
+	ts.mu.Lock()
+	ts.goneFirstCall = true
+	ts.mu.Unlock()
+
+	got, err := readTool.Exec(ctx, json.RawMessage(`{"id":"r2"}`))
+	if err != nil {
+		t.Fatalf("read after HTTP 410 Gone should reconnect and succeed, got: %v", err)
+	}
+	if got != "read:r2:2" {
+		t.Fatalf("got %q, want read:r2:2", got)
+	}
+	if ts.initCount.Load() != 2 {
+		t.Fatalf("expected 2 initializations after 410 read retry, got %d", ts.initCount.Load())
+	}
+	if _, ok := cache.Get(cacheKey); ok {
+		t.Fatal("expected catalog cache entry to be evicted after HTTP 410 Gone")
+	}
+	if got := metricCounterValue(t, "railgrid_ai_mcp_reconnects_total", "outcome", "retried_ok"); got != beforeRetryOK+1 {
+		t.Fatalf("retried_ok = %v, want %v", got, beforeRetryOK+1)
+	}
+
+	// Capture session 2 and return HTTP 410 Gone on write: must reset without retrying.
+	ts.mu.Lock()
+	ts.firstSession = ""
+	ts.mu.Unlock()
+	if _, err := readTool.Exec(ctx, json.RawMessage(`{"id":"r3"}`)); err != nil {
+		t.Fatalf("read to capture sess2 failed: %v", err)
+	}
+	callsBefore := ts.callCount.Load()
+	ts.mu.Lock()
+	ts.goneFirstCall = true
+	ts.mu.Unlock()
+
+	_, err = writeTool.Exec(ctx, json.RawMessage(`{"id":"w1"}`))
+	if err == nil || !strings.Contains(err.Error(), "not retried") {
+		t.Fatalf("expected non-retry reset error on 410 write, got: %v", err)
+	}
+	if ts.callCount.Load() != callsBefore+1 {
+		t.Fatalf("410 write must not retry: callCount went from %d to %d", callsBefore, ts.callCount.Load())
+	}
+	if got := metricCounterValue(t, "railgrid_ai_mcp_reconnects_total", "outcome", "reset_write_no_retry"); got != beforeWriteNoRetry+1 {
+		t.Fatalf("reset_write_no_retry = %v, want %v", got, beforeWriteNoRetry+1)
+	}
+	// Subsequent write dials session 3 and succeeds.
+	got, err = writeTool.Exec(ctx, json.RawMessage(`{"id":"w2"}`))
+	if err != nil {
+		t.Fatalf("subsequent write after 410 reset failed: %v", err)
+	}
+	if got != "write:w2:1" {
+		t.Fatalf("got %q, want write:w2:1", got)
+	}
+	if ts.initCount.Load() != 3 {
+		t.Fatalf("expected 3 initializations after subsequent write, got %d", ts.initCount.Load())
+	}
+}
+
+func TestMCPReadRetryBrokenNewSessionIsResetAndAppErrorNotCountedAsRetryErr(t *testing.T) {
+	t.Run("broken retried session is reset without a second retry", func(t *testing.T) {
+		ctx := context.Background()
+		ts := newReconnectTestServer(t)
+
+		beforeRetryErr := metricCounterValue(t, "railgrid_ai_mcp_reconnects_total", "outcome", "retried_error")
+
+		set, err := (MCP{
+			Prefix:   "srv",
+			Endpoint: ts.server.URL,
+		}).Open(ctx, TurnInfo{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = set.Close() }()
+
+		readTool := findToolByName(t, set, "srv__read_item")
+		if _, err := readTool.Exec(ctx, json.RawMessage(`{"id":"warmup"}`)); err != nil {
+			t.Fatalf("warmup failed: %v", err)
+		}
+
+		// Both session 1 and the reconnected session 2 return 404.
+		ts.mu.Lock()
+		ts.dropCallsRemaining = 2
+		ts.mu.Unlock()
+
+		callsBefore := ts.callCount.Load()
+		if _, err := readTool.Exec(ctx, json.RawMessage(`{"id":"double-drop"}`)); err == nil {
+			t.Fatal("expected error when both initial and retried sessions break")
+		}
+		if ts.initCount.Load() != 2 {
+			t.Fatalf("expected 2 initializations (no 2nd retry), got %d", ts.initCount.Load())
+		}
+		if ts.callCount.Load() != callsBefore+2 {
+			t.Fatalf("expected exactly 1 retry (2 calls), got %d", ts.callCount.Load()-callsBefore)
+		}
+		if got := metricCounterValue(t, "railgrid_ai_mcp_reconnects_total", "outcome", "retried_error"); got != beforeRetryErr+1 {
+			t.Fatalf("retried_error = %v, want %v", got, beforeRetryErr+1)
+		}
+
+		// Because session 2 was reset when the retry broke, the next call dials
+		// session 3 cleanly and succeeds on the first try.
+		got, err := readTool.Exec(ctx, json.RawMessage(`{"id":"recover"}`))
+		if err != nil {
+			t.Fatalf("subsequent call after reset of broken retry session failed: %v", err)
+		}
+		if got != "read:recover:2" {
+			t.Fatalf("got %q, want read:recover:2", got)
+		}
+		if ts.initCount.Load() != 3 {
+			t.Fatalf("expected 3 initializations after recovery, got %d", ts.initCount.Load())
+		}
+	})
+
+	t.Run("retried read returning app error does not increment retried_error", func(t *testing.T) {
+		ctx := context.Background()
+		ts := newReconnectTestServer(t)
+
+		beforeRetryErr := metricCounterValue(t, "railgrid_ai_mcp_reconnects_total", "outcome", "retried_error")
+		beforeRetryOK := metricCounterValue(t, "railgrid_ai_mcp_reconnects_total", "outcome", "retried_ok")
+
+		set, err := (MCP{
+			Prefix:   "srv",
+			Endpoint: ts.server.URL,
+		}).Open(ctx, TurnInfo{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = set.Close() }()
+
+		readTool := findToolByName(t, set, "srv__read_item")
+		if _, err := readTool.Exec(ctx, json.RawMessage(`{"id":"warmup"}`)); err != nil {
+			t.Fatalf("warmup failed: %v", err)
+		}
+
+		// Session 1 gets 404; reconnected session 2 answers cleanly with result.IsError=true.
+		ts.mu.Lock()
+		ts.dropFirstCall = true
+		ts.appErrAfterFirstSession = true
+		ts.mu.Unlock()
+
+		_, err = readTool.Exec(ctx, json.RawMessage(`{"id":"retry-app-err"}`))
+		if err == nil || !strings.Contains(err.Error(), "404 session expired in downstream app") {
+			t.Fatalf("expected app error on retry, got: %v", err)
+		}
+		if ts.initCount.Load() != 2 {
+			t.Fatalf("expected 2 initializations, got %d", ts.initCount.Load())
+		}
+		if got := metricCounterValue(t, "railgrid_ai_mcp_reconnects_total", "outcome", "retried_error"); got != beforeRetryErr {
+			t.Fatalf("retried_error must not increment for app error on retry: got %v, want %v", got, beforeRetryErr)
+		}
+		if got := metricCounterValue(t, "railgrid_ai_mcp_reconnects_total", "outcome", "retried_ok"); got != beforeRetryOK {
+			t.Fatalf("retried_ok must not increment for app error on retry: got %v, want %v", got, beforeRetryOK)
+		}
+
+		// Session 2 stayed live (not reset by the app error).
+		ts.mu.Lock()
+		ts.appErrAfterFirstSession = false
+		ts.mu.Unlock()
+		if _, err := readTool.Exec(ctx, json.RawMessage(`{"id":"healthy-sess2"}`)); err != nil {
+			t.Fatalf("subsequent call on live session 2 failed: %v", err)
+		}
+		if ts.initCount.Load() != 2 {
+			t.Fatalf("expected session 2 to stay live without re-dial, got initCount=%d", ts.initCount.Load())
+		}
+	})
 }

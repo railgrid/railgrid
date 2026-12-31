@@ -231,6 +231,8 @@ const (
 
 	truncatedToolArgsNotice = "error: tool call arguments were truncated because the model response hit the output token limit; the tool was not executed. Retry with smaller or split arguments."
 
+	toolErrorLoopSkippedNotice = "error: skipped because turn stopped due to tool error loop"
+
 	refusalNotice = "The model refused to complete this request."
 )
 
@@ -320,7 +322,7 @@ func (l *loop) run(ctx context.Context, decision *runtime.Decision) (runtime.Out
 					l.st.Messages = append(l.st.Messages, runtime.Message{
 						Role: runtime.RoleTool, ToolCallID: call.ID, Name: call.Name, Content: truncatedToolArgsNotice,
 					})
-					recordToolCallMetric(l.toolEffectLabel(call), "truncated_args", 0)
+					recordToolCallCountMetric(l.toolEffectLabel(call), "truncated_args")
 					snap := l.snapshotLoopGuard()
 					l.recordToolError(call, truncatedToolArgsNotice)
 					l.updatePendingToolErrorSteer(snap)
@@ -791,6 +793,13 @@ func (l *loop) runBatch(ctx context.Context, batch []runtime.ToolCall) (*runtime
 		res := results[i]
 		if park := tools.AsPark(res.err); park != nil {
 			if notice, stop := l.toolErrorLoopStop(); stop {
+				for _, c := range batch[i:] {
+					if err := l.sink.ToolEnd(ctx, runtime.ToolResult{Call: c, Result: toolErrorLoopSkippedNotice, Error: true}); err != nil {
+						return nil, err
+					}
+					l.st.Messages = append(l.st.Messages, runtime.Message{Role: runtime.RoleTool, ToolCallID: c.ID, Name: c.Name, Content: toolErrorLoopSkippedNotice})
+					l.st.Pending = l.st.Pending[1:]
+				}
 				if err := l.checkpoint(ctx); err != nil {
 					return nil, err
 				}

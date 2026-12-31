@@ -500,6 +500,194 @@ func TestToolErrorLoopStopsBeforeParkingSubsequentCall(t *testing.T) {
 	}
 }
 
+func TestToolErrorLoopStopsBeforeParkingParallelReadBatch(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		batch       []runtime.ToolCall
+		skippedIDs  []string
+		wantStarted []string
+	}{
+		{
+			name: "broken_read then ask_user",
+			batch: []runtime.ToolCall{
+				{ID: "f4", Name: "broken_read", Arguments: `{}`},
+				{ID: "q1", Name: tools.AskUserName, Arguments: `{"question":"continue?"}`},
+			},
+			skippedIDs:  []string{"q1"},
+			wantStarted: []string{"f1", "f2", "f3", "f4", "q1"},
+		},
+		{
+			name: "broken_read then ask_user then read2",
+			batch: []runtime.ToolCall{
+				{ID: "f4", Name: "broken_read", Arguments: `{}`},
+				{ID: "q1", Name: tools.AskUserName, Arguments: `{"question":"continue?"}`},
+				{ID: "r1", Name: "read2", Arguments: `{}`},
+			},
+			skippedIDs:  []string{"q1", "r1"},
+			wantStarted: []string{"f1", "f2", "f3", "f4", "q1", "r1"},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var failRuns, read2Runs atomic.Int32
+			set, _ := tools.AskUser().Open(context.Background(), tools.TurnInfo{})
+			ts := ledgered(t, append(set.Tools,
+				tool("broken_read", assistant.ToolRead, tools.ApprovalNever, &failRuns, func(json.RawMessage) (string, error) {
+					return "", errors.New("broken")
+				}),
+				tool("read2", assistant.ToolRead, tools.ApprovalNever, &read2Runs, func(json.RawMessage) (string, error) {
+					return "ok", nil
+				}),
+			)...)
+
+			model := &scripted{steps: []func(llm.Request) (llm.Response, error){
+				calls(runtime.ToolCall{ID: "f1", Name: "broken_read", Arguments: `{}`}),
+				calls(runtime.ToolCall{ID: "f2", Name: "broken_read", Arguments: `{}`}),
+				calls(runtime.ToolCall{ID: "f3", Name: "broken_read", Arguments: `{}`}),
+				calls(tc.batch...),
+				say("unreachable"),
+			}}
+
+			s := &sink{}
+			out, err := newRuntime(model).Start(context.Background(), turn, input(ts), s)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if out.Status != runtime.StatusCompleted || out.Parked != nil {
+				t.Fatalf("expected stop without parking, got %+v", out)
+			}
+			if failRuns.Load() != 4 {
+				t.Fatalf("failRuns = %d, want 4", failRuns.Load())
+			}
+			last := s.messages[len(s.messages)-1]
+			if last.Phase != assistant.PhaseFinal || last.StopReason != runtime.StopReasonToolErrorLoop || !strings.Contains(last.Content, "broken_read") {
+				t.Fatalf("final message %+v", last)
+			}
+
+			// Every started tool call must have a matching ToolEnd (no item left in progress).
+			if len(s.started) != len(tc.wantStarted) {
+				t.Fatalf("started = %v, want %v", s.started, tc.wantStarted)
+			}
+			if len(s.ended) != len(s.started) {
+				t.Fatalf("ended %d calls for %d started calls: started=%v ended=%+v", len(s.ended), len(s.started), s.started, s.ended)
+			}
+			endedByID := make(map[string]runtime.ToolResult, len(s.ended))
+			for _, r := range s.ended {
+				endedByID[r.Call.ID] = r
+			}
+			for _, id := range s.started {
+				if _, ok := endedByID[id]; !ok {
+					t.Errorf("started tool call %q has no matching ToolEnd", id)
+				}
+			}
+			for _, id := range tc.skippedIDs {
+				res := endedByID[id]
+				if !res.Error || res.Result != toolErrorLoopSkippedNotice {
+					t.Errorf("skipped call %q ToolEnd = %+v, want error %q", id, res, toolErrorLoopSkippedNotice)
+				}
+			}
+
+			// Checkpointed messages and pending queue must remain cleanly paired.
+			var st state
+			if err := json.Unmarshal(s.lastCheckpoint(), &st); err != nil {
+				t.Fatal(err)
+			}
+			if len(st.Pending) != 0 || st.Parked != nil {
+				t.Fatalf("checkpointed Pending=%+v Parked=%+v, want empty/nil", st.Pending, st.Parked)
+			}
+			if err := runtime.ValidatePairing(st.Messages); err != nil {
+				t.Fatalf("checkpointed messages failed ValidatePairing: %v", err)
+			}
+		})
+	}
+}
+
+func TestEnsurePendingToolErrorSteerDeduplicatesTrailingUserSuffix(t *testing.T) {
+	const steer = toolErrorSteeringPrefix + " failed 2 times for \"broken\" with the same arguments and error."
+
+	t.Run("trailing user suffix with user steering message", func(t *testing.T) {
+		l := &loop{st: &state{
+			PendingToolErrorSteer: steer,
+			Messages: []runtime.Message{
+				{Role: runtime.RoleUser, Content: "do it"},
+				{Role: runtime.RoleAssistant, ToolCalls: []runtime.ToolCall{{ID: "c1", Name: "broken"}}},
+				{Role: runtime.RoleTool, ToolCallID: "c1", Name: "broken", Content: "error: boom"},
+				{Role: runtime.RoleUser, Content: steer},
+				{Role: runtime.RoleUser, Content: "user steering M"},
+			},
+		}}
+		l.ensurePendingToolErrorSteer()
+		if got := countToolErrorSteering(l.st.Messages); got != 1 {
+			t.Fatalf("got %d steering messages, want 1: %+v", got, l.st.Messages)
+		}
+		if len(l.st.Messages) != 5 {
+			t.Fatalf("len(Messages) = %d, want 5", len(l.st.Messages))
+		}
+	})
+
+	t.Run("stops scan at non-user boundary", func(t *testing.T) {
+		l := &loop{st: &state{
+			PendingToolErrorSteer: steer,
+			Messages: []runtime.Message{
+				{Role: runtime.RoleUser, Content: "do it"},
+				{Role: runtime.RoleUser, Content: steer},
+				{Role: runtime.RoleAssistant, ToolCalls: []runtime.ToolCall{{ID: "c2", Name: "broken"}}},
+				{Role: runtime.RoleTool, ToolCallID: "c2", Name: "broken", Content: "error: boom"},
+				{Role: runtime.RoleUser, Content: "user steering M"},
+			},
+		}}
+		l.ensurePendingToolErrorSteer()
+		if got := countToolErrorSteering(l.st.Messages); got != 2 {
+			t.Fatalf("got %d steering messages, want 2: %+v", got, l.st.Messages)
+		}
+		if last := l.st.Messages[len(l.st.Messages)-1]; last.Role != runtime.RoleUser || last.Content != steer {
+			t.Fatalf("last message = %+v, want steer", last)
+		}
+	})
+
+	t.Run("crash recovery resume with user steering does not duplicate", func(t *testing.T) {
+		var runs atomic.Int32
+		ts := ledgered(t, tool("broken", assistant.ToolRead, tools.ApprovalNever, &runs, func(json.RawMessage) (string, error) {
+			return "", errors.New("boom")
+		}))
+
+		// Fail twice -> PendingToolErrorSteer injected & checkpointed before 3rd ask crashes.
+		model1 := &scripted{steps: []func(llm.Request) (llm.Response, error){
+			calls(runtime.ToolCall{ID: "b1", Name: "broken", Arguments: `{}`}),
+			calls(runtime.ToolCall{ID: "b2", Name: "broken", Arguments: `{}`}),
+			func(llm.Request) (llm.Response, error) { return llm.Response{}, errors.New("worker crashed") },
+		}}
+		s1 := &sink{}
+		if _, err := newRuntime(model1).Start(context.Background(), turn, input(ts), s1); err == nil {
+			t.Fatal("expected crash error")
+		}
+
+		// Resume with a user steering message arriving during recovery.
+		model2 := &scripted{steps: []func(llm.Request) (llm.Response, error){
+			func(req llm.Request) (llm.Response, error) {
+				if err := runtime.ValidatePairing(req.Messages); err != nil {
+					return llm.Response{}, err
+				}
+				if got := countToolErrorSteering(req.Messages); got != 1 {
+					return llm.Response{}, fmt.Errorf("got %d tool-error steering messages on resume, want 1: %+v", got, req.Messages)
+				}
+				n := len(req.Messages)
+				if n < 2 || !strings.HasPrefix(req.Messages[n-2].Content, toolErrorSteeringPrefix) || req.Messages[n-1].Content != "please try another path" {
+					return llm.Response{}, fmt.Errorf("unexpected trailing messages: %+v", req.Messages[max(0, n-3):])
+				}
+				return llm.Response{Content: "recovered cleanly"}, nil
+			},
+		}}
+		s2 := &sink{steering: []runtime.Message{{Role: runtime.RoleUser, Content: "please try another path"}}}
+		out, err := newRuntime(model2).Resume(context.Background(), turn, runtime.Resumption{
+			State: s1.lastCheckpoint(),
+			Input: runtime.Input{System: []string{"you help"}, Tools: ts},
+		}, s2)
+		if err != nil || out.Status != runtime.StatusCompleted || out.Final != "recovered cleanly" {
+			t.Fatalf("resume outcome %+v err=%v", out, err)
+		}
+	})
+}
+
 func TestToolErrorSteeringPersistsAcrossParkResumeAndCompaction(t *testing.T) {
 	t.Run("across park and resume", func(t *testing.T) {
 		var failRuns, approveRuns atomic.Int32

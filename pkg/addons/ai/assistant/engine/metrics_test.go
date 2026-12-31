@@ -303,3 +303,121 @@ func TestLaunchWithRecordsFailedMetricOnBadCheckpoint(t *testing.T) {
 		t.Fatalf("failed metric for bad checkpoint = %v, want %v", got, beforeUnknown+1)
 	}
 }
+
+func TestLaunchWithNormalizesUnregisteredCheckpointRuntime(t *testing.T) {
+	ctx := context.Background()
+	st := memory.New()
+	eng, err := New(Config{
+		Store:    st,
+		Worker:   "w1",
+		LeaseTTL: 5 * time.Second,
+		Hooks: Hooks{
+			PrepareTurn: func(context.Context, TurnContext) (Plan, error) { return Plan{}, nil },
+		},
+		Runtimes: map[string]runtime.Runtime{modelruntime.Name: noopRuntime{}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer eng.Close()
+
+	const legacyRT = "legacy-retired-rt"
+	scope := assistant.Scope{Cluster: "c1", OwnerKind: "Agent", Owner: "helper", OwnerUID: "uid-2"}
+	sess, err := st.CreateSession(ctx, assistant.Session{
+		Scope: scope, ID: "s-unreg-ck", Runtime: modelruntime.Name, CreatedBy: "alice",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Checkpoint carries a valid Scope that doesn't own the session, so
+	// readCheckpoint succeeds with ck.Runtime == legacyRT and GetSession fails.
+	wrongScope := assistant.Scope{Cluster: "c1", OwnerKind: "Agent", Owner: "other-owner", OwnerUID: "uid-other"}
+	ckRaw, err := json.Marshal(checkpoint{Scope: wrongScope, Runtime: legacyRT})
+	if err != nil {
+		t.Fatal(err)
+	}
+	turn, _, err := st.CreateTurn(ctx, assistant.Turn{
+		Cluster:    scope.Cluster,
+		ID:         "t-unreg-ck",
+		SessionID:  sess.ID,
+		Actor:      "alice",
+		Status:     assistant.TurnQueued,
+		StartedAt:  time.Now().Add(-500 * time.Millisecond),
+		Checkpoint: ckRaw,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	beforeUnknown := gatherEngineCounter(t, "railgrid_ai_turns_total", "unknown", string(assistant.TurnFailed))
+	beforeLegacy := gatherEngineCounter(t, "railgrid_ai_turns_total", legacyRT, string(assistant.TurnFailed))
+
+	_, launched, launchErr := eng.launchWith(ctx, turn, nil, nil)
+	if launched || launchErr == nil {
+		t.Fatalf("expected launchWith failure for missing session, got launched=%v err=%v", launched, launchErr)
+	}
+	if got := gatherEngineCounter(t, "railgrid_ai_turns_total", "unknown", string(assistant.TurnFailed)); got != beforeUnknown+1 {
+		t.Fatalf("failed metric for unregistered checkpoint runtime = %v, want %v", got, beforeUnknown+1)
+	}
+	if got := gatherEngineCounter(t, "railgrid_ai_turns_total", legacyRT, string(assistant.TurnFailed)); got != beforeLegacy {
+		t.Fatalf("unregistered checkpoint runtime label %q must not be emitted: got %v, want %v", legacyRT, got, beforeLegacy)
+	}
+}
+
+func TestUnknownPlanRuntimeReportsUnknownMetric(t *testing.T) {
+	ctx := context.Background()
+	st := memory.New()
+	done := make(chan assistant.Turn, 1)
+	eng, err := New(Config{
+		Store:    st,
+		Worker:   "w1",
+		LeaseTTL: 5 * time.Second,
+		Hooks: Hooks{
+			PrepareTurn: func(context.Context, TurnContext) (Plan, error) {
+				return Plan{Runtime: "nonexistent-plan-rt"}, nil
+			},
+			OnTurnEnd: func(_ context.Context, _ assistant.Session, turn assistant.Turn) {
+				select {
+				case done <- turn:
+				default:
+				}
+			},
+		},
+		Runtimes: map[string]runtime.Runtime{modelruntime.Name: noopRuntime{}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer eng.Close()
+
+	scope := assistant.Scope{Cluster: "c1", OwnerKind: "Agent", Owner: "helper", OwnerUID: "uid-3"}
+	sess, err := st.CreateSession(ctx, assistant.Session{
+		Scope: scope, ID: "s-unknown-plan-rt", Runtime: modelruntime.Name, CreatedBy: "alice",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	beforeUnknown := gatherEngineCounter(t, "railgrid_ai_turns_total", "unknown", string(assistant.TurnFailed))
+	beforeModel := gatherEngineCounter(t, "railgrid_ai_turns_total", modelruntime.Name, string(assistant.TurnFailed))
+
+	if _, err := eng.StartTurn(ctx, scope, assistant.Viewer{User: "alice"}, sess.ID, TurnRequest{Content: "hello"}); err != nil {
+		t.Fatalf("StartTurn failed: %v", err)
+	}
+
+	select {
+	case finished := <-done:
+		if finished.Status != assistant.TurnFailed {
+			t.Fatalf("expected TurnFailed, got %s", finished.Status)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for turn to finish")
+	}
+
+	if got := gatherEngineCounter(t, "railgrid_ai_turns_total", "unknown", string(assistant.TurnFailed)); got != beforeUnknown+1 {
+		t.Fatalf("unknown failed metric = %v, want %v", got, beforeUnknown+1)
+	}
+	if got := gatherEngineCounter(t, "railgrid_ai_turns_total", modelruntime.Name, string(assistant.TurnFailed)); got != beforeModel {
+		t.Fatalf("model failed metric must not increment when plan.Runtime is unknown: got %v, want %v", got, beforeModel)
+	}
+}

@@ -280,7 +280,7 @@ func (chatWire) call(ctx context.Context, c *http.Client, s resolve.Settings, re
 			reported = true
 		}
 		for _, choice := range chunk.Choices {
-			if choice.Index > 0 {
+			if choice.Index != 0 {
 				continue
 			}
 			if choice.FinishReason != "" {

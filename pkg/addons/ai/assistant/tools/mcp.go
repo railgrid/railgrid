@@ -65,6 +65,10 @@ type OutputSpiller func(ctx context.Context, turn TurnInfo, prefix, toolName str
 const (
 	// mcpOpenTimeout bounds connecting to a server and listing its tools.
 	mcpOpenTimeout = 60 * time.Second
+	// mcpDeleteTimeout bounds HTTP DELETE session-teardown requests issued by
+	// go-sdk's StreamableClientTransport.Close() so a blackholed TCP connection
+	// cannot leak goroutines or block close indefinitely.
+	mcpDeleteTimeout = 5 * time.Second
 	// DefaultMCPCallTimeout bounds one tool call when MCP.CallTimeout does
 	// not say otherwise. The turn's own deadline, which the call's context
 	// carries, ends it sooner.
@@ -199,17 +203,22 @@ type lazyMCPSession struct {
 }
 
 func (l *lazyMCPSession) get(ctx context.Context) (*mcp.ClientSession, error) {
+	sess, _, err := l.getWithEvict(ctx)
+	return sess, err
+}
+
+func (l *lazyMCPSession) getWithEvict(ctx context.Context) (*mcp.ClientSession, bool, error) {
 	l.dialMu.Lock()
 	defer l.dialMu.Unlock()
 	l.mu.Lock()
 	if l.closed {
 		l.mu.Unlock()
-		return nil, errMCPSessionClosed
+		return nil, false, errMCPSessionClosed
 	}
 	if l.session != nil {
 		sess := l.session
 		l.mu.Unlock()
-		return sess, nil
+		return sess, false, nil
 	}
 	dialCtx, cancel := context.WithTimeout(ctx, mcpOpenTimeout)
 	l.dialCancel = cancel
@@ -221,9 +230,13 @@ func (l *lazyMCPSession) get(ctx context.Context) (*mcp.ClientSession, error) {
 	l.mu.Lock()
 	l.dialCancel = nil
 	closed := l.closed
+	shouldEvict := false
 	if err == nil && !closed {
 		l.session = sess
 		l.dialEvicted = false
+	} else if err != nil && !closed && ctx.Err() == nil && l.session == nil && !l.dialEvicted {
+		l.dialEvicted = true
+		shouldEvict = true
 	}
 	l.mu.Unlock()
 
@@ -231,22 +244,18 @@ func (l *lazyMCPSession) get(ctx context.Context) (*mcp.ClientSession, error) {
 		if err == nil && sess != nil {
 			_ = sess.Close()
 		}
-		return nil, errMCPSessionClosed
+		return nil, false, errMCPSessionClosed
 	}
 	if err != nil {
-		return nil, err
+		return nil, shouldEvict, err
 	}
-	return sess, nil
+	return sess, false, nil
 }
 
-func (l *lazyMCPSession) claimDialFailureEvict() bool {
+func (l *lazyMCPSession) hasSession() bool {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	if l.closed || l.dialEvicted {
-		return false
-	}
-	l.dialEvicted = true
-	return true
+	return l.session != nil
 }
 
 func (l *lazyMCPSession) isClosed() bool {
@@ -299,6 +308,18 @@ var brokenMCPSessionSubstrings = []string{
 	"http2: response body closed",
 	"stream error:",
 	"closed idle connection",
+	// HTTP 410 Gone from go-sdk/mcp/streamable.go (permanently kills session).
+	": gone",
+}
+
+// isJSONRPCServerError reports whether err carries a genuine JSON-RPC error
+// payload returned over a healthy session. go-sdk wraps transport-level
+// http.Client.Do errors with its synthetic jsonrpc2.ErrRejected sentinel
+// (code -32005, "rejected by transport"), which is excluded here so transport
+// failures are still inspected.
+func isJSONRPCServerError(err error) bool {
+	var rpcErr *jsonrpc.Error
+	return errors.As(err, &rpcErr) && (rpcErr.Code != -32005 || rpcErr.Message != "rejected by transport")
 }
 
 func isMCPSessionBroken(err error) bool {
@@ -306,6 +327,15 @@ func isMCPSessionBroken(err error) bool {
 		return false
 	}
 	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, errMCPSessionClosed) {
+		return false
+	}
+	// Never run transport or auth substring checks against JSON-RPC error
+	// payloads returned over a healthy session.
+	if isJSONRPCServerError(err) {
+		return false
+	}
+	msg := strings.ToLower(err.Error())
+	if strings.Contains(msg, "unauthorized") || strings.Contains(msg, "forbidden") {
 		return false
 	}
 	if errors.Is(err, mcp.ErrSessionMissing) ||
@@ -317,16 +347,6 @@ func isMCPSessionBroken(err error) bool {
 		errors.Is(err, syscall.ECONNABORTED) ||
 		errors.Is(err, net.ErrClosed) {
 		return true
-	}
-	// Never run transport substring checks against JSON-RPC error payloads
-	// returned over a healthy session.
-	var rpcErr *jsonrpc.Error
-	if errors.As(err, &rpcErr) {
-		return false
-	}
-	msg := strings.ToLower(err.Error())
-	if strings.Contains(msg, "unauthorized") || strings.Contains(msg, "forbidden") {
-		return false
 	}
 	for _, s := range brokenMCPSessionSubstrings {
 		if strings.Contains(msg, s) {
@@ -498,6 +518,9 @@ func (m MCP) Open(ctx context.Context, turn TurnInfo) (Set, error) {
 		watched.Transport = refused
 		httpClient = &watched
 	}
+	bounded := *httpClient
+	bounded.Transport = deleteTimeoutTransport{base: transport(httpClient), timeout: mcpDeleteTimeout}
+	httpClient = &bounded
 	var clientOptions *mcp.ClientOptions
 	if m.NoRoots {
 		clientOptions = &mcp.ClientOptions{Capabilities: &mcp.ClientCapabilities{}}
@@ -584,9 +607,9 @@ func (m MCP) Open(ctx context.Context, turn TurnInfo) (Set, error) {
 				Effect:      assistant.ToolWrite,
 				Approval:    ApprovalOnRequest,
 				Exec: func(ctx context.Context, args json.RawMessage) (string, error) {
-					sess, err := lazy.get(ctx)
+					sess, shouldEvict, err := lazy.getWithEvict(ctx)
 					if err != nil {
-						if m.CatalogCache != nil && m.CatalogKey != "" && ctx.Err() == nil && !errors.Is(err, errMCPSessionClosed) && lazy.claimDialFailureEvict() {
+						if shouldEvict && m.CatalogCache != nil && m.CatalogKey != "" && !lazy.hasSession() {
 							m.CatalogCache.Delete(m.CatalogKey)
 							recordMCPCatalogCache("evict")
 						}
@@ -608,20 +631,41 @@ func (m MCP) Open(ctx context.Context, turn TurnInfo) (Set, error) {
 						recordMCPReconnect("reset_write_no_retry")
 						return "", fmt.Errorf("MCP session for %s was lost during write tool %s (not retried to avoid duplicate side effects; session reset for subsequent calls): %w", m.Prefix, name, err)
 					}
-					newSess, gerr := lazy.get(ctx)
+					newSess, retryEvict, gerr := lazy.getWithEvict(ctx)
 					if gerr != nil {
 						if errors.Is(gerr, errMCPSessionClosed) {
 							return "", gerr
 						}
-						recordMCPReconnect("retried_error")
+						if retryEvict && m.CatalogCache != nil && m.CatalogKey != "" && !lazy.hasSession() {
+							m.CatalogCache.Delete(m.CatalogKey)
+							recordMCPCatalogCache("evict")
+						}
+						if ctx.Err() == nil {
+							recordMCPReconnect("retried_error")
+						}
 						return "", gerr
 					}
-					res, _, _, _, retryErr := callMCP(ctx, newSess, turn, m.Prefix, name, args, m.callTimeout, app, allowedGroups, showImages, persistImage, spillOutput, unauth)
+					res, retryAppErr, retryUnauth, retryTimedOut, retryErr := callMCP(ctx, newSess, turn, m.Prefix, name, args, m.callTimeout, app, allowedGroups, showImages, persistImage, spillOutput, unauth)
 					if retryErr != nil {
 						if errors.Is(retryErr, errMCPSessionClosed) || lazy.isClosed() {
 							return "", errMCPSessionClosed
 						}
-						recordMCPReconnect("retried_error")
+						if !retryAppErr && !retryUnauth && !retryTimedOut && ctx.Err() == nil && isMCPSessionBroken(retryErr) {
+							retryCleared, retryClosed := lazy.reset(newSess)
+							if retryClosed {
+								return "", errMCPSessionClosed
+							}
+							if retryCleared && m.CatalogCache != nil && m.CatalogKey != "" {
+								m.CatalogCache.Delete(m.CatalogKey)
+								recordMCPCatalogCache("evict")
+							}
+						}
+						// A tool-level application error (result.IsError) or caller
+						// cancellation means the reconnect itself did not fail;
+						// only record transport/auth/timeout/protocol retry failures.
+						if !retryAppErr && ctx.Err() == nil {
+							recordMCPReconnect("retried_error")
+						}
 						return "", retryErr
 					}
 					recordMCPReconnect("retried_ok")
@@ -753,7 +797,7 @@ func callMCP(ctx context.Context, session *mcp.ClientSession, turn TurnInfo, pre
 	}
 	result, err := session.CallTool(ctx, &mcp.CallToolParams{Name: name, Arguments: args})
 	if err != nil {
-		if callUnauth.Load() {
+		if callUnauth.Load() || (unauth != nil && !isJSONRPCServerError(err) && strings.Contains(strings.ToLower(err.Error()), "unauthorized")) {
 			return "", false, true, false, fmt.Errorf("OAuth token for MCP server %s was rejected (401 Unauthorized); reconnect it in AI → Tool connections: %w", prefix, err)
 		}
 		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
@@ -1049,6 +1093,41 @@ func (h headerTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 		clone.Header.Set("Authorization", "Bearer "+h.token)
 	}
 	return h.base.RoundTrip(clone)
+}
+
+type deleteTimeoutTransport struct {
+	base    http.RoundTripper
+	timeout time.Duration
+}
+
+type cancelOnCloseBody struct {
+	io.ReadCloser
+	cancel context.CancelFunc
+	once   sync.Once
+}
+
+func (b *cancelOnCloseBody) Close() error {
+	err := b.ReadCloser.Close()
+	b.once.Do(b.cancel)
+	return err
+}
+
+func (t deleteTimeoutTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	if r.Method != http.MethodDelete || t.timeout <= 0 {
+		return t.base.RoundTrip(r)
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), t.timeout)
+	resp, err := t.base.RoundTrip(r.WithContext(ctx))
+	if err != nil {
+		cancel()
+		return nil, err
+	}
+	if resp == nil || resp.Body == nil {
+		cancel()
+		return resp, nil
+	}
+	resp.Body = &cancelOnCloseBody{ReadCloser: resp.Body, cancel: cancel}
+	return resp, nil
 }
 
 func transport(c *http.Client) http.RoundTripper {

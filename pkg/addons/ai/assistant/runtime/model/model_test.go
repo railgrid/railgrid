@@ -968,6 +968,37 @@ func TestMaxTokensTextAutoContinuationAndCap(t *testing.T) {
 
 func TestMaxTokensTruncatedToolCallsNotExecuted(t *testing.T) {
 	t.Run("skips execution, pairs error tool results, and recovers", func(t *testing.T) {
+		gatherTruncatedMetrics := func() (calls float64, durationSamples uint64) {
+			fams, err := ctrlmetrics.Registry.Gather()
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, mf := range fams {
+				for _, m := range mf.GetMetric() {
+					var eff, out string
+					for _, lp := range m.GetLabel() {
+						switch lp.GetName() {
+						case "effect":
+							eff = lp.GetValue()
+						case "outcome":
+							out = lp.GetValue()
+						}
+					}
+					if eff != "write" || out != "truncated_args" {
+						continue
+					}
+					switch mf.GetName() {
+					case "railgrid_ai_runtime_tool_calls_total":
+						calls = m.GetCounter().GetValue()
+					case "railgrid_ai_runtime_tool_duration_seconds":
+						durationSamples = m.GetHistogram().GetSampleCount()
+					}
+				}
+			}
+			return calls, durationSamples
+		}
+		beforeCalls, beforeDurationSamples := gatherTruncatedMetrics()
+
 		var runs atomic.Int32
 		ts := ledgered(t, tool("write_file", assistant.ToolWrite, tools.ApprovalNever, &runs, nil))
 		model := &scripted{steps: []func(llm.Request) (llm.Response, error){
@@ -1010,6 +1041,13 @@ func TestMaxTokensTruncatedToolCallsNotExecuted(t *testing.T) {
 		}
 		if len(s.ended) != 3 || !s.ended[0].Error || s.ended[0].Result != truncatedToolArgsNotice || !s.ended[1].Error || s.ended[2].Error {
 			t.Fatalf("tool ends = %+v", s.ended)
+		}
+		afterCalls, afterDurationSamples := gatherTruncatedMetrics()
+		if afterCalls-beforeCalls != 2 {
+			t.Fatalf("truncated_args tool_calls_total delta = %v, want 2", afterCalls-beforeCalls)
+		}
+		if afterDurationSamples != beforeDurationSamples {
+			t.Fatalf("truncated_args observed tool_duration_seconds histogram: before=%d after=%d", beforeDurationSamples, afterDurationSamples)
 		}
 	})
 

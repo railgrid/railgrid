@@ -1415,6 +1415,7 @@ func TestCompactionFiltersAllSyntheticUserMessages(t *testing.T) {
 		{Role: runtime.RoleUser, Content: toolErrorSteeringPrefix + " failed 2 times for \"read\"."},
 		{Role: runtime.RoleUser, Content: compactionSteeringNotice},
 		{Role: runtime.RoleUser, Content: compactionReadOnlySteeringNotice},
+		{Role: runtime.RoleUser, Content: "   \t\n  "},
 	}
 	retained := recentUserMessages(msgs, 1000)
 	if !slices.Equal(retained, []string{"real user task"}) {
@@ -1423,6 +1424,140 @@ func TestCompactionFiltersAllSyntheticUserMessages(t *testing.T) {
 	if got := latestUser(msgs); got != "real user task" {
 		t.Fatalf("latestUser = %q, want real user task", got)
 	}
+
+	// Trailing whitespace-only user message must not fail compact()'s keeps(replacement, latest) check.
+	l := &loop{
+		in:     runtime.Input{System: []string{"you help"}},
+		st:     &state{Messages: msgs},
+		r:      New(Options{ContextWindow: 2000}),
+		client: &scripted{window: 2000, steps: []func(llm.Request) (llm.Response, error){compactStep("summary")}},
+		sink:   &sink{},
+	}
+	if err := l.compact(context.Background(), false); err != nil {
+		t.Fatalf("compact failed with trailing whitespace-only user message: %v", err)
+	}
+	if !keeps(l.st.Messages, "real user task") {
+		t.Fatalf("expected real user task preserved: %+v", l.st.Messages)
+	}
+}
+
+func TestCompactBudgetsPendingToolErrorSteer(t *testing.T) {
+	pendingSteer := toolErrorSteeringPrefix + " " + strings.Repeat("try a different approach ", 12) // ~75 tokens + 8 = ~83 tokens
+
+	t.Run("subtracts PendingToolErrorSteer from room", func(t *testing.T) {
+		// Window=400 => budget=300. fixed ("you help")=2, SummaryPrefix (~96), summary("sum")=1 => baseRoom ~201.
+		// older (~105 tokens) + latest (~61 tokens) would BOTH fit in baseRoom (~166 <= 201),
+		// but with pendingSteer (~83 tokens) subtracted, room ~118 only fits latest.
+		older := strings.Repeat("oldmsg ", 55)  // ~97 tokens + 8 = 105
+		latest := strings.Repeat("curmsg ", 30) // ~53 tokens + 8 = 61
+		msgs := []runtime.Message{
+			{Role: runtime.RoleUser, Content: older},
+			{Role: runtime.RoleAssistant, Content: "ack"},
+			{Role: runtime.RoleUser, Content: latest},
+			{Role: runtime.RoleAssistant, ToolCalls: []runtime.ToolCall{{ID: "t1", Name: "read", Arguments: "{}"}}},
+			{Role: runtime.RoleTool, ToolCallID: "t1", Name: "read", Content: strings.Repeat("x", 240)},
+		}
+		l := &loop{
+			in:     runtime.Input{System: []string{"you help"}},
+			st:     &state{Messages: msgs, PendingToolErrorSteer: pendingSteer},
+			r:      New(Options{ContextWindow: 400}),
+			client: &scripted{window: 400, steps: []func(llm.Request) (llm.Response, error){compactStep("sum")}},
+			sink:   &sink{},
+		}
+		if err := l.compact(context.Background(), true); err != nil {
+			t.Fatalf("compact: %v", err)
+		}
+		if !keeps(l.st.Messages, latest) {
+			t.Fatalf("expected latest user message kept")
+		}
+		if keeps(l.st.Messages, older) {
+			t.Fatalf("expected older user message dropped when PendingToolErrorSteer reduces room")
+		}
+		if got := l.st.Messages[len(l.st.Messages)-1].Content; got != pendingSteer {
+			t.Fatalf("expected PendingToolErrorSteer appended last, got %q", got)
+		}
+		if est, b := l.estimate(), l.budget(); est > b {
+			t.Fatalf("post-compaction estimate %d exceeded budget %d", est, b)
+		}
+	})
+
+	t.Run("subtracts PendingToolErrorSteer from tail remaining", func(t *testing.T) {
+		// Window=800 => budget=600, 10% tail cap=60. baseRoom ~501.
+		// latest (~378 tokens) leaves ~115 tokens without steer (enough for ~51-token tail),
+		// but with pendingSteer (~103 tokens) remaining drops to ~12, forcing tail omission.
+		longSteer := toolErrorSteeringPrefix + " " + strings.Repeat("switch tool strategy now ", 14)
+		latest := strings.Repeat("task ", 296) // 370 tokens + 8 = 378
+		makeMsgs := func() []runtime.Message {
+			return []runtime.Message{
+				{Role: runtime.RoleUser, Content: latest},
+				{Role: runtime.RoleAssistant, ToolCalls: []runtime.ToolCall{{ID: "t1", Name: "read", Arguments: "{}"}}},
+				{Role: runtime.RoleTool, ToolCallID: "t1", Name: "read", Content: strings.Repeat("x", 100)},
+			}
+		}
+		hasToolMsg := func(ms []runtime.Message) bool {
+			for _, m := range ms {
+				if m.Role == runtime.RoleTool {
+					return true
+				}
+			}
+			return false
+		}
+
+		// Control: without PendingToolErrorSteer, the tail fits and is kept.
+		ctrl := &loop{
+			in:     runtime.Input{System: []string{"you help"}},
+			st:     &state{Messages: makeMsgs()},
+			r:      New(Options{ContextWindow: 800}),
+			client: &scripted{window: 800, steps: []func(llm.Request) (llm.Response, error){compactStep("sum")}},
+			sink:   &sink{},
+		}
+		if err := ctrl.compact(context.Background(), true); err != nil {
+			t.Fatalf("control compact: %v", err)
+		}
+		if !hasToolMsg(ctrl.st.Messages) {
+			t.Fatalf("expected control compact without PendingToolErrorSteer to retain tool tail")
+		}
+
+		// With PendingToolErrorSteer, remaining shrinks below tail size so tail is omitted and total stays within budget.
+		steered := &loop{
+			in:     runtime.Input{System: []string{"you help"}},
+			st:     &state{Messages: makeMsgs(), PendingToolErrorSteer: longSteer},
+			r:      New(Options{ContextWindow: 800}),
+			client: &scripted{window: 800, steps: []func(llm.Request) (llm.Response, error){compactStep("sum")}},
+			sink:   &sink{},
+		}
+		if err := steered.compact(context.Background(), true); err != nil {
+			t.Fatalf("steered compact: %v", err)
+		}
+		if hasToolMsg(steered.st.Messages) {
+			t.Fatalf("expected tool tail omitted when PendingToolErrorSteer consumes remaining budget")
+		}
+		if est, b := steered.estimate(), steered.budget(); est > b {
+			t.Fatalf("steered post-compaction estimate %d exceeded budget %d", est, b)
+		}
+	})
+
+	t.Run("preserves latest user message via baseRoom fallback when PendingToolErrorSteer is large", func(t *testing.T) {
+		// latest (~135 tokens) fits in baseRoom (~201) but not in baseRoom - pendingSteer (~118).
+		bigLatest := strings.Repeat("task ", 108) // ~135 tokens
+		msgs := []runtime.Message{
+			{Role: runtime.RoleUser, Content: bigLatest},
+			{Role: runtime.RoleAssistant, Content: "working"},
+		}
+		l := &loop{
+			in:     runtime.Input{System: []string{"you help"}},
+			st:     &state{Messages: msgs, PendingToolErrorSteer: pendingSteer},
+			r:      New(Options{ContextWindow: 400}),
+			client: &scripted{window: 400, steps: []func(llm.Request) (llm.Response, error){compactStep("sum")}},
+			sink:   &sink{},
+		}
+		if err := l.compact(context.Background(), true); err != nil {
+			t.Fatalf("compact failed when latest fits in baseRoom: %v", err)
+		}
+		if !keeps(l.st.Messages, bigLatest) {
+			t.Fatalf("latest user message dropped despite baseRoom fallback")
+		}
+	})
 }
 
 func TestTightBudgetCompactionShrinksOrOmitsLedgerToKeepLatestUser(t *testing.T) {

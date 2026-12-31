@@ -200,8 +200,10 @@ func (l *loop) ensurePendingToolErrorSteer() {
 	if l.st.PendingToolErrorSteer == "" {
 		return
 	}
-	if n := len(l.st.Messages); n > 0 && l.st.Messages[n-1].Role == runtime.RoleUser && l.st.Messages[n-1].Content == l.st.PendingToolErrorSteer {
-		return
+	for i := len(l.st.Messages) - 1; i >= 0 && l.st.Messages[i].Role == runtime.RoleUser; i-- {
+		if l.st.Messages[i].Content == l.st.PendingToolErrorSteer {
+			return
+		}
 	}
 	l.st.Messages = append(l.st.Messages, runtime.Message{Role: runtime.RoleUser, Content: l.st.PendingToolErrorSteer})
 }

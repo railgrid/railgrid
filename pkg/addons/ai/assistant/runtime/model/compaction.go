@@ -307,12 +307,16 @@ func (l *loop) pruneToolResults(minSavingsTokens int) int {
 			if name == "" {
 				name = "tool"
 			}
+			failed := isFailedToolMessage(*m)
 			prefix := prunedToolOutputPrefix
-			if isFailedToolMessage(*m) {
+			if failed {
 				prefix = prunedToolErrorPrefix
 			}
 			target := briefToolTarget(call.Arguments)
-			handles := uniqueSpillHandles(m.Content, pruneMaxSpillHandles)
+			var handles []string
+			if !failed {
+				handles = uniqueSpillHandles(m.Content, pruneMaxSpillHandles)
+			}
 			var stub string
 			if target != "" {
 				stub = fmt.Sprintf("%s%s(%s), %d bytes", prefix, name, target, origBytes)
@@ -443,7 +447,7 @@ func (l *loop) compact(ctx context.Context, preserveTail bool) error {
 	summary = stripCompactionLedger(summary)
 	latest := latestUser(l.st.Messages)
 	latestTokens := 0
-	if strings.TrimSpace(latest) != "" {
+	if latest != "" {
 		latestTokens = tokens(latest) + 8
 	}
 	fixedTokens := l.estimateFixed()
@@ -479,8 +483,13 @@ func (l *loop) compact(ctx context.Context, preserveTail bool) error {
 	if steer {
 		room -= tokens(steeringNotice) + 8
 	}
+	pendingSteerTokens := 0
+	if l.st.PendingToolErrorSteer != "" {
+		pendingSteerTokens = tokens(l.st.PendingToolErrorSteer) + 8
+		room -= pendingSteerTokens
+	}
 	retained := recentUserMessages(l.st.Messages, room)
-	if steer && latest != "" && !slices.Contains(retained, latest) {
+	if (steer || pendingSteerTokens > 0) && latest != "" && !slices.Contains(retained, latest) {
 		retained = recentUserMessages(l.st.Messages, baseRoom)
 	}
 	var tail []runtime.Message
@@ -489,7 +498,7 @@ func (l *loop) compact(ctx context.Context, preserveTail bool) error {
 		for _, text := range retained {
 			retainedTokens += tokens(text) + 8
 		}
-		if remaining := baseRoom - retainedTokens - 8; remaining > 0 {
+		if remaining := baseRoom - pendingSteerTokens - retainedTokens - 8; remaining > 0 {
 			tailBudget := min(l.budget()*compactionTailPercent/100, remaining)
 			tail = extractRecentToolTail(l.st.Messages, compactionTailRounds, tailBudget)
 		}
@@ -585,7 +594,7 @@ func recentUserMessages(messages []runtime.Message, room int) []string {
 
 func latestUser(messages []runtime.Message) string {
 	for i := len(messages) - 1; i >= 0; i-- {
-		if m := messages[i]; m.Role == runtime.RoleUser && !runtime.IsSummary(m) && !isSyntheticUserMessage(m) {
+		if m := messages[i]; m.Role == runtime.RoleUser && !runtime.IsSummary(m) && !isSyntheticUserMessage(m) && strings.TrimSpace(m.Content) != "" {
 			return m.Content
 		}
 	}

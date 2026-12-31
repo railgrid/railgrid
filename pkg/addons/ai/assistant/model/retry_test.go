@@ -247,12 +247,39 @@ func TestRetryDelay(t *testing.T) {
 		if retry || reason != "retry_after_exceeded" || wait != 0 {
 			t.Fatalf("got (%v, %v, %q), want (0, false, retry_after_exceeded)", wait, retry, reason)
 		}
-		// Jitter is clamped to remaining deadline when base wait fits.
+		// Exact equality with ctx deadline leaves 0ns for retry and must fail over fast.
+		wait, retry, reason = c.retryDelay(ctx, &APIError{Status: 429, RetryAt: now.Add(10 * time.Second)}, 0)
+		if retry || reason != "retry_after_exceeded" || wait != 0 {
+			t.Fatalf("exact deadline got (%v, %v, %q), want (0, false, retry_after_exceeded)", wait, retry, reason)
+		}
+		// Positive jitter that would hit or pass ctx deadline is dropped (wait stays at base).
 		c.retryJitter = func(d time.Duration) time.Duration { return d + 500*time.Millisecond }
 		defer func() { c.retryJitter = func(d time.Duration) time.Duration { return d } }()
 		wait, retry, reason = c.retryDelay(ctx, &APIError{Status: 429, RetryAt: now.Add(9800 * time.Millisecond)}, 0)
-		if !retry || reason != "retry_after" || wait != 10*time.Second {
-			t.Fatalf("deadline-clamped jitter got (%v, %v, %q), want (10s, true, retry_after)", wait, retry, reason)
+		if !retry || reason != "retry_after" || wait != 9800*time.Millisecond {
+			t.Fatalf("deadline-clamped jitter got (%v, %v, %q), want (9.8s, true, retry_after)", wait, retry, reason)
+		}
+		// Positive jitter strictly within ctx deadline is preserved.
+		wait, retry, reason = c.retryDelay(ctx, &APIError{Status: 429, RetryAt: now.Add(9 * time.Second)}, 0)
+		if !retry || reason != "retry_after" || wait != 9500*time.Millisecond {
+			t.Fatalf("in-budget jitter got (%v, %v, %q), want (9.5s, true, retry_after)", wait, retry, reason)
+		}
+	})
+	t.Run("backoff meeting or exceeding ctx deadline fails over fast", func(t *testing.T) {
+		// c.jitter adds +50ms to 200ms base -> 250ms wait.
+		for _, remaining := range []time.Duration{100 * time.Millisecond, 250 * time.Millisecond} {
+			ctx, cancel := context.WithDeadline(bg, now.Add(remaining))
+			wait, retry, reason := c.retryDelay(ctx, &APIError{Status: 500}, 0)
+			cancel()
+			if retry || reason != "backoff_exceeded" || wait != 0 {
+				t.Fatalf("remaining=%v got (%v, %v, %q), want (0, false, backoff_exceeded)", remaining, wait, retry, reason)
+			}
+		}
+		ctx, cancel := context.WithDeadline(bg, now.Add(251*time.Millisecond))
+		defer cancel()
+		wait, retry, reason := c.retryDelay(ctx, &APIError{Status: 500}, 0)
+		if !retry || reason != "backoff" || wait != 250*time.Millisecond {
+			t.Fatalf("remaining=251ms got (%v, %v, %q), want (250ms, true, backoff)", wait, retry, reason)
 		}
 	})
 	t.Run("RetryAt shorter than backoff uses backoff floor", func(t *testing.T) {
@@ -442,6 +469,42 @@ func TestStreamRetryAfterBehavior(t *testing.T) {
 		}
 	})
 
+	t.Run("fast failover when backoff exceeds ctx deadline", func(t *testing.T) {
+		const prov = aiv1alpha1.ModelProviderOpenAICompatible
+		before := testutil.ToFloat64(modelRetriesTotal.WithLabelValues(string(prov), "chat", "backoff_exceeded"))
+		primary := &fake{replies: []func(http.ResponseWriter){
+			status(503, `{"error":{"message":"transient"}}`),
+		}}
+		secondary := &fake{replies: []func(http.ResponseWriter){
+			sse(`{"choices":[{"delta":{"content":"healthy"},"finish_reason":"stop"}]}`, `[DONE]`),
+		}}
+		s1 := settings("primary", serve(t, primary), aiv1alpha1.ModelWireChat)
+		s1.Type = prov
+		s2 := settings("secondary", serve(t, secondary), aiv1alpha1.ModelWireChat)
+		s2.Type = prov
+		c, err := New([]resolve.Settings{s1, s2}, Options{MaxRetries: 2, Backoff: 5 * time.Second})
+		if err != nil {
+			t.Fatal(err)
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		start := time.Now()
+		resp, err := c.Stream(ctx, request(), nil)
+		elapsed := time.Since(start)
+		if err != nil || resp.Model != "secondary" || resp.Content != "healthy" {
+			t.Fatalf("resp %+v err %v", resp, err)
+		}
+		if primary.calls.Load() != 1 || secondary.calls.Load() != 1 {
+			t.Fatalf("calls primary=%d secondary=%d, want 1/1", primary.calls.Load(), secondary.calls.Load())
+		}
+		if elapsed > 500*time.Millisecond {
+			t.Fatalf("backoff deadline failover was not immediate: %v", elapsed)
+		}
+		if got := testutil.ToFloat64(modelRetriesTotal.WithLabelValues(string(prov), "chat", "backoff_exceeded")) - before; got != 1 {
+			t.Fatalf("backoff_exceeded counter delta = %v, want 1", got)
+		}
+	})
+
 	t.Run("single model fails fast preserving RetryAfterPhrase when Retry-After exceeds ctx deadline", func(t *testing.T) {
 		f := &fake{replies: []func(http.ResponseWriter){
 			statusRetryAfter(429, "10", `{"error":{"message":"wait"}}`),
@@ -450,7 +513,7 @@ func TestStreamRetryAfterBehavior(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 		defer cancel()
 		start := time.Now()
 		_, err = c.Stream(ctx, request(), nil)
@@ -458,7 +521,7 @@ func TestStreamRetryAfterBehavior(t *testing.T) {
 		if err == nil || !strings.Contains(err.Error(), RetryAfterPhrase) {
 			t.Fatalf("err = %v, want fast failure preserving RetryAfterPhrase", err)
 		}
-		if elapsed > 20*time.Millisecond {
+		if elapsed > 500*time.Millisecond {
 			t.Fatalf("deadline did not fail fast: %v", elapsed)
 		}
 		if f.calls.Load() != 1 {

@@ -108,9 +108,13 @@ func metricLabels(s resolve.Settings) (provider, wire string) {
 	default:
 		provider = "unknown"
 	}
-	wire = string(s.Wire)
-	if wire == "" {
+	switch s.Wire {
+	case aiv1alpha1.ModelWireChat, "":
 		wire = string(aiv1alpha1.ModelWireChat)
+	case aiv1alpha1.ModelWireResponses, aiv1alpha1.ModelWireMessages:
+		wire = string(s.Wire)
+	default:
+		wire = "unknown"
 	}
 	return provider, wire
 }
