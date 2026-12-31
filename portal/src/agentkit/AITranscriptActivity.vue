@@ -103,7 +103,7 @@ ensureAgentUIStyles()
       <Loader2 v-if="busy" class="k-ai-transcript-activity__icon is-busy" aria-hidden="true" />
       <TriangleAlert v-else-if="failures || attention" class="k-ai-transcript-activity__icon is-attention" aria-hidden="true" />
       <component :is="summaryIcon" v-else class="k-ai-transcript-activity__icon" aria-hidden="true" />
-      <span class="k-ai-transcript-activity__summary">{{ title }} · {{ rows.length }} calls<span v-if="nonzeroExits"> · {{ nonzeroExits }} nonzero {{ nonzeroExits === 1 ? 'exit' : 'exits' }}</span><span v-if="failures"> · {{ failures }} failed or canceled</span><span v-if="reviewCount"> · {{ reviewCount }} to review</span><span v-else-if="attention && !failures"> · Needs attention</span></span>
+      <span class="k-ai-transcript-activity__summary" :class="{ 'is-busy': busy, 'k-ai-shimmer-text': busy }">{{ title }} · {{ rows.length }} calls<template v-if="nonzeroExits"> · {{ nonzeroExits }} nonzero {{ nonzeroExits === 1 ? 'exit' : 'exits' }}</template><template v-if="failures"> · {{ failures }} failed or canceled</template><template v-if="reviewCount"> · {{ reviewCount }} to review</template><template v-else-if="attention && !failures"> · Needs attention</template></span>
       <ChevronRight class="k-ai-transcript-activity__chevron" :class="{ 'is-expanded': open }" aria-hidden="true" />
     </button>
     <Transition :css="animateDisclosure" name="k-ai-disclosure">
