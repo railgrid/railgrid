@@ -32,6 +32,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	appsv1alpha1 "github.com/railgrid/railgrid/pkg/addons/apps/apis/v1alpha1"
+	"github.com/railgrid/railgrid/pkg/addons/apps/utils/bindings"
 	"github.com/railgrid/railgrid/pkg/addons/apps/utils/buildrun"
 	"github.com/railgrid/railgrid/pkg/addons/apps/utils/seed"
 	"github.com/railgrid/railgrid/pkg/addons/apps/utils/templateinfo"
@@ -185,23 +186,53 @@ func closurePatterns(closure workspace.ClosureSpec) []string {
 	return out
 }
 
+func publishedHistoryRef(sw *appsv1alpha1.SourceWorkspace) string {
+	if sw == nil {
+		return ""
+	}
+	if sw.Spec.PublishMode == appsv1alpha1.SourcePublishModePullRequest {
+		return strings.TrimSpace(sw.Status.PublishedCommitSHA)
+	}
+	return strings.TrimSpace(sw.Status.UpstreamCommitSHA)
+}
+
 func sourceWorkspaceScope(ctx context.Context, r client.Reader, cluster string, p *appsv1alpha1.Project) (workspace.SourceWorkspaceScope, *appsv1alpha1.SourceWorkspace, bool) {
 	if p == nil || r == nil {
 		return workspace.SourceWorkspaceScope{}, nil, false
 	}
+	repoRef := repositoryRef(p)
+	var repo *unstructured.Unstructured
+	if repoRef != "" {
+		obj := &unstructured.Unstructured{}
+		obj.SetGroupVersionKind(bindings.RepositoryGVK)
+		if err := r.Get(ctx, client.ObjectKey{Name: repoRef}, obj); err == nil {
+			repo = obj
+		}
+	}
+	expectedName := bindings.EffectiveSourceWorkspaceName(p, repo)
 	name := strings.TrimSpace(p.Spec.SourceWorkspaceRef)
 	if name == "" {
-		if repo := repositoryRef(p); repo != "" {
-			name = appsv1alpha1.SourceWorkspaceName(repo, projectBranch(p))
-		} else {
-			name = appsv1alpha1.UnattachedSourceWorkspaceName(p.Name)
-		}
+		name = expectedName
 	}
 	if name == "" {
 		return workspace.SourceWorkspaceScope{}, nil, false
 	}
+	if expectedName != "" && name != expectedName {
+		return workspace.SourceWorkspaceScope{}, nil, false
+	}
 	sw := &appsv1alpha1.SourceWorkspace{}
 	if err := r.Get(ctx, client.ObjectKey{Name: name}, sw); err != nil {
+		return workspace.SourceWorkspaceScope{}, nil, false
+	}
+	if repoRef != "" {
+		if strings.TrimSpace(sw.Spec.RepositoryRef) != repoRef {
+			return workspace.SourceWorkspaceScope{}, nil, false
+		}
+		wantBranch := bindings.ResolveRepositoryBranch(p, repo)
+		if swBranch := strings.TrimSpace(sw.Spec.Branch); swBranch != "" && swBranch != wantBranch {
+			return workspace.SourceWorkspaceScope{}, nil, false
+		}
+	} else if strings.TrimSpace(sw.Spec.RepositoryRef) != "" {
 		return workspace.SourceWorkspaceScope{}, nil, false
 	}
 	return workspace.SourceWorkspaceScope{Cluster: cluster, Name: sw.Name, UID: string(sw.UID)}, sw, true
@@ -214,16 +245,14 @@ func currentCommitSHAForProject(ctx context.Context, reader client.Reader, clust
 	}
 	closure := projectClosureOf(p)
 	if history != nil {
-		if swScope, _, ok := sourceWorkspaceScope(ctx, reader, cluster, p); ok {
-			if head, headErr := history.HeadCommit(ctx, swScope); headErr == nil && strings.TrimSpace(head) != "" {
+		if swScope, sw, ok := sourceWorkspaceScope(ctx, reader, cluster, p); ok {
+			if ref := publishedHistoryRef(sw); ref != "" {
 				gitCommits, err := history.Log(ctx, swScope, workspace.LogOptions{
+					Ref:          ref,
 					ClosurePaths: closurePatterns(closure),
 					Limit:        1,
 				})
-				if err == nil {
-					if len(gitCommits) == 0 {
-						return "", nil
-					}
+				if err == nil && len(gitCommits) > 0 {
 					return strings.TrimSpace(gitCommits[0].SHA), nil
 				}
 			}
@@ -370,7 +399,7 @@ func packageForComponent(items []unstructured.Unstructured, component, repositor
 // versionForCommit is the digest tagged exactly sha-<commit>. Every version
 // is looked at: the mirror's order is recency, not provenance.
 func versionForCommit(pkg *unstructured.Unstructured, commit string) (digest, tag string) {
-	want := "sha-" + strings.TrimSpace(commit)
+	want := "sha-" + strings.ToLower(strings.TrimSpace(commit))
 	versions, _, _ := unstructured.NestedSlice(pkg.Object, "status", "versions")
 	for _, raw := range versions {
 		version, ok := raw.(map[string]any)

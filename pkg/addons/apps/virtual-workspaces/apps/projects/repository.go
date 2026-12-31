@@ -31,6 +31,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	authorizationv1 "k8s.io/api/authorization/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -488,7 +489,7 @@ func projectCommits(ctx context.Context, c client.Reader, cluster string, histor
 	}
 	closure := projectClosureOf(p)
 	if history != nil {
-		if swScope, _, ok := sourceWorkspaceScope(ctx, c, cluster, p); ok {
+		if swScope, sw, ok := sourceWorkspaceScope(ctx, c, cluster, p); ok {
 			if head, headErr := history.HeadCommit(ctx, swScope); headErr == nil && strings.TrimSpace(head) != "" {
 				gitCommits, err := history.Log(ctx, swScope, workspace.LogOptions{
 					ClosurePaths: closure.Patterns(),
@@ -497,6 +498,9 @@ func projectCommits(ctx context.Context, c client.Reader, cluster string, histor
 				if err == nil {
 					out := make([]repositoryCommitView, 0, len(gitCommits))
 					branch := projectBranchOf(p)
+					if branch == "" && sw != nil {
+						branch = strings.TrimSpace(sw.Spec.Branch)
+					}
 					for _, gc := range gitCommits {
 						created := gc.AuthoredAt
 						var completed *time.Time
@@ -590,6 +594,7 @@ func commitView(obj *unstructured.Unstructured) repositoryCommitView {
 	view.Branch, _, _ = unstructured.NestedString(obj.Object, "status", "branch")
 	view.CommitSHA, _, _ = unstructured.NestedString(obj.Object, "status", "commitSHA")
 	view.CommitURL, _, _ = unstructured.NestedString(obj.Object, "status", "commitURL")
+	view.CommitURL = safeExternalURL(view.CommitURL)
 	view.Message, _, _ = unstructured.NestedString(obj.Object, "spec", "message")
 	if count, ok, _ := unstructured.NestedInt64(obj.Object, "status", "source", "fileCount"); ok {
 		view.FileCount = count
@@ -651,6 +656,21 @@ type importRepositoryView struct {
 // Repository on non-overlapping paths), annotated with Projects already using each.
 func (s *Server) importRepositories(w http.ResponseWriter, r *http.Request, call verbs.Call) {
 	ctx := r.Context()
+	if s.opts.Reviewer == nil {
+		verbs.WriteError(w, r, call, unavailable("the add-on cannot check access to repositories"))
+		return
+	}
+	allowed, err := s.opts.Reviewer.Allowed(ctx, call.Cluster, call.Caller, authorizationv1.ResourceAttributes{
+		Group: "code.railgrid.ai", Version: "v1alpha1", Resource: "repositories", Verb: "list",
+	})
+	if err != nil {
+		verbs.WriteError(w, r, call, unavailable("could not check access to repositories"))
+		return
+	}
+	if !allowed {
+		verbs.WriteError(w, r, call, verbs.Errorf(http.StatusForbidden, "Forbidden", "you do not have permission to list Repositories"))
+		return
+	}
 	list, err := listObjects(ctx, call.Workspace.Client, bindings.RepositoryGVK)
 	if err != nil {
 		verbs.WriteError(w, r, call, codeRequestError("list Code repositories", err))
@@ -764,6 +784,15 @@ func (s *Server) setRepository(w http.ResponseWriter, r *http.Request, call verb
 		if err != nil {
 			verbs.WriteError(w, r, call, err)
 			return
+		}
+		if retry && p.Spec.Repository != nil {
+			plan.Branch = p.Spec.Repository.Branch
+			plan.Path = p.Spec.Repository.Path
+			plan.IncludePaths = append([]string(nil), p.Spec.Repository.IncludePaths...)
+			plan.WorkflowFile = p.Spec.Repository.WorkflowFile
+			plan.PackagePrefix = p.Spec.Repository.PackagePrefix
+			plan.PublishMode = p.Spec.Repository.PublishMode
+			plan.BaseBranch = p.Spec.Repository.BaseBranch
 		}
 		p.Spec.Repository = plan.binding()
 		if p.Annotations == nil {

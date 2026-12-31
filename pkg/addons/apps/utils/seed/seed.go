@@ -116,6 +116,20 @@ func ScaffoldSubpath(ctx context.Context, files *workspace.FileStore, scope work
 	if files == nil || t.ScaffoldRepo == "" {
 		return 0, nil
 	}
+	if strings.TrimSpace(opts.WorkflowFile) != "" {
+		validated, err := ValidateWorkflowFile(opts.WorkflowFile)
+		if err != nil {
+			return 0, err
+		}
+		opts.WorkflowFile = validated
+	}
+	if opts.PackagePrefix != "" {
+		validated, err := ValidatePackagePrefix(opts.PackagePrefix)
+		if err != nil {
+			return 0, err
+		}
+		opts.PackagePrefix = validated
+	}
 	if fetch == nil {
 		fetch = scaffold.Fetch
 	}
@@ -144,11 +158,9 @@ func ScaffoldSubpath(ctx context.Context, files *workspace.FileStore, scope work
 	} else if !onlyBoilerplate(existing.Files) {
 		return 0, nil
 	}
-	existingPaths := make(map[string]struct{}, len(existing.Files))
 	versions := map[string]string{}
 	for _, file := range existing.Files {
 		clean := path.Clean(file.Path)
-		existingPaths[clean] = struct{}{}
 		if opts.IsSubpath() || clean != ".gitignore" {
 			continue
 		}
@@ -190,6 +202,11 @@ func ScaffoldSubpath(ctx context.Context, files *workspace.FileStore, scope work
 		return 0, nil
 	}
 
+	existingPaths := make(map[string]struct{}, len(current.Files))
+	for _, file := range current.Files {
+		existingPaths[path.Clean(file.Path)] = struct{}{}
+	}
+
 	changes := make([]workspace.ManagedFileChange, 0, len(fetched))
 	for _, file := range fetched {
 		clean := path.Clean(file.Path)
@@ -201,7 +218,7 @@ func ScaffoldSubpath(ctx context.Context, files *workspace.FileStore, scope work
 				// Never overwrite an existing root workflow or sibling file.
 				continue
 			}
-			if clean != ".gitignore" {
+			if clean != ".gitignore" || versions[clean] == "" {
 				return 0, nil
 			}
 			changes = append(changes, workspace.ManagedFileChange{Path: clean, Operation: workspace.ManagedFileReplace, Content: file.Content, ExpectedVersion: versions[clean]})
@@ -257,6 +274,13 @@ func BuildWorkflowSubpath(ctx context.Context, files *workspace.FileStore, scope
 			return "", err
 		}
 		opts.WorkflowFile = validated
+	}
+	if opts.PackagePrefix != "" {
+		validated, err := ValidatePackagePrefix(opts.PackagePrefix)
+		if err != nil {
+			return "", err
+		}
+		opts.PackagePrefix = validated
 	}
 	want := opts.EffectiveWorkflowFile(t.BuildWorkflowPath)
 	present := func() (bool, error) {

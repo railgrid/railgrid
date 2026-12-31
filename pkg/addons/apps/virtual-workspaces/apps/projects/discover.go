@@ -33,6 +33,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 	"unicode"
 
@@ -64,6 +65,10 @@ func (s *Server) discoverMonorepo(w http.ResponseWriter, r *http.Request, call v
 	repoRef := strings.TrimSpace(req.ExistingRepositoryRef)
 	if repoRef == "" {
 		verbs.WriteError(w, r, call, verbs.BadRequest("existingRepositoryRef is required"))
+		return
+	}
+	if err := validateDiscoverBranch(strings.TrimSpace(req.Branch)); err != nil {
+		verbs.WriteError(w, r, call, verbs.BadRequest("%v", err))
 		return
 	}
 	ctx := r.Context()
@@ -123,7 +128,7 @@ func (s *Server) discoverMonorepo(w http.ResponseWriter, r *http.Request, call v
 	loaded := false
 	// Prefer a local git-backed SourceWorkspace checkout when available (no 500-file cap).
 	if s.opts.History != nil {
-		swName := appsv1alpha1.SourceWorkspaceName(repoRef, branch)
+		swName := appsv1alpha1.SourceWorkspaceName(repoRef, normalizeBranchForCompare(branch, defaultBranch))
 		sw := &appsv1alpha1.SourceWorkspace{}
 		if getErr := c.Get(ctx, client.ObjectKey{Name: swName}, sw); getErr == nil {
 			swScope := workspace.SourceWorkspaceScope{Cluster: call.Cluster, Name: sw.Name, UID: string(sw.UID)}
@@ -151,6 +156,9 @@ func (s *Server) discoverMonorepo(w http.ResponseWriter, r *http.Request, call v
 			allPaths = paths
 			contents = files
 			loaded = true
+		} else if ctx.Err() != nil {
+			verbs.WriteError(w, r, call, unavailable("%v", ctx.Err()))
+			return
 		}
 	}
 	// Fallback to the code add-on checkout verb when git/clone-token is unavailable.
@@ -176,15 +184,11 @@ func (s *Server) discoverMonorepo(w http.ResponseWriter, r *http.Request, call v
 var discoverConnectionGVK = schema.GroupVersionKind{Group: "code.railgrid.ai", Version: "v1alpha1", Kind: "Connection"}
 
 const (
-	discoverCloneTimeout    = 30 * time.Second
-	discoverMaxStdoutBytes  = 32 << 20
-	discoverMaxStderrBytes  = 64 << 10
-	discoverMaxBlobBytes    = 2 << 20
+	discoverCloneTimeout   = 30 * time.Second
+	discoverMaxStdoutBytes = 32 << 20
+	discoverMaxStderrBytes = 64 << 10
+	discoverMaxBlobBytes   = 2 << 20
 )
-
-// allowInsecureDiscoverCloneForTest lets unit tests point discoverViaPartialClone
-// at a local httptest git server. Production always enforces https://.
-var allowInsecureDiscoverCloneForTest = false
 
 type limitedBuffer struct {
 	buf       bytes.Buffer
@@ -321,6 +325,10 @@ func discoverViaPartialClone(ctx context.Context, c client.Reader, cfg *rest.Con
 }
 
 func discoverViaPartialCloneWithCreds(ctx context.Context, creds workspace.CloneCredentials, branch string) ([]string, map[string]string, error) {
+	return discoverViaPartialCloneWithCredsOpt(ctx, creds, branch, false)
+}
+
+func discoverViaPartialCloneWithCredsOpt(ctx context.Context, creds workspace.CloneCredentials, branch string, allowHTTP bool) ([]string, map[string]string, error) {
 	remote := strings.TrimSpace(creds.RemoteURL)
 	if strings.HasPrefix(remote, "-") {
 		return nil, nil, fmt.Errorf("invalid clone URL")
@@ -333,7 +341,7 @@ func discoverViaPartialCloneWithCreds(ctx context.Context, creds workspace.Clone
 		return nil, nil, fmt.Errorf("clone URL must not embed userinfo credentials")
 	}
 	isHTTPS := parsedURL.Scheme == "https"
-	isHTTP := allowInsecureDiscoverCloneForTest && parsedURL.Scheme == "http"
+	isHTTP := allowHTTP && parsedURL.Scheme == "http"
 	if !isHTTPS && !isHTTP {
 		return nil, nil, fmt.Errorf("unsupported clone URL scheme (https required)")
 	}
@@ -368,6 +376,14 @@ func discoverViaPartialCloneWithCreds(ctx context.Context, creds workspace.Clone
 		}
 		cmd.Env = gitEnv
 		cmd.Stdin = stdin
+		cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+		cmd.Cancel = func() error {
+			if cmd.Process == nil {
+				return nil
+			}
+			return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+		}
+		cmd.WaitDelay = 2 * time.Second
 		stdout := &limitedBuffer{limit: discoverMaxStdoutBytes}
 		stderr := &limitedBuffer{limit: discoverMaxStderrBytes}
 		cmd.Stdout = stdout
@@ -390,19 +406,42 @@ func discoverViaPartialCloneWithCreds(ctx context.Context, creds workspace.Clone
 	if _, err := runGit("", nil, cloneArgs...); err != nil {
 		return nil, nil, err
 	}
-	treeOut, err := runGit(tmpDir, nil, "ls-tree", "-r", "--name-only", "-z", "--", "HEAD")
+	if _, err := runGit(tmpDir, nil, "rev-parse", "--verify", "HEAD"); err != nil {
+		if cloneCtx.Err() != nil {
+			return nil, nil, cloneCtx.Err()
+		}
+		// Empty/unborn repository has no commits or files yet.
+		return nil, map[string]string{}, nil
+	}
+	treeOut, err := runGit(tmpDir, nil, "ls-tree", "-r", "-l", "-z", "--", "HEAD")
 	if err != nil {
 		return nil, nil, err
 	}
 	var allPaths []string
 	var manifestPaths []string
-	for _, p := range strings.Split(string(treeOut), "\x00") {
-		if p == "" {
+	for _, entry := range strings.Split(string(treeOut), "\x00") {
+		if entry == "" {
 			continue
 		}
-		allPaths = append(allPaths, p)
-		if isDiscoveryManifestPath(p) && !strings.ContainsAny(p, "\r\n") {
-			manifestPaths = append(manifestPaths, p)
+		meta, filePath, ok := strings.Cut(entry, "\t")
+		if !ok || filePath == "" {
+			continue
+		}
+		allPaths = append(allPaths, filePath)
+		fields := strings.Fields(meta)
+		if len(fields) < 4 {
+			continue
+		}
+		mode, objType, sizeStr := fields[0], fields[1], fields[3]
+		if objType != "blob" || (mode != "100644" && mode != "100755") {
+			continue
+		}
+		size, err := strconv.ParseInt(sizeStr, 10, 64)
+		if err != nil || size < 0 || size > discoverMaxBlobBytes {
+			continue
+		}
+		if isDiscoveryManifestPath(filePath) && !strings.ContainsAny(filePath, "\r\n") {
+			manifestPaths = append(manifestPaths, filePath)
 		}
 	}
 	contents := make(map[string]string, len(manifestPaths))
@@ -430,10 +469,10 @@ func parseCatFileBatch(data []byte, paths []string, out map[string]string) {
 			return
 		}
 		header = strings.TrimSuffix(header, "\n")
-		fields := strings.Fields(header)
-		if len(fields) < 2 || fields[1] == "missing" {
+		if strings.HasSuffix(header, " missing") || strings.HasSuffix(header, " ambiguous") || strings.HasSuffix(header, " excluded") {
 			continue
 		}
+		fields := strings.Fields(header)
 		if len(fields) < 3 {
 			return
 		}
@@ -709,7 +748,7 @@ func discoverMonorepoTree(allPaths []string, contents map[string]string, repoRef
 
 	// 2. Go workspaces and cmd/* binaries.
 	for _, dir := range goWorkDirs {
-		if dir != "." {
+		if dir != "." && len(dirMarkers[dir]) > 0 && isLikelyAppDir(dir, dirMarkers[dir]) {
 			addCandidate(dir, "go")
 		}
 	}
@@ -808,12 +847,14 @@ func discoverMonorepoTree(allPaths []string, contents map[string]string, repoRef
 		sort.Strings(markers)
 		includes := computeCandidateIncludes(dir, kind, pathSet, contents, jsPkgByName, jsPkgByDir, uvPkgByName, rootGoModule)
 		name := suggestCandidateName(dir, repoRef, jsPkgByDir[dir].Name)
-		if count := usedNames[name]; count > 0 {
+		origName := name
+		if count := usedNames[origName]; count > 0 {
+			usedNames[origName]++
 			alt := slugify(strings.ReplaceAll(dir, "/", "-"))
 			if alt != "" && usedNames[alt] == 0 {
 				name = alt
 			} else {
-				name = fmt.Sprintf("%s-%d", name, count+1)
+				name = fmt.Sprintf("%s-%d", origName, count+1)
 			}
 		}
 		usedNames[name]++
@@ -1292,7 +1333,10 @@ func parseGoModReplaces(raw, modDir string) []string {
 }
 
 func parseUVWorkspaceGlobs(raw string) (include, exclude []string) {
-	return splitGlobs(parseTOMLSectionArray(raw, "tool.uv.workspace", "members"))
+	include, exclude = splitGlobs(parseTOMLSectionArray(raw, "tool.uv.workspace", "members"))
+	exInc, _ := splitGlobs(parseTOMLSectionArray(raw, "tool.uv.workspace", "exclude"))
+	exclude = append(exclude, exInc...)
+	return include, exclude
 }
 
 func parseCargoWorkspaceGlobs(raw string) (include, exclude []string) {

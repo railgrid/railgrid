@@ -141,21 +141,28 @@ type readGuideOutput struct {
 	Content string `json:"content"`
 }
 
+type createProjectDevelopmentInput struct {
+	InstallCommand string   `json:"installCommand,omitempty" jsonschema:"optional install command override layered on top of template defaults"`
+	StartCommand   string   `json:"startCommand,omitempty" jsonschema:"optional start command override layered on top of template defaults"`
+	WatchPaths     []string `json:"watchPaths,omitempty" jsonschema:"optional repo-relative watch paths or globs triggering dev reloads"`
+}
+
 type createProjectInput struct {
-	Name                  string   `json:"name" jsonschema:"clean kebab-case project slug (e.g. todo-app, expense-hub)"`
-	DisplayName           string   `json:"displayName" jsonschema:"human-readable title for the project"`
-	Description           string   `json:"description,omitempty" jsonschema:"short description of what the app does"`
-	TemplateName          string   `json:"templateName,omitempty" jsonschema:"template name from list_templates: pass 'simple-webapp' (SPA / single-container web app) or 'application' (full-stack web + api + Postgres) for web apps, or 'addon*' only for Railgrid add-ons; if omitted, defaults to a web app preview template"`
-	Prompt                string   `json:"prompt,omitempty" jsonschema:"initial application goal or specification"`
-	RepositoryMode        string   `json:"repositoryMode,omitempty" jsonschema:"auto (default), create, or none"`
-	ExistingRepositoryRef string   `json:"existingRepositoryRef,omitempty" jsonschema:"optional existing code Repository CR name to import or share (supports N:1 monorepo Projects on non-overlapping paths)"`
-	Branch                string   `json:"branch,omitempty" jsonschema:"optional repository branch (defaults to repository defaultBranch)"`
-	Path                  string   `json:"path,omitempty" jsonschema:"optional repo-relative project root directory (default '.', e.g. 'apps/web' for a monorepo Project)"`
-	IncludePaths          []string `json:"includePaths,omitempty" jsonschema:"optional shared repo-relative paths or globs included in this project's closure (e.g. ['pnpm-lock.yaml','packages/ui/**'])"`
-	WorkflowFile          string   `json:"workflowFile,omitempty" jsonschema:"optional repo-relative GitHub Actions workflow path (default '.github/workflows/build.yaml' for '.' or '.github/workflows/build-<project>.yaml' for subpaths)"`
-	PackagePrefix         string   `json:"packagePrefix,omitempty" jsonschema:"optional GHCR package prefix disambiguating container packages for monorepo projects"`
-	PublishMode           string   `json:"publishMode,omitempty" jsonschema:"optional SourceWorkspace publish mode: 'direct' (default) or 'pullRequest'"`
-	BaseBranch            string   `json:"baseBranch,omitempty" jsonschema:"optional base branch when publishMode is 'pullRequest'"`
+	Name                  string                         `json:"name" jsonschema:"clean kebab-case project slug (e.g. todo-app, expense-hub)"`
+	DisplayName           string                         `json:"displayName" jsonschema:"human-readable title for the project"`
+	Description           string                         `json:"description,omitempty" jsonschema:"short description of what the app does"`
+	TemplateName          string                         `json:"templateName,omitempty" jsonschema:"template name from list_templates: pass 'simple-webapp' (SPA / single-container web app) or 'application' (full-stack web + api + Postgres) for web apps, or 'addon*' only for Railgrid add-ons; if omitted, defaults to a web app preview template"`
+	Prompt                string                         `json:"prompt,omitempty" jsonschema:"initial application goal or specification"`
+	RepositoryMode        string                         `json:"repositoryMode,omitempty" jsonschema:"auto (default), create, or none"`
+	ExistingRepositoryRef string                         `json:"existingRepositoryRef,omitempty" jsonschema:"optional existing code Repository CR name to import or share (supports N:1 monorepo Projects on non-overlapping paths)"`
+	Branch                string                         `json:"branch,omitempty" jsonschema:"optional repository branch (defaults to repository defaultBranch)"`
+	Path                  string                         `json:"path,omitempty" jsonschema:"optional repo-relative project root directory (default '.', e.g. 'apps/web' for a monorepo Project)"`
+	IncludePaths          []string                       `json:"includePaths,omitempty" jsonschema:"optional shared repo-relative paths or globs included in this project's closure (e.g. ['pnpm-lock.yaml','packages/ui/**'])"`
+	WorkflowFile          string                         `json:"workflowFile,omitempty" jsonschema:"optional repo-relative GitHub Actions workflow path (default '.github/workflows/build.yaml' for '.' or '.github/workflows/build-<project>.yaml' for subpaths)"`
+	PackagePrefix         string                         `json:"packagePrefix,omitempty" jsonschema:"optional GHCR package prefix disambiguating container packages for monorepo projects"`
+	PublishMode           string                         `json:"publishMode,omitempty" jsonschema:"optional SourceWorkspace publish mode: 'direct' (default) or 'pullRequest'"`
+	BaseBranch            string                         `json:"baseBranch,omitempty" jsonschema:"optional base branch when publishMode is 'pullRequest'"`
+	Development           *createProjectDevelopmentInput `json:"development,omitempty" jsonschema:"optional development command overrides (installCommand, startCommand, watchPaths)"`
 }
 
 type selectProjectTemplateInput struct {
@@ -565,6 +572,21 @@ func register(srv *mcp.Server, callers Callers, r *http.Request) {
 		}
 		if bb := strings.TrimSpace(in.BaseBranch); bb != "" {
 			payload["baseBranch"] = bb
+		}
+		if in.Development != nil {
+			dev := map[string]any{}
+			if ic := strings.TrimSpace(in.Development.InstallCommand); ic != "" {
+				dev["installCommand"] = ic
+			}
+			if sc := strings.TrimSpace(in.Development.StartCommand); sc != "" {
+				dev["startCommand"] = sc
+			}
+			if len(in.Development.WatchPaths) > 0 {
+				dev["watchPaths"] = in.Development.WatchPaths
+			}
+			if len(dev) > 0 {
+				payload["development"] = dev
+			}
 		}
 		var query url.Values
 		if turn != "" {
@@ -1053,10 +1075,9 @@ func callVerbJSON(ctx context.Context, cfg *rest.Config, client *http.Client, me
 	var env struct {
 		Result json.RawMessage `json:"result"`
 		Error  *struct {
-			Code     string          `json:"code"`
-			Message  string          `json:"message"`
-			Conflict *conflictDetail `json:"conflict"`
-			Details  *struct {
+			Code    string `json:"code"`
+			Message string `json:"message"`
+			Details *struct {
 				Conflict *conflictDetail `json:"conflict"`
 			} `json:"details"`
 		} `json:"error"`
@@ -1068,8 +1089,6 @@ func callVerbJSON(ctx context.Context, cfg *rest.Config, client *http.Client, me
 			var c *conflictDetail
 			if env.Error.Details != nil && env.Error.Details.Conflict != nil {
 				c = env.Error.Details.Conflict
-			} else if env.Error.Conflict != nil {
-				c = env.Error.Conflict
 			}
 			if c != nil && c.OwnerProject != "" && !strings.Contains(msg, c.OwnerProject) {
 				msg = fmt.Sprintf("%s (ownerProject=%s)", msg, c.OwnerProject)

@@ -39,6 +39,7 @@ import (
 	"strings"
 	"time"
 
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	utilcache "k8s.io/apimachinery/pkg/util/cache"
 	"k8s.io/apiserver/pkg/authentication/user"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -172,28 +173,41 @@ func scopeOf(ctx context.Context, call verbs.Call, p *appsv1alpha1.Project) work
 }
 
 // sourceWorkspaceScope resolves the SourceWorkspaceScope for p by looking up
-// its SourceWorkspace CR (if present). Returns ok=false when no CR is found.
+// its SourceWorkspace CR (if present). Returns ok=false when no CR is found
+// or when spec.sourceWorkspaceRef does not match p's repository/branch binding.
 func sourceWorkspaceScope(ctx context.Context, r client.Reader, cluster string, p *appsv1alpha1.Project) (workspace.SourceWorkspaceScope, *appsv1alpha1.SourceWorkspace, bool) {
 	if p == nil || r == nil {
 		return workspace.SourceWorkspaceScope{}, nil, false
 	}
+	repoRef := linkedRepository(p)
+	var repo *unstructured.Unstructured
+	if repoRef != "" {
+		repo, _ = getObject(ctx, r, bindings.RepositoryGVK, repoRef)
+	}
+	expectedName := bindings.EffectiveSourceWorkspaceName(p, repo)
 	name := strings.TrimSpace(p.Spec.SourceWorkspaceRef)
 	if name == "" {
-		if repo := linkedRepository(p); repo != "" {
-			branch := ""
-			if p.Spec.Repository != nil {
-				branch = strings.TrimSpace(p.Spec.Repository.Branch)
-			}
-			name = appsv1alpha1.SourceWorkspaceName(repo, branch)
-		} else {
-			name = appsv1alpha1.UnattachedSourceWorkspaceName(p.Name)
-		}
+		name = expectedName
 	}
 	if name == "" {
 		return workspace.SourceWorkspaceScope{}, nil, false
 	}
+	if expectedName != "" && name != expectedName {
+		return workspace.SourceWorkspaceScope{}, nil, false
+	}
 	sw := &appsv1alpha1.SourceWorkspace{}
 	if err := r.Get(ctx, client.ObjectKey{Name: name}, sw); err != nil {
+		return workspace.SourceWorkspaceScope{}, nil, false
+	}
+	if repoRef != "" {
+		if strings.TrimSpace(sw.Spec.RepositoryRef) != repoRef {
+			return workspace.SourceWorkspaceScope{}, nil, false
+		}
+		wantBranch := bindings.ResolveRepositoryBranch(p, repo)
+		if swBranch := strings.TrimSpace(sw.Spec.Branch); swBranch != "" && swBranch != wantBranch {
+			return workspace.SourceWorkspaceScope{}, nil, false
+		}
+	} else if strings.TrimSpace(sw.Spec.RepositoryRef) != "" {
 		return workspace.SourceWorkspaceScope{}, nil, false
 	}
 	return workspace.SourceWorkspaceScope{Cluster: cluster, Name: sw.Name, UID: string(sw.UID)}, sw, true

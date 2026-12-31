@@ -27,7 +27,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"slices"
 	"strconv"
 	"strings"
 
@@ -221,9 +220,37 @@ func (s *Server) restoreWorkspace(w http.ResponseWriter, r *http.Request, call v
 		return
 	}
 	repositoryRef := linkedRepository(p)
+	// Synchronously enforce path-overlap checks before controller status catches up
+	// so a direct CR patch to path: "." cannot bypass sibling protection during restore.
+	if repositoryRef != "" {
+		repo, _ := getObject(ctx, call.Workspace.Client, bindings.RepositoryGVK, repositoryRef)
+		projList := &appsv1alpha1.ProjectList{}
+		if err := call.Workspace.Client.List(ctx, projList); err != nil {
+			verbs.WriteError(w, r, call, fmt.Errorf("checking repository path overlaps: %w", err))
+			return
+		}
+		if verr := checkLivePathOverlapWithList(projList.Items, repo, p); verr != nil {
+			verbs.WriteError(w, r, call, verr)
+			return
+		}
+		if sibName, sibPath, err := findAttachedSiblingOverlap(projList.Items, repo, p); err != nil {
+			verbs.WriteError(w, r, call, verbs.Errorf(http.StatusConflict, "InvalidPath", "%v", err))
+			return
+		} else if sibName != "" {
+			verbs.WriteError(w, r, call, verbs.Errorf(http.StatusConflict, "PathOverlap",
+				"path %q overlaps sibling project %q (path %q); resolve the path conflict before restoring",
+				projectPathOf(p), sibName, sibPath))
+			return
+		}
+	}
 	closure := projectClosureOf(p)
 	ownedPath := projectPathOf(p)
-	if !s.commitKnownForProject(ctx, call, p, repositoryRef, closure, req.CommitSHA) {
+	known, localNonClosure := s.commitKnownForProject(ctx, call, p, repositoryRef, closure, req.CommitSHA)
+	if localNonClosure {
+		verbs.WriteError(w, r, call, verbs.BadRequest("commit %q is not a successful commit for this project's closure", req.CommitSHA))
+		return
+	}
+	if !known {
 		if _, err := succeededCommit(ctx, call.Workspace.Client, repositoryRef, projectBranchOf(p), closure.spec(), req.CommitSHA); err != nil {
 			verbs.WriteError(w, r, call, err)
 			return
@@ -241,124 +268,83 @@ func (s *Server) restoreWorkspace(w http.ResponseWriter, r *http.Request, call v
 		return
 	}
 
-	// Prefer git-backed subpath restore when available.
+	// Load target commit files into memory (preferring local git history, and
+	// falling back to checkoutRepository when the commit is absent due to
+	// shallow --depth=50 history), then apply atomically through
+	// FileStore.ReplaceTree under lockMutation with ledger revision fencing.
+	var (
+		tree            []workspace.File
+		preserve        []string
+		preserveOmitted bool
+		skipped         []string
+		fromHistory     bool
+	)
 	if s.opts.History != nil {
 		if swScope, _, ok := sourceWorkspaceScope(ctx, call.Workspace.Client, call.Cluster, p); ok {
-			if ownedPath != "." {
-				targetEntries, listErr := s.opts.History.ListTreeAtCommit(ctx, swScope, req.CommitSHA, ownedPath)
-				if listErr != nil {
-					verbs.WriteError(w, r, call, fmt.Errorf("inspect commit %s at path %q: %w", req.CommitSHA, ownedPath, listErr))
-					return
-				}
-				hasTarget := false
+			targetEntries, listErr := s.opts.History.ListTreeAtCommit(ctx, swScope, req.CommitSHA, ownedPath)
+			switch {
+			case listErr == nil:
+				tree = make([]workspace.File, 0, len(targetEntries))
+				readFailed := false
 				for _, entry := range targetEntries {
-					if fileUnderPath(ownedPath, entry.Path) {
-						hasTarget = true
-						break
+					if ownedPath != "." && !fileUnderPath(ownedPath, entry.Path) {
+						continue
 					}
-				}
-				if !hasTarget {
-					curListed, curErr := files.ListFiles(ctx, scope, workspace.ListOptions{
-						Limit:  workspace.MaxListLimit,
-						Filter: func(rel string) bool { return fileUnderPath(ownedPath, rel) },
-					})
-					if curErr != nil {
-						verbs.WriteError(w, r, call, fmt.Errorf("inspect workspace at path %q: %w", ownedPath, curErr))
+					if isTransientWorkspacePath(entry.Path) {
+						continue
+					}
+					data, readErr := s.opts.History.ReadAtCommit(ctx, swScope, req.CommitSHA, entry.Path)
+					if readErr != nil {
+						if isMissingGitCommitErr(readErr) {
+							readFailed = true
+							break
+						}
+						verbs.WriteError(w, r, call, fmt.Errorf("read %q at commit %s: %w", entry.Path, req.CommitSHA, readErr))
 						return
 					}
-					if len(curListed.Files) > 0 {
-						verbs.WriteError(w, r, call, verbs.BadRequest("commit %s has no files under %q; refusing to wipe existing project files", req.CommitSHA, ownedPath))
-						return
-					}
+					tree = append(tree, workspace.File{Path: entry.Path, Content: string(data)})
 				}
-			}
-			result, err := s.opts.History.RestoreSubpath(ctx, swScope, req.CommitSHA, ownedPath, nil)
-			if err != nil {
-				if errors.Is(err, workspace.ErrSourceRevisionConflict) || errors.Is(err, workspace.ErrMutationConflict) {
-					verbs.WriteError(w, r, call, conflict("project files changed while the selected commit was loading; refresh History and try again"))
-					return
+				if !readFailed {
+					fromHistory = true
 				}
-				verbs.WriteError(w, r, call, fmt.Errorf("restore project path %q: %w", ownedPath, err))
+			case isMissingGitCommitErr(listErr):
+				// Commit is older than the local shallow clone window; fall back to checkoutRepository.
+			default:
+				verbs.WriteError(w, r, call, fmt.Errorf("inspect commit %s at path %q: %w", req.CommitSHA, ownedPath, listErr))
 				return
 			}
-			sourceRev := result.SourceRevision
-			if sourceRev == 0 && (len(result.Written) > 0 || len(result.Deleted) > 0) {
-				ledger, ok := workspace.LedgerFromContext(ctx)
-				if !ok || ledger == nil {
-					verbs.WriteError(w, r, call, fmt.Errorf("workspace ledger is unavailable to record restore of %q", ownedPath))
-					return
-				}
-				updated, lerr := ledger.Update(ctx, scope, func(rec *workspace.LedgerRecord) (bool, error) {
-					if rec.SourceRevision != expected {
-						return false, workspace.ErrSourceRevisionConflict
-					}
-					rec.SourceRevision++
-					rec.LastSourceChange = &workspace.SourceChange{SourceRevision: rec.SourceRevision}
-					addUncommitted := func(p string) {
-						if p != "" && !slices.Contains(rec.UncommittedPaths, p) {
-							rec.UncommittedPaths = append(rec.UncommittedPaths, p)
-						}
-					}
-					for _, wp := range result.Written {
-						addUncommitted(wp)
-						rec.SourcePathAttributions = append(rec.SourcePathAttributions, workspace.SourcePathAttribution{
-							Path:           wp,
-							SourceRevision: rec.SourceRevision,
-						})
-					}
-					for _, dp := range result.Deleted {
-						addUncommitted(dp)
-						rec.SourceDeletions = append(rec.SourceDeletions, workspace.SourceDeletion{
-							Path:     dp,
-							Revision: rec.SourceRevision,
-						})
-					}
-					return true, nil
-				})
-				if lerr != nil {
-					if errors.Is(lerr, workspace.ErrSourceRevisionConflict) || errors.Is(lerr, workspace.ErrMutationConflict) {
-						verbs.WriteError(w, r, call, conflict("project files changed while recording the restore; refresh History and try again"))
-						return
-					}
-					verbs.WriteError(w, r, call, fmt.Errorf("record restore ledger update: %w", lerr))
-					return
-				}
-				sourceRev = updated.SourceRevision
-				if revErr := files.SetLocalTreeRevision(ctx, scope, sourceRev); revErr != nil {
-					verbs.WriteError(w, r, call, fmt.Errorf("update local tree revision after restore: %w", revErr))
-					return
-				}
-			}
-			verbs.WriteResult(w, r, call, restoreResponse{
-				CommitSHA: req.CommitSHA, Written: result.Written, Deleted: result.Deleted,
-				SourceRevision: sourceRev,
-			})
-			return
 		}
 	}
 
-	out, err := s.checkoutRepository(ctx, call, repositoryRef, req.CommitSHA)
-	if err != nil {
-		verbs.WriteError(w, r, call, loadError(fmt.Errorf("checkout repository at commit %s: %w", req.CommitSHA, err), ""))
-		return
+	if !fromHistory {
+		out, err := s.checkoutRepository(ctx, call, repositoryRef, req.CommitSHA)
+		if err != nil {
+			verbs.WriteError(w, r, call, loadError(fmt.Errorf("checkout repository at commit %s: %w", req.CommitSHA, err), ""))
+			return
+		}
+		tree, err = exactRestoreFiles(req.CommitSHA, out)
+		if err != nil {
+			verbs.WriteError(w, r, call, badGateway("%v", err))
+			return
+		}
+		var complete bool
+		preserve, complete = skippedPaths(out.Skipped)
+		preserveOmitted = !complete
+		skipped = out.Skipped
+		if ownedPath != "." {
+			filtered := make([]workspace.File, 0, len(tree))
+			for _, f := range tree {
+				if fileUnderPath(ownedPath, f.Path) {
+					filtered = append(filtered, f)
+				}
+			}
+			tree = filtered
+		}
 	}
-	tree, err := exactRestoreFiles(req.CommitSHA, out)
-	if err != nil {
-		verbs.WriteError(w, r, call, badGateway("%v", err))
-		return
-	}
-	preserve, complete := skippedPaths(out.Skipped)
-	preserveOmitted := !complete
+
 	if ownedPath != "." {
 		// Scope restore strictly to ownedPath/** so sibling apps and root
 		// files are never overwritten or deleted.
-		filtered := make([]workspace.File, 0, len(tree))
-		for _, f := range tree {
-			if fileUnderPath(ownedPath, f.Path) {
-				filtered = append(filtered, f)
-			}
-		}
-		tree = filtered
 		listed, listErr := files.ListFiles(ctx, scope, workspace.ListOptions{Limit: workspace.MaxListLimit})
 		if listErr != nil {
 			verbs.WriteError(w, r, call, fmt.Errorf("list workspace files before restore: %w", listErr))
@@ -395,30 +381,68 @@ func (s *Server) restoreWorkspace(w http.ResponseWriter, r *http.Request, call v
 		verbs.WriteError(w, r, call, fmt.Errorf("replace project files: %w", err))
 		return
 	}
+	sourceRev := result.SourceRevision
+	if sourceRev == 0 {
+		sourceRev = expected
+	}
 	verbs.WriteResult(w, r, call, restoreResponse{
 		CommitSHA: req.CommitSHA, Written: result.Written, Deleted: result.Deleted,
-		SourceRevision: result.SourceRevision, Skipped: out.Skipped,
+		SourceRevision: sourceRev, Skipped: skipped,
 	})
 }
 
-func (s *Server) commitKnownForProject(ctx context.Context, call verbs.Call, p *appsv1alpha1.Project, repoRef string, closure projectClosure, sha string) bool {
-	if s.opts.History == nil || repoRef == "" || !fullCommitSHA(sha) {
-		return false
-	}
-	swScope, _, ok := sourceWorkspaceScope(ctx, call.Workspace.Client, call.Cluster, p)
-	if !ok {
-		return false
-	}
-	commits, err := s.opts.History.Log(ctx, swScope, workspace.LogOptions{ClosurePaths: closure.Patterns(), Limit: 200})
-	if err != nil {
-		return false
-	}
-	for _, c := range commits {
-		if strings.TrimSpace(c.SHA) == sha {
+func isTransientWorkspacePath(rel string) bool {
+	for _, seg := range strings.Split(strings.ReplaceAll(rel, "\\", "/"), "/") {
+		if seg == ".assistant-snapshots" || strings.HasPrefix(seg, ".workspace-write-") {
 			return true
 		}
 	}
 	return false
+}
+
+func isMissingGitCommitErr(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "not a valid object name") ||
+		strings.Contains(msg, "not a tree object") ||
+		strings.Contains(msg, "bad object") ||
+		strings.Contains(msg, "unknown revision") ||
+		strings.Contains(msg, "missing object") ||
+		strings.Contains(msg, "does not exist in")
+}
+
+// commitKnownForProject checks whether sha appears in the local closure-filtered
+// History.Log. When absent from Log, it probes whether sha exists locally in git:
+// if present locally (and Log was not truncated), localNonClosure=true so callers
+// reject non-closure sibling commits instead of falling back; if absent locally
+// (e.g. older than shallow --depth=50), both return false so callers fall back
+// to RepositoryCommit verification + checkoutRepository.
+func (s *Server) commitKnownForProject(ctx context.Context, call verbs.Call, p *appsv1alpha1.Project, repoRef string, closure projectClosure, sha string) (known bool, localNonClosure bool) {
+	if s.opts.History == nil || repoRef == "" || !fullCommitSHA(sha) {
+		return false, false
+	}
+	swScope, _, ok := sourceWorkspaceScope(ctx, call.Workspace.Client, call.Cluster, p)
+	if !ok {
+		return false, false
+	}
+	const logLimit = 200
+	commits, err := s.opts.History.Log(ctx, swScope, workspace.LogOptions{ClosurePaths: closure.Patterns(), Limit: logLimit})
+	if err != nil {
+		return false, false
+	}
+	for _, c := range commits {
+		if strings.EqualFold(strings.TrimSpace(c.SHA), sha) {
+			return true, false
+		}
+	}
+	if len(commits) < logLimit {
+		if _, listErr := s.opts.History.ListTreeAtCommit(ctx, swScope, sha, "."); listErr == nil {
+			return false, true
+		}
+	}
+	return false, false
 }
 
 // linkedRepository is the Repository the project's source is in, or "".

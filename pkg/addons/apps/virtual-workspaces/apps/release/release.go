@@ -35,6 +35,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"os"
 	"path"
 	"sort"
@@ -344,7 +345,7 @@ func (s *server) promoteProject(ctx context.Context, call verbs.Call, p *appsv1a
 
 	var check BuildCheck
 	if commitSelected {
-		selected := strings.TrimSpace(*req.CommitSHA)
+		selected := strings.ToLower(strings.TrimSpace(*req.CommitSHA))
 		if err := commitForSHAWithHistory(ctx, c, call.Cluster, s.opts.History, p, selected); err != nil {
 			return PromoteResponse{}, err
 		}
@@ -669,16 +670,20 @@ func projectReleasesWithHistory(ctx context.Context, reader client.Reader, clust
 	var releases []Release
 	usedHistory := false
 	if history != nil {
-		if swScope, _, ok := sourceWorkspaceScope(ctx, reader, cluster, p); ok {
-			if head, headErr := history.HeadCommit(ctx, swScope); headErr == nil && strings.TrimSpace(head) != "" {
+		if swScope, sw, ok := sourceWorkspaceScope(ctx, reader, cluster, p); ok {
+			if ref := publishedHistoryRef(sw); ref != "" {
 				gitCommits, err := history.Log(ctx, swScope, workspace.LogOptions{
+					Ref:          ref,
 					ClosurePaths: closurePatterns(closure),
 					Limit:        maxReleases,
 				})
-				if err == nil {
+				if err == nil && len(gitCommits) > 0 {
 					usedHistory = true
+					if branch == "" && sw != nil {
+						branch = strings.TrimSpace(sw.Spec.Branch)
+					}
 					for _, gc := range gitCommits {
-						sha := strings.TrimSpace(gc.SHA)
+						sha := strings.ToLower(strings.TrimSpace(gc.SHA))
 						if !isFullCommitSHA(sha) {
 							continue
 						}
@@ -768,12 +773,24 @@ func projectReleasesWithHistory(ctx context.Context, reader client.Reader, clust
 	return resp, nil
 }
 
+func safeCommitURL(raw string) string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return ""
+	}
+	u, err := url.Parse(raw)
+	if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" {
+		return ""
+	}
+	return raw
+}
+
 func releaseOf(commit *unstructured.Unstructured, components []buildComponent) Release {
-	release := Release{Name: commit.GetName(), Phase: buildrun.CommitPhase(commit), CommitSHA: buildrun.CommitSHA(commit)}
+	release := Release{Name: commit.GetName(), Phase: buildrun.CommitPhase(commit), CommitSHA: strings.ToLower(strings.TrimSpace(buildrun.CommitSHA(commit)))}
 	release.Branch, _, _ = unstructured.NestedString(commit.Object, "status", "branch")
 	release.CommitURL, _, _ = unstructured.NestedString(commit.Object, "status", "commitURL")
 	release.Message, _, _ = unstructured.NestedString(commit.Object, "spec", "message")
-	release.Branch, release.CommitURL, release.Message = strings.TrimSpace(release.Branch), strings.TrimSpace(release.CommitURL), strings.TrimSpace(release.Message)
+	release.Branch, release.CommitURL, release.Message = strings.TrimSpace(release.Branch), safeCommitURL(release.CommitURL), strings.TrimSpace(release.Message)
 	if created := commit.GetCreationTimestamp().Time; !created.IsZero() {
 		created = created.UTC()
 		release.CreatedAt = &created
@@ -828,7 +845,7 @@ func ReleaseID(repository, commit string, components []BuildComponent) string {
 // project and path identity when projectPath is a subdirectory ("." omits them
 // for backward compatibility with existing root-project release IDs).
 func ReleaseIDForProject(repository, projectName, projectPath, commit string, components []BuildComponent) string {
-	repository, commit = strings.TrimSpace(repository), strings.TrimSpace(commit)
+	repository, commit = strings.TrimSpace(repository), strings.ToLower(strings.TrimSpace(commit))
 	if repository == "" || !isFullCommitSHA(commit) || len(components) == 0 {
 		return ""
 	}
@@ -873,7 +890,7 @@ func ReleaseIDForProject(repository, projectName, projectPath, commit string, co
 // RepositoryCommit CRs only when git history is unavailable or unborn.
 func commitForSHAWithHistory(ctx context.Context, reader client.Reader, cluster string, history workspace.HistoryReader, p *appsv1alpha1.Project, sha string) error {
 	repository := repositoryRef(p)
-	sha = strings.TrimSpace(sha)
+	sha = strings.ToLower(strings.TrimSpace(sha))
 	switch {
 	case repository == "":
 		return &validationError{"project has no Code repository"}
@@ -884,19 +901,26 @@ func commitForSHAWithHistory(ctx context.Context, reader client.Reader, cluster 
 	}
 	closure := projectClosureOf(p)
 	if history != nil {
-		if swScope, _, ok := sourceWorkspaceScope(ctx, reader, cluster, p); ok {
-			if head, headErr := history.HeadCommit(ctx, swScope); headErr == nil && strings.TrimSpace(head) != "" {
+		if swScope, sw, ok := sourceWorkspaceScope(ctx, reader, cluster, p); ok {
+			if ref := publishedHistoryRef(sw); ref != "" {
 				gitCommits, err := history.Log(ctx, swScope, workspace.LogOptions{
+					Ref:          ref,
 					ClosurePaths: closurePatterns(closure),
 					Limit:        200,
 				})
-				if err == nil {
+				if err == nil && len(gitCommits) > 0 {
 					for _, gc := range gitCommits {
 						if strings.EqualFold(strings.TrimSpace(gc.SHA), sha) {
 							return nil
 						}
 					}
-					return &validationError{fmt.Sprintf("commit %q is not a successful commit for this project's repository", sha)}
+					if len(gitCommits) < 200 {
+						// Check if sha exists in the local object DB; if absent (shallow --depth=50),
+						// fall through to RepositoryCommit verification.
+						if _, listErr := history.ListTreeAtCommit(ctx, swScope, sha, "."); listErr == nil {
+							return &validationError{fmt.Sprintf("commit %q is not a successful commit for this project's repository", sha)}
+						}
+					}
 				}
 			}
 		}
@@ -921,7 +945,7 @@ func commitForSHA(ctx context.Context, reader client.Reader, repository, branch 
 		return nil, err
 	}
 	for i := range commits {
-		if buildrun.CommitPhase(&commits[i]) == "Succeeded" && buildrun.CommitSHA(&commits[i]) == sha {
+		if buildrun.CommitPhase(&commits[i]) == "Succeeded" && strings.EqualFold(buildrun.CommitSHA(&commits[i]), sha) {
 			return &commits[i], nil
 		}
 	}

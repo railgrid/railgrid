@@ -136,13 +136,15 @@ func TestEmbedManifestPathForSubpath(t *testing.T) {
 type fakeReleaseHistory struct {
 	head    string
 	commits []workspace.CommitSummary
+	lastRef string
 	err     error
 }
 
 func (h *fakeReleaseHistory) HeadCommit(context.Context, workspace.SourceWorkspaceScope) (string, error) {
 	return h.head, h.err
 }
-func (h *fakeReleaseHistory) Log(context.Context, workspace.SourceWorkspaceScope, workspace.LogOptions) ([]workspace.CommitSummary, error) {
+func (h *fakeReleaseHistory) Log(_ context.Context, _ workspace.SourceWorkspaceScope, opts workspace.LogOptions) ([]workspace.CommitSummary, error) {
+	h.lastRef = opts.Ref
 	return h.commits, h.err
 }
 func (h *fakeReleaseHistory) ReadAtCommit(context.Context, workspace.SourceWorkspaceScope, string, string) ([]byte, error) {
@@ -160,7 +162,7 @@ func TestHistoryBackedBuildReleasesAndPromoteWithoutCommitCRs(t *testing.T) {
 	sw := &appsv1alpha1.SourceWorkspace{
 		ObjectMeta: metav1.ObjectMeta{Name: swName, UID: "sw-uid"},
 		Spec:       appsv1alpha1.SourceWorkspaceSpec{RepositoryRef: "mono", Branch: "main"},
-		Status:     appsv1alpha1.SourceWorkspaceStatus{HeadCommitSHA: shaNew},
+		Status:     appsv1alpha1.SourceWorkspaceStatus{HeadCommitSHA: shaNew, UpstreamCommitSHA: shaNew},
 	}
 	proj := &appsv1alpha1.Project{
 		ObjectMeta: metav1.ObjectMeta{Name: "shop", UID: "p-uid"},
@@ -229,8 +231,26 @@ func TestHistoryBackedBuildReleasesAndPromoteWithoutCommitCRs(t *testing.T) {
 	if promoted.CommitSHA != shaNew {
 		t.Fatalf("expected promoted commit %s, got %+v", shaNew, promoted)
 	}
+	if hist.lastRef != shaNew {
+		t.Fatalf("expected History.Log called with UpstreamCommitSHA %s, got %q", shaNew, hist.lastRef)
+	}
 
-	// Valid HEAD with 0 commits for subpath must NOT fall back to RepositoryCommit CRs.
+	// PR mode must query PublishedCommitSHA, not local HeadCommitSHA.
+	prSW := sw.DeepCopy()
+	prSW.Spec.PublishMode = appsv1alpha1.SourcePublishModePullRequest
+	prSW.Status.HeadCommitSHA = "deadbeefdeadbeefdeadbeefdeadbeefdeadbeef"
+	prSW.Status.UpstreamCommitSHA = shaOld
+	prSW.Status.PublishedCommitSHA = shaNew
+	ePR := newEnv(t, Options{History: hist}, prSW, proj, tmpl, conn, &pkg)
+	hist.lastRef = ""
+	if _, err := CheckBuildWithHistory(t.Context(), ePR.client, "ws1", hist, proj); err != nil {
+		t.Fatalf("CheckBuildWithHistory (PR mode): %v", err)
+	}
+	if hist.lastRef != shaNew {
+		t.Fatalf("PR mode must query PublishedCommitSHA %s, got %q", shaNew, hist.lastRef)
+	}
+
+	// Quiet monorepo app with 0 commits in shallow --depth=50 window MUST fall back to RepositoryCommit CRs.
 	emptyHist := &fakeReleaseHistory{head: shaNew, commits: nil}
 	cr := &unstructured.Unstructured{Object: map[string]any{
 		"spec":   map[string]any{"repositoryRef": "mono", "branch": "main"},
@@ -244,23 +264,24 @@ func TestHistoryBackedBuildReleasesAndPromoteWithoutCommitCRs(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if emptyCheck.CommitSHA != "" {
-		t.Fatalf("expected empty commitSHA without fallback to CRs, got %+v", emptyCheck)
+	if emptyCheck.CommitSHA != shaOld {
+		t.Fatalf("expected fallback to RepositoryCommit SHA %s on empty shallow history, got %+v", shaOld, emptyCheck)
 	}
 	emptyRels, err := projectReleasesWithHistory(t.Context(), e2.client, "ws1", emptyHist, proj)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(emptyRels.Items) != 0 {
-		t.Fatalf("expected 0 releases without fallback to CRs, got %+v", emptyRels.Items)
+	if len(emptyRels.Items) != 1 || emptyRels.Items[0].CommitSHA != shaOld {
+		t.Fatalf("expected fallback release %s on empty shallow history, got %+v", shaOld, emptyRels.Items)
 	}
 }
 
 func TestProjectClosureWorkflowAndSourceWorkspaceDirtyCheck(t *testing.T) {
+	swName := appsv1alpha1.SourceWorkspaceName("mono", "main")
 	sub := &appsv1alpha1.Project{
 		ObjectMeta: metav1.ObjectMeta{Name: "web", UID: "w-uid"},
 		Spec: appsv1alpha1.ProjectSpec{
-			SourceWorkspaceRef: "sws-mono-main",
+			SourceWorkspaceRef: swName,
 			Repository: &appsv1alpha1.ProjectRepositoryBinding{
 				RepositoryRef: "mono",
 				Path:          "apps/web",
@@ -279,7 +300,7 @@ func TestProjectClosureWorkflowAndSourceWorkspaceDirtyCheck(t *testing.T) {
 
 	// Sibling edit to shared includePaths recorded on SourceWorkspace.Status.UncommittedPaths must block promote.
 	sw := &appsv1alpha1.SourceWorkspace{
-		ObjectMeta: metav1.ObjectMeta{Name: "sws-mono-main", UID: "sw-uid"},
+		ObjectMeta: metav1.ObjectMeta{Name: swName, UID: "sw-uid"},
 		Spec:       appsv1alpha1.SourceWorkspaceSpec{RepositoryRef: "mono", Branch: "main"},
 		Status:     appsv1alpha1.SourceWorkspaceStatus{UncommittedPaths: []string{"packages/ui/Button.tsx"}},
 	}
@@ -297,6 +318,19 @@ func TestProjectClosureWorkflowAndSourceWorkspaceDirtyCheck(t *testing.T) {
 	code, env := e.do("POST", "promote", map[string]any{})
 	if code != 400 || env.Error == nil || !strings.Contains(env.Error.Message, "uncommitted file") {
 		t.Fatalf("expected promote blocked on SourceWorkspace uncommitted shared path, got %d %+v", code, env.Error)
+	}
+
+	// Mutated spec.sourceWorkspaceRef pointing at another repository's SourceWorkspace must be rejected.
+	hijacked := sub.DeepCopy()
+	hijacked.Spec.SourceWorkspaceRef = appsv1alpha1.SourceWorkspaceName("other-repo", "main")
+	otherSW := &appsv1alpha1.SourceWorkspace{
+		ObjectMeta: metav1.ObjectMeta{Name: hijacked.Spec.SourceWorkspaceRef, UID: "other-sw-uid"},
+		Spec:       appsv1alpha1.SourceWorkspaceSpec{RepositoryRef: "other-repo", Branch: "main"},
+		Status:     appsv1alpha1.SourceWorkspaceStatus{UncommittedPaths: []string{"packages/ui/Button.tsx"}},
+	}
+	eHijack := newEnv(t, Options{}, otherSW, hijacked, tmpl)
+	if _, _, ok := sourceWorkspaceScope(t.Context(), eHijack.client, "ws1", hijacked); ok {
+		t.Fatalf("sourceWorkspaceScope must reject mismatched SourceWorkspaceRef pointing to another repository")
 	}
 }
 

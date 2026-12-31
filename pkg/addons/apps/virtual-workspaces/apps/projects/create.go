@@ -36,6 +36,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	authorizationv1 "k8s.io/api/authorization/v1"
 	apiequality "k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	apimeta "k8s.io/apimachinery/pkg/api/meta"
@@ -314,6 +315,12 @@ func (s *Server) create(ctx context.Context, call verbs.Call, req createProjectR
 	if err != nil {
 		return nil, verbs.BadRequest("%v", err)
 	}
+	if err := validateDiscoverBranch(req.Branch); err != nil {
+		return nil, verbs.BadRequest("%v", err)
+	}
+	if err := validateDiscoverBranch(req.BaseBranch); err != nil {
+		return nil, verbs.BadRequest("baseBranch: %v", err)
+	}
 	switch req.PublishMode {
 	case "", appsv1alpha1.SourcePublishModeDirect, appsv1alpha1.SourcePublishModePullRequest:
 	default:
@@ -327,9 +334,11 @@ func (s *Server) create(ctx context.Context, call verbs.Call, req createProjectR
 		req.WorkflowFile = validated
 	}
 	if rawPackagePrefix != "" {
-		if strings.ContainsAny(rawPackagePrefix, "\r\n\t") || strings.Contains(req.PackagePrefix, "..") || !validPackagePrefixRE.MatchString(req.PackagePrefix) {
-			return nil, verbs.BadRequest("packagePrefix must match ^[a-z0-9]+([._/-][a-z0-9]+)*$ without '..'")
+		validated, err := seed.ValidatePackagePrefix(rawPackagePrefix)
+		if err != nil {
+			return nil, verbs.BadRequest("%v", err)
 		}
+		req.PackagePrefix = validated
 	}
 
 	// An app idea needs a runtime; an import or an explicitly blank project
@@ -348,6 +357,18 @@ func (s *Server) create(ctx context.Context, call verbs.Call, req createProjectR
 	// anything is created, and the project can be named after it (or subpath).
 	var adopted *repositoryPlan
 	if req.ExistingRepositoryRef != "" {
+		if s.opts.Reviewer == nil {
+			return nil, unavailable("the add-on cannot check access to repositories")
+		}
+		allowed, err := s.opts.Reviewer.Allowed(ctx, call.Cluster, call.Caller, authorizationv1.ResourceAttributes{
+			Group: "code.railgrid.ai", Version: "v1alpha1", Resource: "repositories", Name: req.ExistingRepositoryRef, Verb: "get",
+		})
+		if err != nil {
+			return nil, unavailable("could not check access to Repository %q", req.ExistingRepositoryRef)
+		}
+		if !allowed {
+			return nil, verbs.Errorf(http.StatusForbidden, "Forbidden", "you do not have permission to read Repository %q", req.ExistingRepositoryRef)
+		}
 		plan, err := adoptRepository(ctx, c, req.ExistingRepositoryRef)
 		if err != nil {
 			return nil, err
@@ -472,6 +493,11 @@ func (s *Server) create(ctx context.Context, call verbs.Call, req createProjectR
 	}
 	if err := status.emit("Creating project"); err != nil {
 		return nil, err
+	}
+	if plan.Ref != "" && plan.Adopted {
+		if overlapErr := checkPathOverlap(ctx, c, plan.Ref, plan.Branch, normPath, name); overlapErr != nil {
+			return nil, overlapErr
+		}
 	}
 	// The one write. The reconciler claims an imported Repository, creates
 	// a new one, and seeds the working copy from the scaffold or the
@@ -699,10 +725,7 @@ func projectName(ctx context.Context, c client.Client, requested, displayName st
 	return fmt.Sprintf("%s-%s", base, uuid.NewString()[:8]), nil
 }
 
-var (
-	invalidNameChars     = regexp.MustCompile(`[^a-z0-9-]+`)
-	validPackagePrefixRE = regexp.MustCompile(`^[a-z0-9]+([._/-][a-z0-9]+)*$`)
-)
+var invalidNameChars = regexp.MustCompile(`[^a-z0-9-]+`)
 
 // slugify is s as a DNS label.
 func slugify(s string) string {
