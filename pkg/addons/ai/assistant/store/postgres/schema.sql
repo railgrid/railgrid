@@ -56,6 +56,8 @@ CREATE TABLE IF NOT EXISTS assistant_turns (
     cancel_requested   boolean     NOT NULL DEFAULT false,
     input_tokens       bigint      NOT NULL DEFAULT 0,
     output_tokens      bigint      NOT NULL DEFAULT 0,
+    cache_read_tokens  bigint      NOT NULL DEFAULT 0,
+    cache_write_tokens bigint      NOT NULL DEFAULT 0,
     usd_micros         bigint      NOT NULL DEFAULT 0,
     usage_completeness text        NOT NULL DEFAULT '',
     cost_basis         text        NOT NULL DEFAULT '',
@@ -71,6 +73,8 @@ CREATE TABLE IF NOT EXISTS assistant_turns (
 );
 
 ALTER TABLE assistant_turns ADD COLUMN IF NOT EXISTS running_since timestamptz;
+ALTER TABLE assistant_turns ADD COLUMN IF NOT EXISTS cache_read_tokens bigint NOT NULL DEFAULT 0;
+ALTER TABLE assistant_turns ADD COLUMN IF NOT EXISTS cache_write_tokens bigint NOT NULL DEFAULT 0;
 
 CREATE UNIQUE INDEX IF NOT EXISTS assistant_turns_client_request
     ON assistant_turns (cluster, session_id, client_request_id);

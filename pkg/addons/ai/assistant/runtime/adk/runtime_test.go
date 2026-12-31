@@ -1204,3 +1204,48 @@ func TestADKLazyStreamOverflowTriggersEviction(t *testing.T) {
 		t.Fatalf("expected overflowModel to evict oldest message on retry, req lens=%d -> %d", len(m.requests[0]), len(m.requests[1]))
 	}
 }
+
+func TestTurnSystemAppendedToInstruction(t *testing.T) {
+	model := &scripted{steps: []step{say("ok")}}
+	in := input(nil)
+	in.System = []string{"standing system"}
+	in.TurnSystem = []string{"turn guidance"}
+
+	out, err := newRuntime(model).Start(context.Background(), turn, in, &sink{})
+	if err != nil || out.Status != runtime.StatusCompleted {
+		t.Fatalf("outcome %+v: %v", out, err)
+	}
+	reqs := model.requests()
+	if len(reqs) != 1 || len(reqs[0]) == 0 || reqs[0][0].Role != schema.System {
+		t.Fatalf("expected leading system message, got %+v", reqs)
+	}
+	sys := reqs[0][0].Content
+	idxSys := strings.Index(sys, "standing system")
+	idxTurn := strings.Index(sys, "turn guidance")
+	if idxSys < 0 || idxTurn < 0 || idxSys >= idxTurn {
+		t.Fatalf("expected System followed by TurnSystem in instruction, got %q", sys)
+	}
+}
+
+func TestAddUsageAccumulatesCacheTokens(t *testing.T) {
+	total := addUsage(assistant.Usage{
+		InputTokens:      100,
+		OutputTokens:     20,
+		CacheReadTokens:  40,
+		CacheWriteTokens: 10,
+		USDMicros:        5,
+		Completeness:     assistant.UsageComplete,
+		CostBasis:        assistant.CostCatalogEstimate,
+	}, assistant.Usage{
+		InputTokens:      50,
+		OutputTokens:     15,
+		CacheReadTokens:  25,
+		CacheWriteTokens: 5,
+		USDMicros:        3,
+		Completeness:     assistant.UsageComplete,
+		CostBasis:        assistant.CostCatalogEstimate,
+	})
+	if total.InputTokens != 150 || total.OutputTokens != 35 || total.CacheReadTokens != 65 || total.CacheWriteTokens != 15 || total.USDMicros != 8 {
+		t.Fatalf("unexpected accumulated usage: %+v", total)
+	}
+}

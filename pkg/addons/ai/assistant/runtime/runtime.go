@@ -162,6 +162,13 @@ type Input struct {
 	// and every resume and never checkpointed, so it always speaks with the
 	// authority the turn has now.
 	System []string
+	// TurnSystem holds volatile per-turn system instructions (e.g. timestamp,
+	// page annotations, turn-selected skills) kept separate from the
+	// session-invariant System prefix so prompt caches hit across turns.
+	TurnSystem []string
+	// CacheKey is an opaque session-scoped key derived by the engine for
+	// sticky prompt-cache routing.
+	CacheKey string
 	// Messages is the conversation, the turn's own user message last. A
 	// resume takes the conversation from its state instead.
 	Messages []Message

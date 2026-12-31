@@ -110,6 +110,10 @@ func (a *Adapter) prepare(ctx context.Context, tc assistantengine.TurnContext) (
 			fallbacks = filtered
 		}
 	}
+	now := time.Now
+	if a.now != nil {
+		now = a.now
+	}
 	plan := assistantengine.Plan{
 		Runtime:   modelruntime.Name,
 		Model:     effectiveModel,
@@ -127,13 +131,14 @@ func (a *Adapter) prepare(ctx context.Context, tc assistantengine.TurnContext) (
 			}
 			return settings, nil
 		},
-		System:   append(systemPrompt(tp, tc.Turn.Trigger, true), a.parentContextSystemPrompts(ctx, tc)...),
-		Approver: Approver(tp.Autonomy, tp.RequireApproval),
-		Limits:   runtime.Limits{MaxToolRounds: effectiveMaxToolTurns(tp)},
-		Timeout:  tp.Timeout,
+		System:     append(systemPrompt(tp, tc.Turn.Trigger), a.parentContextSystemPrompts(ctx, tc)...),
+		TurnSystem: []string{"The current time is " + now().UTC().Format(time.RFC3339) + "."},
+		Approver:   Approver(tp.Autonomy, tp.RequireApproval),
+		Limits:     runtime.Limits{MaxToolRounds: effectiveMaxToolTurns(tp)},
+		Timeout:    tp.Timeout,
 	}
 	if anns := annotationsFromTurnData(tc.Input.Data); len(anns) > 0 {
-		plan.System = append(plan.System, annotationPrompt(anns, nil))
+		plan.TurnSystem = append(plan.TurnSystem, annotationPrompt(anns, nil))
 	}
 
 	// The turn's tools, in priority order: when sources open concurrently,
@@ -166,7 +171,7 @@ func (a *Adapter) prepare(ctx context.Context, tc assistantengine.TurnContext) (
 	if err != nil {
 		return assistantengine.Plan{}, err
 	}
-	add(skillSrc)
+	add(tools.SourceFunc(skillSrc.OpenPartitioned))
 	var spillOutput tools.OutputSpiller
 	if a.hooks.Attachments != nil && strings.TrimSpace(tc.Session.ID) != "" && strings.TrimSpace(tc.Turn.ID) != "" {
 		spillOutput = func(ctx context.Context, _ tools.TurnInfo, prefix, toolName string, data []byte) (string, int, error) {
@@ -375,7 +380,7 @@ func unique(src tools.Source, claimed map[string]bool) tools.Source {
 
 // systemPrompt is the head of every turn: the agent's own prompt, who it is,
 // how the turn was started, and what it remembers.
-func systemPrompt(tp *TurnPlan, trigger string, includeTime bool) []string {
+func systemPrompt(tp *TurnPlan, trigger string) []string {
 	agent := tp.Agent
 	var parts []string
 	if p := strings.TrimSpace(tp.SystemPrompt); p != "" {
@@ -384,9 +389,6 @@ func systemPrompt(tp *TurnPlan, trigger string, includeTime bool) []string {
 	who := fmt.Sprintf("You are %s, an agent of this workspace (Agent %q).", firstNonEmpty(agent.Spec.DisplayName, agent.Name), agent.Name)
 	if d := strings.TrimSpace(agent.Spec.Description); d != "" {
 		who += " " + d
-	}
-	if includeTime {
-		who += " The time is " + time.Now().UTC().Format(time.RFC3339) + "."
 	}
 	parts = append(parts, who)
 	if tp.Background {

@@ -190,6 +190,10 @@ type loop struct {
 	maxRounds int
 	// hydrated is what Input.Hydrate read, by a message's attachments.
 	hydrated map[string]runtime.Hydrated
+	// lastInputTokens and lastMsgCount calibrate estimate() against the last
+	// provider-reported prompt token count for the prefix already sent.
+	lastInputTokens int64
+	lastMsgCount    int
 }
 
 // toolLimitNotice is the answer of a turn that ran out of rounds.
@@ -323,6 +327,10 @@ func (l *loop) ask(ctx context.Context) (llm.Response, error) {
 		resp, err := l.client.Stream(ctx, l.request(messages, l.specs), l.forward)
 		if err == nil {
 			l.st.Usage = addUsage(l.st.Usage, resp.Usage)
+			if resp.Usage.InputTokens > 0 {
+				l.lastInputTokens = resp.Usage.InputTokens
+				l.lastMsgCount = len(l.st.Messages)
+			}
 			return resp, nil
 		}
 		if llm.IsContextOverflow(err) {
@@ -439,7 +447,14 @@ func (l *loop) forward(d llm.Delta) {
 }
 
 func (l *loop) request(messages []runtime.Message, specs []llm.ToolSpec) llm.Request {
-	return llm.Request{System: l.in.System, Messages: messages, Tools: specs, MaxOutputTokens: l.in.Limits.MaxOutputTokens}
+	return llm.Request{
+		System:          l.in.System,
+		DynamicSystem:   l.in.TurnSystem,
+		CacheKey:        l.in.CacheKey,
+		Messages:        messages,
+		Tools:           specs,
+		MaxOutputTokens: l.in.Limits.MaxOutputTokens,
+	}
 }
 
 // hydrate is messages as the model is sent them: a user message's
@@ -711,6 +726,8 @@ func addUsage(total, u assistant.Usage) assistant.Usage {
 	}
 	total.InputTokens += u.InputTokens
 	total.OutputTokens += u.OutputTokens
+	total.CacheReadTokens += u.CacheReadTokens
+	total.CacheWriteTokens += u.CacheWriteTokens
 	total.USDMicros += u.USDMicros
 	return total
 }

@@ -1173,3 +1173,38 @@ func TestTurnInstructionsPrependedWithoutMutatingSystemPrompt(t *testing.T) {
 		t.Fatalf("SystemPrompt should not contain TurnInstructions: %q", f.starts[1].SystemPrompt)
 	}
 }
+
+func TestInputTurnSystemDeliveredWithoutMutatingSystemPrompt(t *testing.T) {
+	f := &fakeRunner{
+		receipt: runner.Receipt{AttemptID: "t1", AttemptEpoch: 1, Phase: runner.PhaseCompleted, SessionID: "sess-1"},
+		events: []runner.Event{
+			event(1, runner.EventProgress, "done", `{"type":"result","result":"done"}`),
+			event(2, runner.EventCompleted, "", ""),
+		},
+	}
+	rt := newRuntime(f)
+
+	in := input("run checks", nil)
+	in.System = []string{"Standing system prompt."}
+	in.TurnSystem = []string{"<turn_system>from runtime input</turn_system>"}
+	cfg := in.Config.(Config)
+	cfg.TurnInstructions = []string{"<turn_instruction>from harness config</turn_instruction>"}
+	in.Config = cfg
+
+	if out, err := rt.Start(context.Background(), turnOf("t1"), in, &sink{}); err != nil || out.Status != runtime.StatusCompleted {
+		t.Fatalf("out=%+v err=%v", out, err)
+	}
+	if len(f.starts) != 1 {
+		t.Fatalf("expected 1 start, got %d", len(f.starts))
+	}
+	gotInstr := f.starts[0].Instructions
+	idxTurnSys := strings.Index(gotInstr, "<turn_system>from runtime input</turn_system>")
+	idxTurnCfg := strings.Index(gotInstr, "<turn_instruction>from harness config</turn_instruction>")
+	idxUser := strings.Index(gotInstr, "[the user says]\nrun checks")
+	if idxTurnSys < 0 || idxTurnCfg < 0 || idxUser < 0 || idxTurnSys >= idxTurnCfg || idxTurnCfg >= idxUser {
+		t.Fatalf("unexpected TurnSystem ordering in StartRequest.Instructions:\n%s", gotInstr)
+	}
+	if strings.Contains(f.starts[0].SystemPrompt, "<turn_system>") {
+		t.Fatalf("SystemPrompt should not contain TurnSystem: %q", f.starts[0].SystemPrompt)
+	}
+}

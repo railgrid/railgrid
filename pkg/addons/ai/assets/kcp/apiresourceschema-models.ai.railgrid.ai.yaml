@@ -1,7 +1,7 @@
 apiVersion: apis.kcp.io/v1alpha1
 kind: APIResourceSchema
 metadata:
-  name: v261205-7f985ee35f1.models.ai.railgrid.ai
+  name: v261231-e5cb7b4f6.models.ai.railgrid.ai
 spec:
   group: ai.railgrid.ai
   names:
@@ -58,8 +58,9 @@ spec:
           properties:
             contextWindow:
               description: |-
-                ContextWindow is how many tokens the model reads at once. Unset is
-                unknown.
+                ContextWindow is how many tokens the model reads at once. When unset,
+                resolve.Model applies a built-in default for recognized model families
+                and leaves unrecognized models at 0 so the runtime uses its fallback.
               format: int64
               minimum: 1
               type: integer

@@ -154,6 +154,9 @@ type Plan struct {
 	Resolve   func(ctx context.Context, name string) (resolve.Settings, error)
 	// System is the system prompt; the tool sources' instructions follow.
 	System []string
+	// TurnSystem holds volatile per-turn system instructions kept out of the
+	// session-invariant System prefix; tool sources' TurnInstructions follow.
+	TurnSystem []string
 	// Sources yield the turn's tools. One that fails to open is reported
 	// as a notice and left out, so a dead server costs its tools only.
 	Sources    []tools.Source

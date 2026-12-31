@@ -79,8 +79,9 @@ type ModelSpec struct {
 	// +optional
 	Wire ModelWire `json:"wire,omitempty"`
 
-	// ContextWindow is how many tokens the model reads at once. Unset is
-	// unknown.
+	// ContextWindow is how many tokens the model reads at once. When unset,
+	// resolve.Model applies a built-in default for recognized model families
+	// and leaves unrecognized models at 0 so the runtime uses its fallback.
 	// +optional
 	// +kubebuilder:validation:Minimum=1
 	ContextWindow int64 `json:"contextWindow,omitempty"`

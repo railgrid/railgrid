@@ -113,6 +113,7 @@ type Adapter struct {
 	codePRCache          map[string]codePRCacheEntry
 	codePRFlight         singleflight.Group
 	sessionFilesResolver func(ctx context.Context, cluster string, agent *agentsv1alpha1.Agent) (folderFilesResolver, error)
+	now                  func() time.Time
 }
 
 type sessionProjectLock struct {

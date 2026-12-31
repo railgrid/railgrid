@@ -75,7 +75,10 @@ type Settings struct {
 	// default. Empty for a coding-harness credential.
 	Wire aiv1alpha1.ModelWire
 
-	// ContextWindow and MaxOutputTokens are in tokens; 0 is unknown.
+	// ContextWindow and MaxOutputTokens are in tokens. When a Model leaves
+	// ContextWindow unset, Model applies DefaultContextWindow for recognized
+	// model families and leaves unrecognized models at 0 (unknown) so the
+	// runtime uses its fallback.
 	ContextWindow   int64
 	MaxOutputTokens int64
 	// InputPerMillion and OutputPerMillion are the price in US dollars per
@@ -191,6 +194,9 @@ func Model(ctx context.Context, c client.Reader, name string) (Settings, error) 
 		MaxOutputTokens: model.Spec.MaxOutputTokens,
 		SecretKey:       secretKey,
 		APIKey:          credential,
+	}
+	if settings.ContextWindow <= 0 {
+		settings.ContextWindow = DefaultContextWindow(provider.Spec.Type, model.Spec.Model)
 	}
 	if settings.Wire == "" || provider.Spec.Type.Harness() {
 		settings.Wire = provider.Spec.Type.DefaultWire()

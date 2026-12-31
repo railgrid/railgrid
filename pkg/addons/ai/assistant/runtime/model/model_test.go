@@ -705,3 +705,57 @@ func TestToolImagesReachTheNextModelCall(t *testing.T) {
 		t.Fatalf("images by tool: %v", images)
 	}
 }
+
+func TestRequestForwardsTurnSystemAndCacheKey(t *testing.T) {
+	model := &scripted{steps: []func(llm.Request) (llm.Response, error){
+		say("ok"),
+	}}
+	in := input(nil)
+	in.System = []string{"static prefix"}
+	in.TurnSystem = []string{"current time", "page annotation"}
+	in.CacheKey = "sess-cache-key-123"
+	out, err := newRuntime(model).Start(context.Background(), turn, in, &sink{})
+	if err != nil || out.Status != runtime.StatusCompleted {
+		t.Fatalf("outcome %+v err=%v", out, err)
+	}
+	if len(model.reqs) != 1 {
+		t.Fatalf("expected 1 request, got %d", len(model.reqs))
+	}
+	req := model.reqs[0]
+	if got := strings.Join(req.System, "|"); got != "static prefix" {
+		t.Errorf("req.System = %q, want %q", got, "static prefix")
+	}
+	if got := strings.Join(req.DynamicSystem, "|"); got != "current time|page annotation" {
+		t.Errorf("req.DynamicSystem = %q, want %q", got, "current time|page annotation")
+	}
+	if req.CacheKey != "sess-cache-key-123" {
+		t.Errorf("req.CacheKey = %q, want %q", req.CacheKey, "sess-cache-key-123")
+	}
+}
+
+func TestAddUsageAccumulatesCacheTokens(t *testing.T) {
+	total := addUsage(assistant.Usage{}, assistant.Usage{
+		InputTokens:      100,
+		OutputTokens:     20,
+		CacheReadTokens:  60,
+		CacheWriteTokens: 40,
+		USDMicros:        15,
+		Completeness:     assistant.UsageComplete,
+		CostBasis:        assistant.CostCatalogEstimate,
+	})
+	total = addUsage(total, assistant.Usage{
+		InputTokens:      120,
+		OutputTokens:     30,
+		CacheReadTokens:  100,
+		CacheWriteTokens: 20,
+		USDMicros:        10,
+		Completeness:     assistant.UsageComplete,
+		CostBasis:        assistant.CostCatalogEstimate,
+	})
+	if total.InputTokens != 220 || total.OutputTokens != 50 || total.CacheReadTokens != 160 || total.CacheWriteTokens != 60 || total.USDMicros != 25 {
+		t.Fatalf("addUsage = %+v", total)
+	}
+	if total.Completeness != assistant.UsageComplete || total.CostBasis != assistant.CostCatalogEstimate {
+		t.Fatalf("unexpected completeness/costBasis: %+v", total)
+	}
+}

@@ -420,7 +420,7 @@ func (p *Projector) judge(opts store.RunOptions, turn assistant.Turn) (*structur
 // model answered (no tokens, no message) and no tool was called. Without
 // the assistant store nothing is known, so nothing is retried.
 func (p *Projector) nothingRan(ctx context.Context, turn assistant.Turn) bool {
-	if p.Turns == nil || turn.Usage.InputTokens != 0 || turn.Usage.OutputTokens != 0 {
+	if p.Turns == nil || turn.Usage.InputTokens != 0 || turn.Usage.OutputTokens != 0 || turn.Usage.CacheReadTokens != 0 || turn.Usage.CacheWriteTokens != 0 {
 		return false
 	}
 	// The turn's items are at the end of its session, one turn at a time:

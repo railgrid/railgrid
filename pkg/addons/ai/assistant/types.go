@@ -229,11 +229,13 @@ const (
 // because money is not a float, micros because a cheap turn costs less than a
 // cent.
 type Usage struct {
-	InputTokens  int64             `json:"inputTokens"`
-	OutputTokens int64             `json:"outputTokens"`
-	USDMicros    int64             `json:"usdMicros"`
-	Completeness UsageCompleteness `json:"completeness,omitempty"`
-	CostBasis    CostBasis         `json:"costBasis,omitempty"`
+	InputTokens      int64             `json:"inputTokens"`
+	OutputTokens     int64             `json:"outputTokens"`
+	CacheReadTokens  int64             `json:"cacheReadTokens,omitempty"`
+	CacheWriteTokens int64             `json:"cacheWriteTokens,omitempty"`
+	USDMicros        int64             `json:"usdMicros"`
+	Completeness     UsageCompleteness `json:"completeness,omitempty"`
+	CostBasis        CostBasis         `json:"costBasis,omitempty"`
 }
 
 // ItemType is the kind of a transcript item.
