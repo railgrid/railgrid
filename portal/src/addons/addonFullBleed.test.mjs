@@ -69,4 +69,17 @@ test('expectsAddonFullBleed matches UI.ResourceRoutes fullBleed templates and tr
   assert.equal(expectsAddonFullBleed('worksuite', 'canvases/board-1', worksuiteAddon), true)
   assert.equal(expectsAddonFullBleed('worksuite', 'canvases', worksuiteAddon), false)
   assert.equal(expectsAddonFullBleed('worksuite', 'notes/n1', worksuiteAddon), false)
+
+  // Explicit non-fullBleed page overrides a {name} wildcard resourceRoute.
+  const docsWithNew = {
+    pages: [
+      { displayName: 'Docs', path: 'docs' },
+      { displayName: 'New doc', path: 'docs/new' },
+    ],
+    resourceRoutes: [
+      { resource: 'docs', pathTemplate: 'docs/{name}', fullBleed: true },
+    ],
+  }
+  assert.equal(expectsAddonFullBleed('docs', 'docs/new', docsWithNew), false)
+  assert.equal(expectsAddonFullBleed('docs', 'docs/spec-1', docsWithNew), true)
 })

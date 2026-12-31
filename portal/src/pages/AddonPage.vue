@@ -48,6 +48,7 @@ import { addonUIStatus, approveAddonUIRequest, buildChange, isUnavailableEscalat
 import { authFetch, notifySessionExpired } from '@/auth/session'
 import { loadAuth } from '@/auth/token'
 import AddonLogo from '@/components/AddonLogo.vue'
+import AddonWorkbenchSkeleton from '@/components/addons/AddonWorkbenchSkeleton.vue'
 import AppLayout from '@/components/AppLayout.vue'
 import AIThreadsSkeleton from '@/agentkit/AIThreadsSkeleton.vue'
 import { useAgentThreadReturn } from '@/composables/useAgentThreadReturn'
@@ -766,22 +767,7 @@ onBeforeUnmount(() => {
     <div class="addon-page" :class="isFullBleed ? 'flex h-full min-h-0 min-w-0 flex-col' : ''">
       <p class="sr-only" role="status">{{ buildNotice }}</p>
       <AIThreadsSkeleton v-if="!catalogReady && !addons.error && pendingFullBleed && pendingThreadsSkeleton" label="Loading threads…" />
-      <div v-else-if="!catalogReady && !addons.error && pendingNeutralWorkbenchSkeleton" class="flex h-full min-h-0 flex-1 flex-col overflow-hidden bg-surface" role="status" aria-busy="true">
-        <span class="sr-only">Loading…</span>
-        <div class="flex h-12 shrink-0 items-center justify-between gap-3 border-b border-border-subtle bg-surface-raised px-3">
-          <div class="flex items-center gap-2.5">
-            <div class="shimmer h-6 w-6 rounded bg-surface-overlay" aria-hidden="true" />
-            <div class="shimmer h-3.5 w-32 rounded bg-surface-overlay" aria-hidden="true" />
-          </div>
-          <div class="flex items-center gap-2">
-            <div class="shimmer h-7 w-7 rounded bg-surface-overlay" aria-hidden="true" />
-            <div class="shimmer h-7 w-20 rounded bg-surface-overlay" aria-hidden="true" />
-          </div>
-        </div>
-        <div class="flex-1 p-4">
-          <div class="shimmer h-full w-full rounded-lg bg-surface-overlay/50" aria-hidden="true" />
-        </div>
-      </div>
+      <AddonWorkbenchSkeleton v-else-if="!catalogReady && !addons.error && pendingNeutralWorkbenchSkeleton" label="Loading…" />
       <div v-else-if="!catalogReady && !addons.error && pendingFullBleed" class="flex h-full min-h-0 flex-1 overflow-hidden bg-surface-raised/70" role="status" aria-busy="true">
         <span class="sr-only">Loading…</span>
         <div class="flex min-h-0 flex-1 flex-col border-r border-border-subtle">
@@ -861,22 +847,7 @@ onBeforeUnmount(() => {
           @action="attach"
         />
         <AIThreadsSkeleton v-else-if="loading && !attached && pendingFullBleed && pendingThreadsSkeleton" :label="`Opening ${addon.displayName}…`" />
-        <div v-else-if="loading && !attached && pendingNeutralWorkbenchSkeleton" class="flex h-full min-h-0 flex-1 flex-col overflow-hidden bg-surface" role="status" aria-busy="true">
-          <span class="sr-only">Opening {{ addon.displayName }}…</span>
-          <div class="flex h-12 shrink-0 items-center justify-between gap-3 border-b border-border-subtle bg-surface-raised px-3">
-            <div class="flex items-center gap-2.5">
-              <div class="shimmer h-6 w-6 rounded bg-surface-overlay" aria-hidden="true" />
-              <div class="shimmer h-3.5 w-32 rounded bg-surface-overlay" aria-hidden="true" />
-            </div>
-            <div class="flex items-center gap-2">
-              <div class="shimmer h-7 w-7 rounded bg-surface-overlay" aria-hidden="true" />
-              <div class="shimmer h-7 w-20 rounded bg-surface-overlay" aria-hidden="true" />
-            </div>
-          </div>
-          <div class="flex-1 p-4">
-            <div class="shimmer h-full w-full rounded-lg bg-surface-overlay/50" aria-hidden="true" />
-          </div>
-        </div>
+        <AddonWorkbenchSkeleton v-else-if="loading && !attached && pendingNeutralWorkbenchSkeleton" :label="`Opening ${addon.displayName}…`" />
         <div v-else-if="loading && !attached && pendingFullBleed" class="flex h-full min-h-0 flex-1 overflow-hidden bg-surface-raised/70" role="status" aria-busy="true">
           <span class="sr-only">Opening {{ addon.displayName }}…</span>
           <div class="flex min-h-0 flex-1 flex-col border-r border-border-subtle">

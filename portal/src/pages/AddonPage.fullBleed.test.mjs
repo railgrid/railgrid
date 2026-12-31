@@ -96,7 +96,7 @@ function setup(overrides = {}) {
     'addonUIStatus', 'approveAddonUIRequest', 'buildChange', 'isUnavailableEscalated', 'nextPollIntervalMs', 'buildID',
     'authFetch', 'notifySessionExpired', 'loadAuth', 'kubeconfigURL', 'statusMessage', 'addonBindingsURL',
     'workspaceSubPath', 'pointKubeconfigAt', 'withToken', 'confirmDialog', 'toast',
-    'AddonLogo', 'AIThreadsSkeleton', 'ResourceBackLink', 'StatusBadge', 'addonTrack', 'PROJECTS_PATH',
+    'AddonLogo', 'AddonWorkbenchSkeleton', 'AIThreadsSkeleton', 'ResourceBackLink', 'StatusBadge', 'addonTrack', 'PROJECTS_PATH',
     'AGENTS_ADDON', 'MAX_ASSISTANT_DRAFT', 'document', 'window', 'customElements', 'setTimeout', 'clearTimeout', 'onAppendChildArg',
     `${compiled}
     mount.value = { appendChild(el) { onAppendChildArg?.(el) } }
@@ -120,7 +120,7 @@ function setup(overrides = {}) {
     () => '',
     overrides.authFetch ?? (async () => new Response()), () => {}, () => null, () => '', async () => '', () => '',
     () => '', () => null, t => t, async () => true, overrides.toast ?? (() => {}),
-    {}, {}, {}, {}, () => () => {}, '/addons/agents/projects',
+    {}, {}, {}, {}, {}, () => () => {}, '/addons/agents/projects',
     'agents', 8000, overrides.document ?? { visibilityState: 'visible', addEventListener() {}, removeEventListener() {}, createElement: () => mountNode }, {}, customElementsObj,
     overrides.setTimeout ?? (() => 1), overrides.clearTimeout ?? (() => {}), onAppendChild,
   )
@@ -494,7 +494,7 @@ test('AddonPage does not push destination subPath or assistantAvailable onto out
     'addonUIStatus', 'approveAddonUIRequest', 'buildChange', 'isUnavailableEscalated', 'nextPollIntervalMs', 'buildID',
     'authFetch', 'notifySessionExpired', 'loadAuth', 'kubeconfigURL', 'statusMessage', 'addonBindingsURL',
     'workspaceSubPath', 'pointKubeconfigAt', 'withToken', 'confirmDialog', 'toast',
-    'AddonLogo', 'AIThreadsSkeleton', 'ResourceBackLink', 'StatusBadge', 'addonTrack', 'PROJECTS_PATH',
+    'AddonLogo', 'AddonWorkbenchSkeleton', 'AIThreadsSkeleton', 'ResourceBackLink', 'StatusBadge', 'addonTrack', 'PROJECTS_PATH',
     'AGENTS_ADDON', 'document', 'window', 'customElements', 'setTimeout', 'clearTimeout',
     `${compiled}
     mount.value = { appendChild() {} }
@@ -512,7 +512,7 @@ test('AddonPage does not push destination subPath or assistantAvailable onto out
     () => null, () => ({}), () => 'keep', () => false, () => 15000, () => '',
     async () => new Response(), () => {}, () => null, () => '', async () => '', () => '',
     () => '', () => null, t => t, async () => true, () => {},
-    {}, {}, {}, {}, () => () => {}, '/addons/agents/projects',
+    {}, {}, {}, {}, {}, () => () => {}, '/addons/agents/projects',
     'agents', customDoc, {}, { get: () => function Dummy() {} }, () => 1, () => {},
   )
 

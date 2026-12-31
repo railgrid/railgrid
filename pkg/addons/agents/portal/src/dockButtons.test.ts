@@ -25,6 +25,19 @@ describe('thread dock buttons', () => {
     expect(dockButtons({ addon: 'agents' })).toEqual([])
   })
 
+  it('drops empty addon names and falls back to the addon name when displayName is missing', () => {
+    const ctx = {
+      addon: 'agents',
+      docks: () => [
+        { addon: '', displayName: 'Ignored' },
+        { addon: 'notes', displayName: '' },
+      ],
+    }
+    expect(dockButtons(ctx)).toEqual([
+      { addon: 'notes', displayName: 'notes', label: 'Open notes for this thread' },
+    ])
+  })
+
   it('asks the dock to open for the page on view with an empty payload', () => {
     const openDock = vi.fn()
     openDockForPage({ openDock }, 'notes')

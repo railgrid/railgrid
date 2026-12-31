@@ -44,6 +44,12 @@ export function expectsAddonFullBleed(
   if (!addon) return false
 
   const pages = addon.pages ?? []
+  // An exact non-fullBleed AddonPage takes precedence over resourceRoute {name}
+  // wildcards so routes such as "<resource>/new" do not flash a workbench skeleton.
+  for (const page of pages) {
+    if (!page || page.fullBleed) continue
+    if (normalizePath(page.path) === norm) return false
+  }
   for (let i = 0; i < pages.length; i++) {
     const page = pages[i]
     if (!page?.fullBleed) continue

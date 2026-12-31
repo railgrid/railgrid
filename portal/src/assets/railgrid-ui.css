@@ -5874,7 +5874,7 @@ p.k-presence__meta {
   opacity: 0.4;
   cursor: not-allowed;
 }
-@media (pointer: coarse), (any-pointer: coarse) {
+@media (pointer: coarse) {
   .k-tool-btn {
     min-inline-size: 44px;
     block-size: 44px;
@@ -5926,7 +5926,7 @@ p.k-presence__meta {
 .k-panel-toggle__count {
   font-variant-numeric: tabular-nums;
 }
-@media (pointer: coarse), (any-pointer: coarse) {
+@media (pointer: coarse) {
   .k-panel-toggle {
     min-inline-size: 44px;
     min-block-size: 44px;

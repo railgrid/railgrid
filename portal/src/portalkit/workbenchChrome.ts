@@ -2,27 +2,47 @@ import { computed, inject, provide, toValue, type ComputedRef, type InjectionKey
 import type { AddonContext } from '../addons/addonContext'
 import { provideAgentThreadReturn } from './agentThreadReturn'
 
+// MountedDock is a dock mounted in the current workspace other than the
+// caller's own add-on.
+export interface MountedDock {
+  addon: string
+  displayName: string
+}
+
 // DockButton is one dock a workbench header offers to open for the item
 // being edited: another add-on's dock mounted in this workspace, known only
 // by what the console says of it.
-export interface DockButton {
-  addon: string
-  displayName: string
+export interface DockButton extends MountedDock {
   open: () => void
+}
+
+// mountedDocks lists the console's mounted docks other than the current
+// add-on's own, dropping entries without an add-on name and falling back to
+// the add-on name when displayName is empty.
+export function mountedDocks(ctx: Pick<AddonContext, 'addon' | 'docks'> | null | undefined): MountedDock[] {
+  if (!ctx) return []
+  return (ctx.docks?.() ?? [])
+    .filter(dock => Boolean(dock.addon) && dock.addon !== ctx.addon)
+    .map(dock => ({
+      addon: dock.addon,
+      displayName: dock.displayName || dock.addon,
+    }))
+}
+
+// openDockForPage asks the dock to open for the page the person is on: the
+// empty payload is that request by the dock contract (addons/dockContext.ts).
+export function openDockForPage(ctx: Pick<AddonContext, 'openDock'> | null | undefined, addon: string): void {
+  ctx?.openDock?.(addon, {})
 }
 
 // dockButtons lists the console's docks other than the current add-on's own.
 // An empty payload asks the dock to open for the page the person is on.
 export function dockButtons(ctx: AddonContext | null | undefined): DockButton[] {
-  const openDock = ctx?.openDock
-  if (!ctx || !openDock) return []
-  return (ctx.docks?.() ?? [])
-    .filter(dock => dock.addon && dock.addon !== ctx.addon)
-    .map(dock => ({
-      addon: dock.addon,
-      displayName: dock.displayName || dock.addon,
-      open: () => openDock(dock.addon, {}),
-    }))
+  if (!ctx?.openDock) return []
+  return mountedDocks(ctx).map(dock => ({
+    ...dock,
+    open: () => openDockForPage(ctx, dock.addon),
+  }))
 }
 
 const DOCK_BUTTONS_KEY: InjectionKey<ComputedRef<DockButton[]>> = Symbol('railgrid-dock-buttons')

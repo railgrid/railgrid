@@ -20,7 +20,7 @@ function loadWorkbenchChrome(source) {
   const exports = new Function(
     'computed', 'inject', 'provide', 'toValue', 'provideAgentThreadReturn',
     `${outputText}
-    return { dockButtons, provideDockButtons, useDockButtons, provideShellNavigation, useShellNavigation, provideWorkbenchChrome }`,
+    return { mountedDocks, openDockForPage, dockButtons, provideDockButtons, useDockButtons, provideShellNavigation, useShellNavigation, provideWorkbenchChrome }`,
   )(
     computed,
     (key, fallback = null) => (provided.has(key) ? provided.get(key) : fallback),
@@ -263,4 +263,21 @@ test('WorkbenchHeader hides mobileNav=auto when threadReturn shows back link and
   assert.equal(untitledEditable.hasTitleSection.value, true)
   assert.match(source, /\{\{\s*title\s*\|\|\s*titlePlaceholder\s*\|\|\s*'Untitled'\s*\}\}/)
   assert.match(source, /k-workbench-header__title--placeholder/)
+})
+
+test('workbenchChrome exports shared mountedDocks and openDockForPage helpers', async () => {
+  const source = await readFile(path.join(here, 'workbenchChrome.ts'), 'utf8')
+  const chrome = loadWorkbenchChrome(source)
+  const opened = []
+  const docks = chrome.mountedDocks({
+    addon: 'agents',
+    docks: () => [
+      { addon: 'agents', displayName: 'Agents' },
+      { addon: '', displayName: 'Ignored' },
+      { addon: 'notes', displayName: '' },
+    ],
+  })
+  assert.deepEqual(docks, [{ addon: 'notes', displayName: 'notes' }])
+  chrome.openDockForPage({ openDock: (a, p) => opened.push({ a, p }) }, 'notes')
+  assert.deepEqual(opened, [{ a: 'notes', p: {} }])
 })
