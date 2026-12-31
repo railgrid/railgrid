@@ -165,17 +165,36 @@ test('status.ui is read strictly', () => {
   assert.equal(ui.addonUIStatus(null), null)
 })
 
-test('a new build is loaded, the same one kept, a refused one taken down', () => {
+test('a new build is loaded, the same one kept, unavailable keeps a shown build, and a refused one is taken down', () => {
   const allowed = digest => ({ access: 'Allowed', digest, script: '/s', author: false, development: false, canApprove: false, message: '' })
+  const unavailable = { access: 'Unavailable', digest: '', script: '', author: true, development: true, canApprove: false, message: 'rebuilding' }
   assert.equal(ui.buildChange('', allowed('d1')), 'load')
   assert.equal(ui.buildChange('d1', allowed('d1')), 'keep')
   assert.equal(ui.buildChange('d1', allowed('d2')), 'load')
+  assert.equal(ui.buildChange('d1', unavailable), 'unavailable')
+  assert.equal(ui.buildChange('', unavailable), 'stop')
   assert.equal(ui.buildChange('d1', { ...allowed('d2'), access: 'ApprovalRequired', script: '' }), 'stop')
+  assert.equal(ui.buildChange('d1', { ...allowed('d2'), access: 'AuthorsOnly', script: '' }), 'stop')
+  assert.equal(ui.buildChange('d1', { ...allowed('d2'), access: 'Disabled', script: '' }), 'stop')
   assert.equal(ui.buildChange('d1', { ...allowed('d1'), script: '' }), 'stop')
   assert.equal(ui.buildChange('d1', null), 'stop')
   const request = ui.approveAddonUIRequest('sha384-x')
   assert.equal(request.method, 'PATCH')
   assert.deepEqual(JSON.parse(request.body), { spec: { ui: { approvedDigest: 'sha384-x' } } })
+})
+
+test('unavailable polling accelerates until escalated or server confirmed stopped', () => {
+  assert.equal(ui.UNAVAILABLE_POLL_INTERVAL_MS, 3_000)
+  assert.equal(ui.UNAVAILABLE_ESCALATE_MS, 60_000)
+  assert.equal(ui.POLL_INTERVAL_MS, 15_000)
+  assert.equal(ui.isUnavailableEscalated(null, 100_000), false)
+  assert.equal(ui.isUnavailableEscalated(1_000, 60_999), false)
+  assert.equal(ui.isUnavailableEscalated(1_000, 61_000), true)
+  assert.equal(ui.nextPollIntervalMs('Unavailable', false, false), 3_000)
+  assert.equal(ui.nextPollIntervalMs('Unavailable', true, false), 15_000)
+  assert.equal(ui.nextPollIntervalMs('Unavailable', false, true), 15_000)
+  assert.equal(ui.nextPollIntervalMs('Allowed', false, false), 15_000)
+  assert.equal(ui.nextPollIntervalMs(undefined, false, false), 15_000)
 })
 
 test('a page\'s draft for the assistant is the overlay\'s, taken once, and no agent page\'s', () => {
