@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
+	"k8s.io/klog/v2"
 
 	aiv1alpha1 "github.com/railgrid/railgrid/pkg/addons/ai/apis/v1alpha1"
 	"github.com/railgrid/railgrid/pkg/addons/ai/assistant"
@@ -69,7 +70,7 @@ var (
 	modelTokensTotal = prometheus.NewCounterVec(
 		prometheus.CounterOpts{
 			Name: "railgrid_ai_model_tokens_total",
-			Help: "Total number of model tokens reported by provider, wire protocol, and token kind.",
+			Help: "Total number of model tokens reported by provider, wire protocol, and token kind. Note: kind=\"input\" is a superset that includes cache_read and cache_write tokens; exclude \"input\" or subtract cache kinds to avoid double-counting.",
 		},
 		[]string{"provider", "wire", "kind"},
 	)
@@ -87,7 +88,7 @@ func registerMetrics() {
 			if err := sdkmetrics.Registry.Register(c); err != nil {
 				var already prometheus.AlreadyRegisteredError
 				if !errors.As(err, &already) {
-					panic(err)
+					klog.ErrorS(err, "model metrics: register collector")
 				}
 			}
 		}
@@ -95,8 +96,16 @@ func registerMetrics() {
 }
 
 func metricLabels(s resolve.Settings) (provider, wire string) {
-	provider = string(s.Type)
-	if provider == "" {
+	switch s.Type {
+	case aiv1alpha1.ModelProviderOpenAICompatible,
+		aiv1alpha1.ModelProviderOpenAI,
+		aiv1alpha1.ModelProviderAnthropic,
+		aiv1alpha1.ModelProviderGoogle,
+		aiv1alpha1.ModelProviderClaudeCode,
+		aiv1alpha1.ModelProviderCodex,
+		aiv1alpha1.ModelProviderAntigravity:
+		provider = string(s.Type)
+	default:
 		provider = "unknown"
 	}
 	wire = string(s.Wire)

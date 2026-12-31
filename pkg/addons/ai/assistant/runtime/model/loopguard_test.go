@@ -351,3 +351,323 @@ func TestCheckpointResumePreservesLoopGuardState(t *testing.T) {
 		t.Fatalf("resumed final message %+v", last)
 	}
 }
+
+func TestCallToolErrorLoopInterleavedWithDifferentDeferredToolSuccess(t *testing.T) {
+	var runs atomic.Int32
+	callTool := tools.Tool{
+		Name:     tools.CallToolName,
+		Effect:   assistant.ToolWrite,
+		Approval: tools.ApprovalNever,
+		EffectForArgs: func(raw string) assistant.ToolEffect {
+			if strings.Contains(raw, `"github__get_file"`) {
+				return assistant.ToolRead
+			}
+			return assistant.ToolWrite
+		},
+		Exec: func(_ context.Context, raw json.RawMessage) (string, error) {
+			runs.Add(1)
+			if strings.Contains(string(raw), `"jira__update"`) {
+				return "", errors.New("403 forbidden")
+			}
+			return "file contents", nil
+		},
+	}
+	ts := ledgered(t, callTool)
+
+	jiraCall := func(id string) runtime.ToolCall {
+		return runtime.ToolCall{ID: id, Name: tools.CallToolName, Arguments: `{"name":"jira__update","arguments":{"issue":"PROJ-1"}}`}
+	}
+	ghCall := func(id string, n int) runtime.ToolCall {
+		return runtime.ToolCall{ID: id, Name: tools.CallToolName, Arguments: fmt.Sprintf(`{"name":"github__get_file","arguments":{"path":"f%d.go"}}`, n)}
+	}
+
+	model := &scripted{steps: []func(llm.Request) (llm.Response, error){
+		// Fail #1 on jira__update
+		calls(jiraCall("j1")),
+		// Unrelated deferred read github__get_file succeeds -> must NOT clear jira__update repeated errors
+		calls(ghCall("g1", 1)),
+		// Fail #2 on jira__update -> repeated=2 -> steers naming jira__update (not "call_tool")
+		calls(jiraCall("j2")),
+		func(req llm.Request) (llm.Response, error) {
+			if got := countToolErrorSteering(req.Messages); got != 1 {
+				return llm.Response{}, fmt.Errorf("after 2 jira__update errors interleaved with github__get_file: got %d steering, want 1", got)
+			}
+			last := req.Messages[len(req.Messages)-1]
+			if !strings.Contains(last.Content, `"jira__update"`) {
+				return llm.Response{}, fmt.Errorf("expected steering to name deferred tool jira__update, got %q", last.Content)
+			}
+			return llm.Response{ToolCalls: []runtime.ToolCall{ghCall("g2", 2)}}, nil
+		},
+		// Fail #3 on jira__update
+		calls(jiraCall("j3")),
+		// Another unrelated deferred read succeeds
+		calls(ghCall("g3", 3)),
+		// Fail #4 on jira__update -> must stop cleanly naming jira__update
+		calls(jiraCall("j4")),
+		say("unreachable"),
+	}}
+
+	s := &sink{}
+	out, err := newRuntime(model).Start(context.Background(), turn, input(ts), s)
+	if err != nil || out.Status != runtime.StatusCompleted {
+		t.Fatalf("outcome %+v err=%v", out, err)
+	}
+	last := s.messages[len(s.messages)-1]
+	if last.StopReason != runtime.StopReasonToolErrorLoop || !strings.Contains(last.Content, `"jira__update"`) {
+		t.Fatalf("expected StopReasonToolErrorLoop naming jira__update, got %+v", last)
+	}
+
+	// Also verify A<->B oscillation between two deferred call_tool targets names both deferred tools.
+	oscTool := tools.Tool{
+		Name:     tools.CallToolName,
+		Effect:   assistant.ToolRead,
+		Approval: tools.ApprovalNever,
+		Exec: func(_ context.Context, raw json.RawMessage) (string, error) {
+			if strings.Contains(string(raw), `"github__status"`) {
+				return "gh-same", nil
+			}
+			return "jira-same", nil
+		},
+	}
+	var oscSteps []func(llm.Request) (llm.Response, error)
+	for i := 1; i <= 8; i++ {
+		idx := i
+		target := "github__status"
+		if idx%2 == 0 {
+			target = "jira__status"
+		}
+		oscSteps = append(oscSteps, func(req llm.Request) (llm.Response, error) {
+			if idx == 7 {
+				last := req.Messages[len(req.Messages)-1]
+				if !strings.Contains(last.Content, `"github__status"`) || !strings.Contains(last.Content, `"jira__status"`) {
+					return llm.Response{}, fmt.Errorf("expected oscillation steering naming both deferred tools, got %q", last.Content)
+				}
+			}
+			return llm.Response{ToolCalls: []runtime.ToolCall{{
+				ID:        fmt.Sprintf("osc%d", idx),
+				Name:      tools.CallToolName,
+				Arguments: fmt.Sprintf(`{"name":%q,"arguments":{}}`, target),
+			}}}, nil
+		})
+	}
+	oscSteps = append(oscSteps, say("unreachable"))
+	sOsc := &sink{}
+	outOsc, err := newRuntime(&scripted{steps: oscSteps}).Start(context.Background(), turn, input(ledgered(t, oscTool)), sOsc)
+	if err != nil || outOsc.Status != runtime.StatusCompleted {
+		t.Fatalf("osc outcome %+v err=%v", outOsc, err)
+	}
+	lastOsc := sOsc.messages[len(sOsc.messages)-1]
+	if lastOsc.StopReason != runtime.StopReasonToolErrorLoop || !strings.Contains(lastOsc.Content, `"github__status"`) || !strings.Contains(lastOsc.Content, `"jira__status"`) {
+		t.Fatalf("expected oscillation stop naming both deferred tools, got %+v", lastOsc)
+	}
+}
+
+func TestToolErrorLoopStopsBeforeParkingSubsequentCall(t *testing.T) {
+	var failRuns, approveRuns atomic.Int32
+	ts := ledgered(t,
+		tool("broken_write", assistant.ToolWrite, tools.ApprovalNever, &failRuns, func(json.RawMessage) (string, error) {
+			return "", errors.New("broken")
+		}),
+		tool("deploy", assistant.ToolWrite, tools.ApprovalOnRequest, &approveRuns, nil),
+	)
+
+	model := &scripted{steps: []func(llm.Request) (llm.Response, error){
+		calls(runtime.ToolCall{ID: "f1", Name: "broken_write", Arguments: `{}`}),
+		calls(runtime.ToolCall{ID: "f2", Name: "broken_write", Arguments: `{}`}),
+		calls(runtime.ToolCall{ID: "f3", Name: "broken_write", Arguments: `{}`}),
+		// 4th failure hits stop=4 before subsequent approval call -> must stop cleanly, NOT park!
+		calls(
+			runtime.ToolCall{ID: "f4", Name: "broken_write", Arguments: `{}`},
+			runtime.ToolCall{ID: "p1", Name: "deploy", Arguments: `{}`},
+		),
+		say("unreachable"),
+	}}
+
+	s := &sink{}
+	out, err := newRuntime(model).Start(context.Background(), turn, input(ts), s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out.Status != runtime.StatusCompleted || out.Parked != nil {
+		t.Fatalf("expected stop without parking, got %+v", out)
+	}
+	if failRuns.Load() != 4 || approveRuns.Load() != 0 {
+		t.Fatalf("failRuns=%d approveRuns=%d, want 4/0", failRuns.Load(), approveRuns.Load())
+	}
+	last := s.messages[len(s.messages)-1]
+	if last.StopReason != runtime.StopReasonToolErrorLoop || !strings.Contains(last.Content, "broken_write") {
+		t.Fatalf("final message %+v", last)
+	}
+}
+
+func TestToolErrorSteeringPersistsAcrossParkResumeAndCompaction(t *testing.T) {
+	t.Run("across park and resume", func(t *testing.T) {
+		var failRuns, approveRuns atomic.Int32
+		ts := ledgered(t,
+			tool("broken_write", assistant.ToolWrite, tools.ApprovalNever, &failRuns, func(json.RawMessage) (string, error) {
+				return "", errors.New("still failing")
+			}),
+			tool("deploy", assistant.ToolWrite, tools.ApprovalOnRequest, &approveRuns, nil),
+		)
+
+		model := &scripted{steps: []func(llm.Request) (llm.Response, error){
+			calls(runtime.ToolCall{ID: "f1", Name: "broken_write", Arguments: `{}`}),
+			// Call 1 crosses repeated=2, call 2 parks for approval.
+			calls(
+				runtime.ToolCall{ID: "f2", Name: "broken_write", Arguments: `{}`},
+				runtime.ToolCall{ID: "p1", Name: "deploy", Arguments: `{}`},
+			),
+			// After resume (deploy denied), steering for broken_write must still be delivered!
+			func(req llm.Request) (llm.Response, error) {
+				if err := runtime.ValidatePairing(req.Messages); err != nil {
+					return llm.Response{}, err
+				}
+				if got := countToolErrorSteering(req.Messages); got != 1 {
+					return llm.Response{}, fmt.Errorf("expected steering preserved across park/resume, got %d in %+v", got, req.Messages)
+				}
+				last := req.Messages[len(req.Messages)-1]
+				if !strings.Contains(last.Content, `"broken_write"`) {
+					return llm.Response{}, fmt.Errorf("unexpected steering content: %q", last.Content)
+				}
+				return llm.Response{Content: "heeded steering after resume"}, nil
+			},
+		}}
+
+		rt := newRuntime(model)
+		s := &sink{}
+		out, err := rt.Start(context.Background(), turn, input(ts), s)
+		if err != nil || out.Status != runtime.StatusParked || out.Parked.CallID != "p1" {
+			t.Fatalf("start outcome %+v err=%v", out, err)
+		}
+		out, err = rt.Resume(context.Background(), turn, runtime.Resumption{
+			State:    out.Parked.State,
+			Decision: &runtime.Decision{Kind: assistant.RequestApproval, CallID: "p1", Approved: false, Note: "hold off"},
+			Input:    runtime.Input{System: []string{"you help"}, Tools: ts},
+		}, s)
+		if err != nil || out.Status != runtime.StatusCompleted || out.Final != "heeded steering after resume" {
+			t.Fatalf("resume outcome %+v err=%v", out, err)
+		}
+	})
+
+	t.Run("across immediate compaction", func(t *testing.T) {
+		var failRuns atomic.Int32
+		bigErr := strings.Repeat("detailed validation error ", 60) // ~1560 bytes -> forces compaction at window=400
+		ts := ledgered(t, tool("broken_write", assistant.ToolWrite, tools.ApprovalNever, &failRuns, func(json.RawMessage) (string, error) {
+			return "", errors.New(bigErr)
+		}))
+
+		model := &scripted{window: 400, steps: []func(llm.Request) (llm.Response, error){
+			calls(runtime.ToolCall{ID: "f1", Name: "broken_write", Arguments: `{}`}),
+			compactStep("summary after fail 1"),
+			calls(runtime.ToolCall{ID: "f2", Name: "broken_write", Arguments: `{}`}),
+			// Fail #2 triggers repeated=2 steering AND immediately triggers compaction before next ask.
+			compactStep("summary after fail 2"),
+			func(req llm.Request) (llm.Response, error) {
+				if err := runtime.ValidatePairing(req.Messages); err != nil {
+					return llm.Response{}, err
+				}
+				if got := countToolErrorSteering(req.Messages); got != 1 {
+					return llm.Response{}, fmt.Errorf("expected tool error steering re-injected after compaction, got %d in %+v", got, req.Messages)
+				}
+				last := req.Messages[len(req.Messages)-1]
+				if !strings.Contains(last.Content, `"broken_write"`) || !isSyntheticUserMessage(last) {
+					return llm.Response{}, fmt.Errorf("unexpected post-compaction steering: %+v", last)
+				}
+				return llm.Response{Content: "heeded steering after compaction"}, nil
+			},
+		}}
+
+		s := &sink{}
+		out, err := newRuntime(model).Start(context.Background(), turn, input(ts), s)
+		if err != nil || out.Status != runtime.StatusCompleted || out.Final != "heeded steering after compaction" {
+			t.Fatalf("outcome %+v err=%v", out, err)
+		}
+		if len(s.compacted) != 2 {
+			t.Fatalf("expected 2 compactions, got %d", len(s.compacted))
+		}
+		// Synthetic tool-error steering must never leak into durable retained user messages.
+		for i, retained := range s.retained {
+			for _, msg := range retained {
+				if strings.HasPrefix(msg, toolErrorSteeringPrefix) {
+					t.Errorf("compaction %d leaked tool error steering into retained: %q", i+1, retained)
+				}
+			}
+		}
+	})
+}
+
+func TestRequestInputResetsConsecutiveErrorsAndPollingLoops(t *testing.T) {
+	var errRuns, pollRuns atomic.Int32
+	set, _ := tools.AskUser().Open(context.Background(), tools.TurnInfo{})
+	ts := ledgered(t, append(set.Tools,
+		tool("fail_once", assistant.ToolRead, tools.ApprovalNever, &errRuns, func(raw json.RawMessage) (string, error) {
+			return "", fmt.Errorf("err %s", string(raw))
+		}),
+		tool("poll", assistant.ToolRead, tools.ApprovalNever, &pollRuns, func(json.RawMessage) (string, error) {
+			return "still-waiting", nil
+		}),
+	)...)
+
+	// 7 consecutive distinct errors (just under stop=8, already steered at 4), then ask_user.
+	// Answering ask_user resets ConsecutiveToolErrors and ToolErrorSteered so 3 more errors don't stop or re-steer prematurely.
+	var steps []func(llm.Request) (llm.Response, error)
+	for i := 1; i <= 7; i++ {
+		idx := i
+		steps = append(steps, calls(runtime.ToolCall{ID: fmt.Sprintf("e%d", idx), Name: "fail_once", Arguments: fmt.Sprintf(`{"n":%d}`, idx)}))
+	}
+	steps = append(steps,
+		calls(runtime.ToolCall{ID: "ask1", Name: tools.AskUserName, Arguments: `{"question":"help?"}`}),
+		// After user answers ask_user, 3 more consecutive errors must NOT stop (would have been 8..10 without reset).
+		calls(runtime.ToolCall{ID: "e8", Name: "fail_once", Arguments: `{"n":8}`}),
+		calls(runtime.ToolCall{ID: "e9", Name: "fail_once", Arguments: `{"n":9}`}),
+		calls(runtime.ToolCall{ID: "e10", Name: "fail_once", Arguments: `{"n":10}`}),
+		// Also run 7 identical polls, then ask_user, then 5 more identical polls -> ask_user resets RecentToolLoops.
+		calls(runtime.ToolCall{ID: "p1", Name: "poll", Arguments: `{}`}),
+		calls(runtime.ToolCall{ID: "p2", Name: "poll", Arguments: `{}`}),
+		calls(runtime.ToolCall{ID: "p3", Name: "poll", Arguments: `{}`}),
+		calls(runtime.ToolCall{ID: "p4", Name: "poll", Arguments: `{}`}),
+		calls(runtime.ToolCall{ID: "p5", Name: "poll", Arguments: `{}`}),
+		calls(runtime.ToolCall{ID: "p6", Name: "poll", Arguments: `{}`}),
+		calls(runtime.ToolCall{ID: "p7", Name: "poll", Arguments: `{}`}),
+		calls(runtime.ToolCall{ID: "ask2", Name: tools.AskUserName, Arguments: `{"question":"keep waiting?"}`}),
+		calls(runtime.ToolCall{ID: "p8", Name: "poll", Arguments: `{}`}),
+		calls(runtime.ToolCall{ID: "p9", Name: "poll", Arguments: `{}`}),
+		calls(runtime.ToolCall{ID: "p10", Name: "poll", Arguments: `{}`}),
+		say("completed after human guidance"),
+	)
+
+	rt := newRuntime(&scripted{steps: steps})
+	s := &sink{}
+	out, err := rt.Start(context.Background(), turn, input(ts), s)
+	if err != nil || out.Status != runtime.StatusParked || out.Parked.CallID != "ask1" {
+		t.Fatalf("first park outcome %+v err=%v", out, err)
+	}
+	out, err = rt.Resume(context.Background(), turn, runtime.Resumption{
+		State:    out.Parked.State,
+		Decision: &runtime.Decision{Kind: assistant.RequestInput, CallID: "ask1", Answer: "try v2"},
+		Input:    runtime.Input{System: []string{"you help"}, Tools: ts},
+	}, s)
+	if err != nil || out.Status != runtime.StatusParked || out.Parked.CallID != "ask2" {
+		t.Fatalf("second park outcome %+v err=%v", out, err)
+	}
+	out, err = rt.Resume(context.Background(), turn, runtime.Resumption{
+		State:    out.Parked.State,
+		Decision: &runtime.Decision{Kind: assistant.RequestInput, CallID: "ask2", Answer: "yes keep going"},
+		Input:    runtime.Input{System: []string{"you help"}, Tools: ts},
+	}, s)
+	if err != nil || out.Status != runtime.StatusCompleted || out.Final != "completed after human guidance" {
+		t.Fatalf("final outcome %+v err=%v", out, err)
+	}
+}
+
+func TestNormalizeToolErrorUTF8SafeTruncation(t *testing.T) {
+	// 200 3-byte Japanese runes = 600 bytes > 512.
+	longUTF8 := "error: " + strings.Repeat("漢", 200)
+	got := normalizeToolError(longUTF8)
+	if len(got) > 512 {
+		t.Fatalf("len = %d, want <= 512", len(got))
+	}
+	if !strings.HasPrefix(got, "漢") || len(got)%3 != 0 {
+		t.Fatalf("truncated mid-rune: len=%d", len(got))
+	}
+}

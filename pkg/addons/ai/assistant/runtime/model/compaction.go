@@ -56,7 +56,9 @@ const (
 	pruneMinToolBytes        = 2 << 10
 	pruneMinSavingsPercent   = 10
 	pruneImageTokensEstimate = 1000
+	pruneMaxSpillHandles     = 6
 	prunedToolOutputPrefix   = "[tool output cleared: "
+	prunedToolErrorPrefix    = "[tool error cleared: "
 	clearedToolImageNotice   = "[tool image cleared]"
 
 	// Tier-2 tail-preserving compaction keeps up to compactionTailRounds of the
@@ -216,20 +218,46 @@ func (l *loop) minPruneSavings() int {
 	return max(l.budget()*pruneMinSavingsPercent/100, 1)
 }
 
-func uniqueSpillHandles(content string) []string {
-	matches := spillHandlePattern.FindAllString(content, -1)
+func isPrunedToolResult(content string) bool {
+	return strings.HasPrefix(content, prunedToolOutputPrefix) || strings.HasPrefix(content, prunedToolErrorPrefix)
+}
+
+func appendClearedImageNotice(content string) string {
+	if strings.Contains(content, clearedToolImageNotice) {
+		return content
+	}
+	if strings.TrimSpace(content) == "" {
+		return clearedToolImageNotice
+	}
+	return content + "\n" + clearedToolImageNotice
+}
+
+func uniqueSpillHandles(content string, maxHandles int) []string {
+	matches := extractSpillHandles(content)
 	if len(matches) == 0 {
 		return nil
 	}
 	seen := make(map[string]bool, len(matches))
-	out := make([]string, 0, len(matches))
-	for _, h := range matches {
+	capOut := len(matches)
+	if maxHandles > 0 && maxHandles < capOut {
+		capOut = maxHandles
+	}
+	out := make([]string, 0, capOut)
+	// Scan backward so the most recent handles (e.g. a spill notice appended at
+	// the tail of a tool output) survive when capped, then reverse to preserve
+	// original order.
+	for i := len(matches) - 1; i >= 0; i-- {
+		h := matches[i]
 		if seen[h] {
 			continue
 		}
 		seen[h] = true
 		out = append(out, h)
+		if maxHandles > 0 && len(out) >= maxHandles {
+			break
+		}
 	}
+	slices.Reverse(out)
 	return out
 }
 
@@ -262,16 +290,9 @@ func (l *loop) pruneToolResults(minSavingsTokens int) int {
 				continue
 			}
 			origBytes := len(m.Content)
-			if origBytes <= pruneMinToolBytes || strings.HasPrefix(m.Content, prunedToolOutputPrefix) {
+			if origBytes <= pruneMinToolBytes || isPrunedToolResult(m.Content) {
 				if len(m.Images) > 0 {
-					stub := m.Content
-					if !strings.Contains(stub, clearedToolImageNotice) {
-						if strings.TrimSpace(stub) == "" {
-							stub = clearedToolImageNotice
-						} else {
-							stub = stub + "\n" + clearedToolImageNotice
-						}
-					}
+					stub := appendClearedImageNotice(m.Content)
 					saved := len(m.Images) * pruneImageTokensEstimate
 					edits = append(edits, pruneEdit{idx: idx, stub: stub, saved: saved})
 					totalSaved += saved
@@ -286,18 +307,31 @@ func (l *loop) pruneToolResults(minSavingsTokens int) int {
 			if name == "" {
 				name = "tool"
 			}
+			prefix := prunedToolOutputPrefix
+			if isFailedToolMessage(*m) {
+				prefix = prunedToolErrorPrefix
+			}
 			target := briefToolTarget(call.Arguments)
-			handles := uniqueSpillHandles(m.Content)
+			handles := uniqueSpillHandles(m.Content, pruneMaxSpillHandles)
 			var stub string
 			if target != "" {
-				stub = fmt.Sprintf("%s%s(%s), %d bytes", prunedToolOutputPrefix, name, target, origBytes)
+				stub = fmt.Sprintf("%s%s(%s), %d bytes", prefix, name, target, origBytes)
 			} else {
-				stub = fmt.Sprintf("%s%s, %d bytes", prunedToolOutputPrefix, name, origBytes)
+				stub = fmt.Sprintf("%s%s, %d bytes", prefix, name, origBytes)
 			}
 			if len(handles) > 0 {
 				stub += fmt.Sprintf("; saved attachment: %s (inspect with read_chat_attachment)", strings.Join(handles, ", "))
 			}
 			stub += "]"
+			if tokens(stub) >= tokens(m.Content) {
+				if len(m.Images) > 0 {
+					imgStub := appendClearedImageNotice(m.Content)
+					saved := len(m.Images) * pruneImageTokensEstimate
+					edits = append(edits, pruneEdit{idx: idx, stub: imgStub, saved: saved})
+					totalSaved += saved
+				}
+				continue
+			}
 			saved := tokens(m.Content) - tokens(stub) + len(m.Images)*pruneImageTokensEstimate
 			if saved <= 0 {
 				continue
@@ -406,8 +440,23 @@ func (l *loop) compact(ctx context.Context, preserveTail bool) error {
 		history = trimmed
 	}
 
-	ledger, ledgerCounts := buildCompactionLedgerWithStats(l.st.Messages)
 	summary = stripCompactionLedger(summary)
+	latest := latestUser(l.st.Messages)
+	latestTokens := 0
+	if strings.TrimSpace(latest) != "" {
+		latestTokens = tokens(latest) + 8
+	}
+	fixedTokens := l.estimateFixed()
+	ledgerRoomTokens := l.budget() - fixedTokens - tokens(runtime.SummaryPrefix) - tokens(summary) - latestTokens
+	if summary != "" {
+		ledgerRoomTokens -= 2
+	}
+	ledgerByteCap := min(maxLedgerBytes, max(ledgerRoomTokens*4, 0))
+	var ledger string
+	var ledgerCounts ledgerStats
+	if ledgerByteCap > 0 {
+		ledger, ledgerCounts = buildCompactionLedgerWithBudget(l.st.Messages, ledgerByteCap)
+	}
 	if ledger != "" {
 		if summary != "" {
 			summary = summary + "\n\n" + ledger
@@ -425,13 +474,12 @@ func (l *loop) compact(ctx context.Context, preserveTail bool) error {
 		steeringNotice = compactionSteeringNotice
 	}
 	steer := nextNoProgress >= compactionSteerThreshold && nextNoProgress < compactionStopThreshold
-	baseRoom := l.budget() - l.estimateFixed() - tokens(runtime.SummaryPrefix) - tokens(summary)
+	baseRoom := l.budget() - fixedTokens - tokens(runtime.SummaryPrefix) - tokens(summary)
 	room := baseRoom
 	if steer {
 		room -= tokens(steeringNotice) + 8
 	}
 	retained := recentUserMessages(l.st.Messages, room)
-	latest := latestUser(l.st.Messages)
 	if steer && latest != "" && !slices.Contains(retained, latest) {
 		retained = recentUserMessages(l.st.Messages, baseRoom)
 	}
@@ -466,6 +514,9 @@ func (l *loop) compact(ctx context.Context, preserveTail bool) error {
 	recordLedgerEntriesMetric("deferred_tool", ledgerCounts.deferredTools)
 	if steer {
 		replacement = append(replacement, runtime.Message{Role: runtime.RoleUser, Content: steeringNotice})
+	}
+	if l.st.PendingToolErrorSteer != "" {
+		replacement = append(replacement, runtime.Message{Role: runtime.RoleUser, Content: l.st.PendingToolErrorSteer})
 	}
 	l.st.Messages = replacement
 	l.lastInputTokens = 0

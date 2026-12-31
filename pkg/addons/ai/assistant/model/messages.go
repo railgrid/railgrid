@@ -25,6 +25,7 @@ import (
 	"net/http"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/railgrid/railgrid/pkg/addons/ai/assistant"
 	"github.com/railgrid/railgrid/pkg/addons/ai/assistant/runtime"
@@ -435,12 +436,12 @@ func messagesStopReason(reason string) StopReason {
 	}
 }
 
-func (messagesWire) call(ctx context.Context, c *http.Client, s resolve.Settings, req Request, on func(Delta), onStart func()) (Response, error) {
+func (messagesWire) call(ctx context.Context, c *http.Client, s resolve.Settings, req Request, on func(Delta), onStart func(), now func() time.Time) (Response, error) {
 	body, beta, err := messagesBody(s, req)
 	if err != nil {
 		return Response{}, err
 	}
-	resp, err := post(ctx, c, messagesBase(s)+"/messages", messagesHeaders(s, beta), body)
+	resp, err := postAt(ctx, c, messagesBase(s)+"/messages", messagesHeaders(s, beta), body, now)
 	if err != nil {
 		return Response{}, err
 	}
@@ -491,13 +492,17 @@ func (messagesWire) call(ctx context.Context, c *http.Client, s resolve.Settings
 			}
 			switch d.Type {
 			case "text_delta":
-				onStart()
-				b.text.WriteString(d.Text)
-				on(Delta{Text: d.Text})
+				if d.Text != "" {
+					onStart()
+					b.text.WriteString(d.Text)
+					on(Delta{Text: d.Text})
+				}
 			case "thinking_delta":
-				onStart()
-				b.thinking.WriteString(d.Thinking)
-				on(Delta{Reasoning: d.Thinking})
+				if d.Thinking != "" {
+					onStart()
+					b.thinking.WriteString(d.Thinking)
+					on(Delta{Reasoning: d.Thinking})
+				}
 			case "signature_delta":
 				b.sig.WriteString(d.Signature)
 			case "input_json_delta":

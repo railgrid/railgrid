@@ -33,12 +33,12 @@ var (
 
 	turnsTotal = prometheus.NewCounterVec(prometheus.CounterOpts{
 		Name: "railgrid_ai_turns_total",
-		Help: "Total number of assistant turns that finished or parked, labeled by runtime and status.",
+		Help: "Total number of assistant turn transitions labeled by runtime and status. Note: status=\"waiting\" counts park transitions, while terminal statuses (completed, failed, interrupted) count finished turns.",
 	}, []string{"runtime", "status"})
 
 	turnDurationSeconds = prometheus.NewHistogramVec(prometheus.HistogramOpts{
 		Name:    "railgrid_ai_turn_duration_seconds",
-		Help:    "Wall-clock duration of assistant turns when finishing or parking, labeled by runtime and status.",
+		Help:    "Duration of assistant turns in seconds when finishing or parking, labeled by runtime and status. Measures active worked time (WorkedMS) when available, falling back to wall-clock duration since StartedAt.",
 		Buckets: []float64{0.1, 0.25, 0.5, 1, 2.5, 5, 10, 20, 30, 60, 120, 300, 600, 1200, 1800},
 	}, []string{"runtime", "status"})
 )
@@ -75,6 +75,9 @@ func recordTurnMetric(runtimeName string, status assistant.TurnStatus, duration 
 }
 
 func turnDuration(t assistant.Turn) time.Duration {
+	if t.WorkedMS > 0 {
+		return time.Duration(t.WorkedMS) * time.Millisecond
+	}
 	if t.StartedAt.IsZero() {
 		return 0
 	}

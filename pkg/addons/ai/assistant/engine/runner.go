@@ -122,7 +122,9 @@ func (e *Engine) launchWith(ctx context.Context, turn assistant.Turn, decision *
 		// Without its scope or session nobody can run the turn.
 		leased.Status, leased.FinishedAt, leased.RunningSince = assistant.TurnFailed, time.Now(), time.Time{}
 		leased.Error = mustJSON(map[string]string{"message": fmt.Sprintf("the turn cannot be resumed: %v", err)})
-		_, _ = e.cfg.Store.UpdateTurn(ctx, leased)
+		if _, uerr := e.cfg.Store.UpdateTurn(ctx, leased); uerr == nil {
+			recordTurnMetric(ck.Runtime, leased.Status, turnDuration(leased))
+		}
 		release()
 		return assistant.Turn{}, false, err
 	}
@@ -432,6 +434,15 @@ func (r *runner) runtimeName() string {
 	r.mu.Unlock()
 	if name == "" {
 		name = r.session.Runtime
+	}
+	if name == "" {
+		if r.e != nil && r.e.cfg.Runtimes[modelruntime.Name] != nil {
+			return modelruntime.Name
+		}
+		return "unknown"
+	}
+	if r.e != nil && len(r.e.cfg.Runtimes) > 0 && r.e.cfg.Runtimes[name] == nil {
+		return "unknown"
 	}
 	return name
 }

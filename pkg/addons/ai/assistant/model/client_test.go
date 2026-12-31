@@ -755,6 +755,36 @@ func TestPrice(t *testing.T) {
 			wantBasis: assistant.CostCatalogEstimate,
 		},
 		{
+			name:      "bare gpt-6 read 1/10 write 1",
+			settings:  resolve.Settings{Type: aiv1alpha1.ModelProviderOpenAI, Wire: aiv1alpha1.ModelWireResponses, ModelID: "gpt-6", InputPerMillion: "10", OutputPerMillion: "0"},
+			usage:     assistant.Usage{InputTokens: 1000, Completeness: assistant.UsageComplete},
+			cache:     cacheTokens{read: 500, write: 0},
+			wantRead:  500,
+			wantWrite: 0,
+			wantMicro: 10 * (500 + 50),
+			wantBasis: assistant.CostCatalogEstimate,
+		},
+		{
+			name:      "multi-slash dated gpt-6 read 1/10 write 1",
+			settings:  resolve.Settings{Type: aiv1alpha1.ModelProviderOpenAICompatible, Wire: aiv1alpha1.ModelWireChat, ModelID: "openrouter/openai/gpt-6-2026-09-01", InputPerMillion: "10", OutputPerMillion: "0"},
+			usage:     assistant.Usage{InputTokens: 1000, Completeness: assistant.UsageComplete},
+			cache:     cacheTokens{read: 500, write: 0},
+			wantRead:  500,
+			wantWrite: 0,
+			wantMicro: 10 * (500 + 50),
+			wantBasis: assistant.CostCatalogEstimate,
+		},
+		{
+			name:      "gpt-60 negative boundary read 1/2 write 1",
+			settings:  resolve.Settings{Type: aiv1alpha1.ModelProviderOpenAI, Wire: aiv1alpha1.ModelWireResponses, ModelID: "gpt-60", InputPerMillion: "2", OutputPerMillion: "0"},
+			usage:     assistant.Usage{InputTokens: 1000, Completeness: assistant.UsageComplete},
+			cache:     cacheTokens{read: 600, write: 0},
+			wantRead:  600,
+			wantWrite: 0,
+			wantMicro: 2 * (400 + 300),
+			wantBasis: assistant.CostCatalogEstimate,
+		},
+		{
 			name:      "multi-slash gpt-5 read 1/10 write 1",
 			settings:  resolve.Settings{Type: aiv1alpha1.ModelProviderOpenAICompatible, Wire: aiv1alpha1.ModelWireChat, ModelID: "openrouter/openai/gpt-5.1", InputPerMillion: "10", OutputPerMillion: "0"},
 			usage:     assistant.Usage{InputTokens: 1000, Completeness: assistant.UsageComplete},
@@ -956,6 +986,56 @@ func TestChatStopReasons(t *testing.T) {
 			},
 			want: StopReasonMaxTokens,
 		},
+		{
+			name: "choice index > 0 ignored",
+			chunks: []string{
+				`{"choices":[{"index":0,"delta":{"content":"a"},"finish_reason":"stop"},{"index":1,"delta":{"content":"ignored"},"finish_reason":"length"}]}`,
+				`[DONE]`,
+			},
+			want: StopReasonEndTurn,
+		},
+		{
+			name: "stop with tool_calls normalizes to tool_use",
+			chunks: []string{
+				`{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"c1","function":{"name":"look","arguments":"{}"}}]}}]}`,
+				`{"choices":[{"delta":{},"finish_reason":"stop"}]}`,
+				`[DONE]`,
+			},
+			want: StopReasonToolUse,
+		},
+		{
+			name: "empty finish_reason with tool_calls normalizes to tool_use",
+			chunks: []string{
+				`{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"c1","function":{"name":"look","arguments":"{}"}}]}}]}`,
+				`[DONE]`,
+			},
+			want: StopReasonToolUse,
+		},
+		{
+			name: "length with tool_calls stays max_tokens",
+			chunks: []string{
+				`{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"c1","function":{"name":"look","arguments":"{"}}]},"finish_reason":"length"}]}`,
+				`[DONE]`,
+			},
+			want: StopReasonMaxTokens,
+		},
+		{
+			name: "content_filter with tool_calls stays refusal",
+			chunks: []string{
+				`{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"c1","function":{"name":"look","arguments":"{}"}}]},"finish_reason":"content_filter"}]}`,
+				`[DONE]`,
+			},
+			want: StopReasonRefusal,
+		},
+		{
+			name: "structured delta.refusal with finish_reason stop maps to refusal",
+			chunks: []string{
+				`{"choices":[{"delta":{"refusal":"I cannot "}}]}`,
+				`{"choices":[{"delta":{"refusal":"comply."},"finish_reason":"stop"}]}`,
+				`[DONE]`,
+			},
+			want: StopReasonRefusal,
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := &fake{replies: []func(http.ResponseWriter){sse(tc.chunks...)}}
@@ -963,12 +1043,19 @@ func TestChatStopReasons(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			resp, err := c.Stream(context.Background(), request(), nil)
+			var streamed strings.Builder
+			resp, err := c.Stream(context.Background(), request(), func(d Delta) { streamed.WriteString(d.Text) })
 			if err != nil {
 				t.Fatal(err)
 			}
 			if resp.StopReason != tc.want {
 				t.Fatalf("StopReason = %q, want %q", resp.StopReason, tc.want)
+			}
+			if tc.name == "choice index > 0 ignored" && resp.Content != "a" {
+				t.Fatalf("Content = %q, want %q (choice 1 should be ignored)", resp.Content, "a")
+			}
+			if tc.name == "structured delta.refusal with finish_reason stop maps to refusal" && (resp.Content != "I cannot comply." || streamed.String() != "I cannot comply.") {
+				t.Fatalf("refusal content=%q streamed=%q", resp.Content, streamed.String())
 			}
 		})
 	}
@@ -1018,6 +1105,50 @@ func TestResponsesStopReasons(t *testing.T) {
 			},
 			want: StopReasonRefusal,
 		},
+		{
+			name: "incomplete unknown reason maps to empty",
+			events: []string{
+				`{"type":"response.incomplete","response":{"incomplete_details":{"reason":"max_tool_calls"}}}`,
+			},
+			want: "",
+		},
+		{
+			name: "incomplete with partial function_call stays max_tokens",
+			events: []string{
+				`{"type":"response.output_item.added","output_index":0,"item":{"type":"function_call","id":"fc1","call_id":"call_1","name":"look","arguments":""}}`,
+				`{"type":"response.function_call_arguments.delta","item_id":"fc1","delta":"{\"q\":"}`,
+				`{"type":"response.incomplete","response":{"incomplete_details":{"reason":"max_output_tokens"}}}`,
+			},
+			want: StopReasonMaxTokens,
+		},
+		{
+			name: "refusal delta and done do not duplicate text",
+			events: []string{
+				`{"type":"response.refusal.delta","item_id":"m1","output_index":0,"content_index":0,"delta":"I cannot "}`,
+				`{"type":"response.refusal.delta","item_id":"m1","output_index":0,"content_index":0,"delta":"help."}`,
+				`{"type":"response.refusal.done","item_id":"m1","output_index":0,"content_index":0,"refusal":"I cannot help."}`,
+				`{"type":"response.output_item.done","output_index":0,"item":{"type":"message","id":"m1","role":"assistant","content":[{"type":"refusal","refusal":"I cannot help."}]}}`,
+				`{"type":"response.completed","response":{}}`,
+			},
+			want: StopReasonRefusal,
+		},
+		{
+			name: "refusal done without deltas surfaces refusal text",
+			events: []string{
+				`{"type":"response.refusal.done","item_id":"m1","output_index":0,"content_index":0,"refusal":"Denied by policy."}`,
+				`{"type":"response.output_item.done","output_index":0,"item":{"type":"message","id":"m1","role":"assistant","content":[{"type":"refusal","refusal":"Denied by policy."}]}}`,
+				`{"type":"response.completed","response":{}}`,
+			},
+			want: StopReasonRefusal,
+		},
+		{
+			name: "refusal content part on output_item.done only",
+			events: []string{
+				`{"type":"response.output_item.done","output_index":0,"item":{"type":"message","id":"m1","role":"assistant","content":[{"type":"refusal","refusal":"Blocked."}]}}`,
+				`{"type":"response.completed","response":{}}`,
+			},
+			want: StopReasonRefusal,
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := &fake{replies: []func(http.ResponseWriter){sse(tc.events...)}}
@@ -1025,14 +1156,58 @@ func TestResponsesStopReasons(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			resp, err := c.Stream(context.Background(), request(), nil)
+			var streamed strings.Builder
+			resp, err := c.Stream(context.Background(), request(), func(d Delta) { streamed.WriteString(d.Text) })
 			if err != nil {
 				t.Fatal(err)
 			}
 			if resp.StopReason != tc.want {
 				t.Fatalf("StopReason = %q, want %q", resp.StopReason, tc.want)
 			}
+			switch tc.name {
+			case "incomplete with partial function_call stays max_tokens":
+				if len(resp.ToolCalls) != 1 || resp.ToolCalls[0].Arguments != `{"q":` {
+					t.Fatalf("partial tool calls = %+v", resp.ToolCalls)
+				}
+			case "refusal delta and done do not duplicate text":
+				if resp.Content != "I cannot help." || streamed.String() != "I cannot help." {
+					t.Fatalf("refusal content=%q streamed=%q", resp.Content, streamed.String())
+				}
+			case "refusal done without deltas surfaces refusal text":
+				if resp.Content != "Denied by policy." || streamed.String() != "Denied by policy." {
+					t.Fatalf("refusal content=%q streamed=%q", resp.Content, streamed.String())
+				}
+			case "refusal content part on output_item.done only":
+				if resp.Content != "Blocked." || streamed.String() != "Blocked." {
+					t.Fatalf("refusal content=%q streamed=%q", resp.Content, streamed.String())
+				}
+			}
 		})
+	}
+}
+
+func TestResponsesEmptyDeltasDoNotStartStream(t *testing.T) {
+	primary := &fake{replies: []func(http.ResponseWriter){sse(
+		`{"type":"response.output_text.delta","delta":""}`,
+		`{"type":"response.reasoning_summary_text.delta","delta":""}`,
+		`{"type":"response.reasoning_text.delta","delta":""}`,
+		`{"type":"response.refusal.delta","delta":""}`,
+	)}}
+	secondary := &fake{replies: []func(http.ResponseWriter){sse(
+		`{"type":"response.output_text.delta","delta":"recovered"}`,
+		`{"type":"response.completed","response":{}}`,
+	)}}
+	c, err := New([]resolve.Settings{
+		settings("a", serve(t, primary), aiv1alpha1.ModelWireResponses),
+		settings("b", serve(t, secondary), aiv1alpha1.ModelWireResponses),
+	}, Options{MaxRetries: -1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var calls int
+	resp, err := c.Stream(context.Background(), request(), func(Delta) { calls++ })
+	if err != nil || resp.Model != "b" || resp.Content != "recovered" || calls != 1 {
+		t.Fatalf("resp %+v err %v deltaCalls=%d, want fallback to b with 1 delta", resp, err, calls)
 	}
 }
 
@@ -1078,13 +1253,15 @@ func TestModelMetrics(t *testing.T) {
 		t.Fatal("sdkmetrics.Registry does not implement prometheus.Gatherer")
 	}
 
-	const prov = aiv1alpha1.ModelProviderType("metrics-test-provider")
+	const prov = aiv1alpha1.ModelProviderOpenAICompatible
 	s := settings("m-secret-model-name", "", aiv1alpha1.ModelWireChat)
 	s.Type = prov
 
 	reqBefore := testutil.ToFloat64(modelRequestsTotal.WithLabelValues(string(prov), "chat", "ok", "end_turn"))
 	toolReqBefore := testutil.ToFloat64(modelRequestsTotal.WithLabelValues(string(prov), "chat", "ok", "tool_use"))
+	unknownStopBefore := testutil.ToFloat64(modelRequestsTotal.WithLabelValues(string(prov), "chat", "ok", "unknown"))
 	errReqBefore := testutil.ToFloat64(modelRequestsTotal.WithLabelValues(string(prov), "chat", "rate_limit", ""))
+	midErrBefore := testutil.ToFloat64(modelRequestsTotal.WithLabelValues(string(prov), "chat", "mid_stream_error", ""))
 	retryBackoffBefore := testutil.ToFloat64(modelRetriesTotal.WithLabelValues(string(prov), "chat", "backoff"))
 	inTokBefore := testutil.ToFloat64(modelTokensTotal.WithLabelValues(string(prov), "chat", "input"))
 	outTokBefore := testutil.ToFloat64(modelTokensTotal.WithLabelValues(string(prov), "chat", "output"))
@@ -1101,12 +1278,21 @@ func TestModelMetrics(t *testing.T) {
 			`{"choices":[{"delta":{},"finish_reason":"stop"}],"usage":{"prompt_tokens":100,"completion_tokens":20,"prompt_tokens_details":{"cached_tokens":40}}}`,
 			`[DONE]`,
 		),
-		// Tool-call-only response: TTFT must still be observed once.
+		// Tool-call-only response (no usage -> UsageUnavailable must not emit tokens): TTFT must still be observed once.
 		sse(
 			`{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"c1","function":{"name":"look","arguments":"{"}}]}}]}`,
 			`{"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":"}"}}]}}]}`,
 			`{"choices":[{"delta":{},"finish_reason":"tool_calls"}]}`,
 			`[DONE]`,
+		),
+		// Unknown finish_reason maps to "unknown" stop_reason label; empty content does NOT record TTFT.
+		sse(
+			`{"choices":[{"delta":{},"finish_reason":"mystery_reason"}]}`,
+			`[DONE]`,
+		),
+		// Mid-stream error DOES record TTFT and outcome="mid_stream_error".
+		sse(
+			`{"choices":[{"delta":{"content":"partial"}}]}`,
 		),
 	}}
 	s.BaseURL = serve(t, f)
@@ -1120,6 +1306,12 @@ func TestModelMetrics(t *testing.T) {
 	if _, err := c.Stream(context.Background(), request(), nil); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := c.Stream(context.Background(), request(), nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.Stream(context.Background(), request(), nil); !errors.Is(err, io.ErrUnexpectedEOF) {
+		t.Fatalf("mid-stream err = %v, want io.ErrUnexpectedEOF", err)
+	}
 
 	if got := testutil.ToFloat64(modelRequestsTotal.WithLabelValues(string(prov), "chat", "ok", "end_turn")) - reqBefore; got != 1 {
 		t.Fatalf("ok/end_turn requests delta = %v, want 1", got)
@@ -1127,8 +1319,14 @@ func TestModelMetrics(t *testing.T) {
 	if got := testutil.ToFloat64(modelRequestsTotal.WithLabelValues(string(prov), "chat", "ok", "tool_use")) - toolReqBefore; got != 1 {
 		t.Fatalf("ok/tool_use requests delta = %v, want 1", got)
 	}
+	if got := testutil.ToFloat64(modelRequestsTotal.WithLabelValues(string(prov), "chat", "ok", "unknown")) - unknownStopBefore; got != 1 {
+		t.Fatalf("ok/unknown requests delta = %v, want 1", got)
+	}
 	if got := testutil.ToFloat64(modelRequestsTotal.WithLabelValues(string(prov), "chat", "rate_limit", "")) - errReqBefore; got != 1 {
 		t.Fatalf("rate_limit requests delta = %v, want 1", got)
+	}
+	if got := testutil.ToFloat64(modelRequestsTotal.WithLabelValues(string(prov), "chat", "mid_stream_error", "")) - midErrBefore; got != 1 {
+		t.Fatalf("mid_stream_error requests delta = %v, want 1", got)
 	}
 	if got := testutil.ToFloat64(modelRetriesTotal.WithLabelValues(string(prov), "chat", "backoff")) - retryBackoffBefore; got != 1 {
 		t.Fatalf("backoff retries delta = %v, want 1", got)
@@ -1142,14 +1340,70 @@ func TestModelMetrics(t *testing.T) {
 	if got := testutil.ToFloat64(modelTokensTotal.WithLabelValues(string(prov), "chat", "cache_read")) - crTokBefore; got != 40 {
 		t.Fatalf("cache_read tokens delta = %v, want 40", got)
 	}
-	if got := histogramSampleCount(t, "railgrid_ai_model_ttft_seconds", map[string]string{"provider": string(prov), "wire": "chat"}) - ttftBefore; got != 2 {
-		t.Fatalf("ttft sample count delta = %d, want 2 (once per response, including tool-call-only)", got)
+	if got := histogramSampleCount(t, "railgrid_ai_model_ttft_seconds", map[string]string{"provider": string(prov), "wire": "chat"}) - ttftBefore; got != 3 {
+		t.Fatalf("ttft sample count delta = %d, want 3 (text, tool-call-only, mid-stream error; NOT empty response)", got)
 	}
-	if got := histogramSampleCount(t, "railgrid_ai_model_request_duration_seconds", map[string]string{"provider": string(prov), "wire": "chat", "outcome": "ok"}) - durOkBefore; got != 2 {
-		t.Fatalf("duration ok sample count delta = %d, want 2", got)
+	if got := histogramSampleCount(t, "railgrid_ai_model_request_duration_seconds", map[string]string{"provider": string(prov), "wire": "chat", "outcome": "ok"}) - durOkBefore; got != 3 {
+		t.Fatalf("duration ok sample count delta = %d, want 3", got)
 	}
 	if got := histogramSampleCount(t, "railgrid_ai_model_request_duration_seconds", map[string]string{"provider": string(prov), "wire": "chat", "outcome": "rate_limit"}) - durRLBefore; got != 1 {
 		t.Fatalf("duration rate_limit sample count delta = %d, want 1", got)
+	}
+
+	// Verify TTFT and cache_write on messagesWire.
+	msgProv := aiv1alpha1.ModelProviderAnthropic
+	msgTTFTBefore := histogramSampleCount(t, "railgrid_ai_model_ttft_seconds", map[string]string{"provider": string(msgProv), "wire": "messages"})
+	msgCWBefore := testutil.ToFloat64(modelTokensTotal.WithLabelValues(string(msgProv), "messages", "cache_write"))
+	msgFake := &fake{replies: []func(http.ResponseWriter){sse(
+		`{"type":"message_start","message":{"usage":{"input_tokens":10,"cache_creation_input_tokens":25,"output_tokens":1}}}`,
+		`{"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}`,
+		`{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"hi"}}`,
+		`{"type":"content_block_stop","index":0}`,
+		`{"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":2}}`,
+		`{"type":"message_stop"}`,
+	)}}
+	ms := settings("claude-m", serve(t, msgFake), aiv1alpha1.ModelWireMessages)
+	ms.Type = msgProv
+	mc, err := New([]resolve.Settings{ms}, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := mc.Stream(context.Background(), request(), nil); err != nil {
+		t.Fatal(err)
+	}
+	if got := histogramSampleCount(t, "railgrid_ai_model_ttft_seconds", map[string]string{"provider": string(msgProv), "wire": "messages"}) - msgTTFTBefore; got != 1 {
+		t.Fatalf("messages ttft delta = %d, want 1", got)
+	}
+	if got := testutil.ToFloat64(modelTokensTotal.WithLabelValues(string(msgProv), "messages", "cache_write")) - msgCWBefore; got != 25 {
+		t.Fatalf("messages cache_write tokens delta = %v, want 25", got)
+	}
+
+	// Verify TTFT on responsesWire and StopReason preserved across fallback failover.
+	respProv := aiv1alpha1.ModelProviderOpenAI
+	respTTFTBefore := histogramSampleCount(t, "railgrid_ai_model_ttft_seconds", map[string]string{"provider": string(respProv), "wire": "responses"})
+	respRefusalBefore := testutil.ToFloat64(modelRequestsTotal.WithLabelValues(string(respProv), "responses", "ok", "refusal"))
+	respPrimary := &fake{replies: []func(http.ResponseWriter){status(503, `{"error":{"message":"down"}}`)}}
+	respSecondary := &fake{replies: []func(http.ResponseWriter){sse(
+		`{"type":"response.refusal.delta","delta":"nope"}`,
+		`{"type":"response.completed","response":{}}`,
+	)}}
+	rs1 := settings("r1", serve(t, respPrimary), aiv1alpha1.ModelWireResponses)
+	rs1.Type = respProv
+	rs2 := settings("r2", serve(t, respSecondary), aiv1alpha1.ModelWireResponses)
+	rs2.Type = respProv
+	rc, err := New([]resolve.Settings{rs1, rs2}, Options{MaxRetries: -1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	fbResp, err := rc.Stream(context.Background(), request(), nil)
+	if err != nil || fbResp.Model != "r2" || fbResp.StopReason != StopReasonRefusal {
+		t.Fatalf("fallback response = %+v, err = %v, want r2/refusal", fbResp, err)
+	}
+	if got := histogramSampleCount(t, "railgrid_ai_model_ttft_seconds", map[string]string{"provider": string(respProv), "wire": "responses"}) - respTTFTBefore; got != 1 {
+		t.Fatalf("responses ttft delta = %d, want 1", got)
+	}
+	if got := testutil.ToFloat64(modelRequestsTotal.WithLabelValues(string(respProv), "responses", "ok", "refusal")) - respRefusalBefore; got != 1 {
+		t.Fatalf("responses ok/refusal delta = %v, want 1", got)
 	}
 
 	// Verify none of our model metrics expose high-cardinality labels.
@@ -1176,8 +1430,11 @@ func TestModelMetrics(t *testing.T) {
 		t.Fatalf("found %d railgrid_ai_model_* metric families, want 5", wantFound)
 	}
 
-	// Empty provider/wire default to "unknown" / "chat".
+	// Empty or arbitrary unknown provider maps to "unknown"; empty wire defaults to "chat".
 	if p, w := metricLabels(resolve.Settings{}); p != "unknown" || w != "chat" {
 		t.Fatalf("metricLabels(empty) = (%q, %q), want (unknown, chat)", p, w)
+	}
+	if p, w := metricLabels(resolve.Settings{Type: aiv1alpha1.ModelProviderType("custom-high-cardinality-name")}); p != "unknown" || w != "chat" {
+		t.Fatalf("metricLabels(unknown) = (%q, %q), want (unknown, chat)", p, w)
 	}
 }

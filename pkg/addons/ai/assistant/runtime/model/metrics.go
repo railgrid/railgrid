@@ -122,7 +122,7 @@ func recordLedgerEntriesMetric(kind string, count int) {
 	runtimeCompactionLedgerEntriesTotal.WithLabelValues(kind).Add(float64(count))
 }
 
-func recordToolCallMetric(effect, outcome string, duration time.Duration) {
+func normalizeToolMetricLabels(effect, outcome string) (string, string, bool) {
 	switch effect {
 	case "read", "write", "unknown":
 	default:
@@ -131,6 +131,14 @@ func recordToolCallMetric(effect, outcome string, duration time.Duration) {
 	switch outcome {
 	case "ok", "error", "parked", "truncated_args":
 	default:
+		return "", "", false
+	}
+	return effect, outcome, true
+}
+
+func recordToolCallMetric(effect, outcome string, duration time.Duration) {
+	effect, outcome, ok := normalizeToolMetricLabels(effect, outcome)
+	if !ok {
 		return
 	}
 	registerRuntimeMetrics()
@@ -140,6 +148,15 @@ func recordToolCallMetric(effect, outcome string, duration time.Duration) {
 	}
 	runtimeToolCallsTotal.WithLabelValues(effect, outcome).Inc()
 	runtimeToolDurationSeconds.WithLabelValues(effect, outcome).Observe(secs)
+}
+
+func recordToolCallCountMetric(effect, outcome string) {
+	effect, outcome, ok := normalizeToolMetricLabels(effect, outcome)
+	if !ok {
+		return
+	}
+	registerRuntimeMetrics()
+	runtimeToolCallsTotal.WithLabelValues(effect, outcome).Inc()
 }
 
 func recordLoopStopMetric(reason string) {

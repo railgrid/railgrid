@@ -125,8 +125,11 @@ type state struct {
 	SeenWrites map[string]bool `json:"seenWrites,omitempty"`
 	// RecentToolLoops is a bounded sliding window of recent succeeding call
 	// signatures used to detect no-op polling and A<->B oscillation loops.
-	RecentToolLoops []string        `json:"recentToolLoops,omitempty"`
-	Usage           assistant.Usage `json:"usage"`
+	RecentToolLoops []string `json:"recentToolLoops,omitempty"`
+	// PendingToolErrorSteer holds a loop-guard steering reminder until it is
+	// delivered to the model, surviving park/resume and immediate compaction.
+	PendingToolErrorSteer string          `json:"pendingToolErrorSteer,omitempty"`
+	Usage                 assistant.Usage `json:"usage"`
 }
 
 type parked struct {
@@ -227,6 +230,8 @@ const (
 	outputTruncatedNotice = "\n\n[Response truncated: output token limit reached. Send a message to continue.]"
 
 	truncatedToolArgsNotice = "error: tool call arguments were truncated because the model response hit the output token limit; the tool was not executed. Retry with smaller or split arguments."
+
+	refusalNotice = "The model refused to complete this request."
 )
 
 func (l *loop) run(ctx context.Context, decision *runtime.Decision) (runtime.Outcome, error) {
@@ -273,11 +278,15 @@ func (l *loop) run(ctx context.Context, decision *runtime.Decision) (runtime.Out
 					}
 				}
 			}
+			if l.st.NoProgressCompactions >= compactionStopThreshold {
+				if err := l.checkpoint(ctx); err != nil {
+					return failed, err
+				}
+				return l.stopCompactionLoop(ctx)
+			}
+			l.ensurePendingToolErrorSteer()
 			if err := l.checkpoint(ctx); err != nil {
 				return failed, err
-			}
-			if l.st.NoProgressCompactions >= compactionStopThreshold {
-				return l.stopCompactionLoop(ctx)
 			}
 			resp, err := l.ask(ctx)
 			if errors.Is(err, errCompactionLoop) {
@@ -286,13 +295,13 @@ func (l *loop) run(ctx context.Context, decision *runtime.Decision) (runtime.Out
 			if err != nil {
 				return failed, err
 			}
+			l.st.PendingToolErrorSteer = ""
 			calls := l.uniqueCalls(resp.ToolCalls)
 			if resp.StopReason != llm.StopReasonMaxTokens {
 				l.st.OutputContinuations = 0
 			}
 			switch {
 			case resp.StopReason == llm.StopReasonMaxTokens && len(calls) > 0:
-				snap := l.snapshotLoopGuard()
 				if err := l.sink.AssistantMessage(ctx, runtime.AssistantMessage{
 					Content: resp.Content, Phase: assistant.PhaseCommentary, ToolCalls: calls, Model: resp.Model, StopReason: runtime.StopReasonMaxTokens,
 				}); err != nil {
@@ -312,7 +321,9 @@ func (l *loop) run(ctx context.Context, decision *runtime.Decision) (runtime.Out
 						Role: runtime.RoleTool, ToolCallID: call.ID, Name: call.Name, Content: truncatedToolArgsNotice,
 					})
 					recordToolCallMetric(l.toolEffectLabel(call), "truncated_args", 0)
+					snap := l.snapshotLoopGuard()
 					l.recordToolError(call, truncatedToolArgsNotice)
+					l.updatePendingToolErrorSteer(snap)
 				}
 				l.st.Rounds++
 				if notice, stop := l.toolErrorLoopStop(); stop {
@@ -320,9 +331,6 @@ func (l *loop) run(ctx context.Context, decision *runtime.Decision) (runtime.Out
 						return failed, err
 					}
 					return l.stopToolErrorLoop(ctx, notice)
-				}
-				if steer := l.toolErrorSteering(snap); steer != "" && l.st.Rounds < l.maxRounds {
-					l.st.Messages = append(l.st.Messages, runtime.Message{Role: runtime.RoleUser, Content: steer})
 				}
 				if err := l.checkpoint(ctx); err != nil {
 					return failed, err
@@ -364,16 +372,20 @@ func (l *loop) run(ctx context.Context, decision *runtime.Decision) (runtime.Out
 				return runtime.Outcome{Status: runtime.StatusCompleted, Final: final}, nil
 
 			case resp.StopReason == llm.StopReasonRefusal:
+				final := resp.Content
+				if strings.TrimSpace(final) == "" {
+					final = refusalNotice
+				}
 				if err := l.sink.AssistantMessage(ctx, runtime.AssistantMessage{
-					Content: resp.Content, Phase: assistant.PhaseFinal, Model: resp.Model, StopReason: runtime.StopReasonRefusal,
+					Content: final, Phase: assistant.PhaseFinal, Model: resp.Model, StopReason: runtime.StopReasonRefusal,
 				}); err != nil {
 					return failed, err
 				}
 				l.st.Messages = append(l.st.Messages, runtime.Message{
-					Role: runtime.RoleAssistant, Content: resp.Content, Continuation: resp.Continuation,
+					Role: runtime.RoleAssistant, Content: final, Continuation: resp.Continuation,
 				})
 				recordLoopStopMetric(runtime.StopReasonRefusal)
-				return runtime.Outcome{Status: runtime.StatusCompleted, Final: resp.Content}, nil
+				return runtime.Outcome{Status: runtime.StatusCompleted, Final: final}, nil
 			}
 			phase := assistant.PhaseFinal
 			if len(calls) > 0 {
@@ -395,7 +407,6 @@ func (l *loop) run(ctx context.Context, decision *runtime.Decision) (runtime.Out
 				return failed, err
 			}
 		}
-		snap := l.snapshotLoopGuard()
 		out, err := l.runCalls(ctx, decision)
 		decision = nil
 		if err != nil || out != nil {
@@ -409,9 +420,6 @@ func (l *loop) run(ctx context.Context, decision *runtime.Decision) (runtime.Out
 				return failed, err
 			}
 			return l.stopToolErrorLoop(ctx, notice)
-		}
-		if steer := l.toolErrorSteering(snap); steer != "" && l.st.Rounds < l.maxRounds {
-			l.st.Messages = append(l.st.Messages, runtime.Message{Role: runtime.RoleUser, Content: steer})
 		}
 	}
 }
@@ -642,7 +650,7 @@ func (l *loop) runCalls(ctx context.Context, decision *runtime.Decision) (*runti
 			l.st.Parked = nil
 			switch {
 			case d.Kind == assistant.RequestInput:
-				if err := l.answer(ctx, first, d.Answer, false); err != nil {
+				if err := l.answer(ctx, first, d.Answer, false, true); err != nil {
 					return nil, err
 				}
 				continue
@@ -651,7 +659,7 @@ func (l *loop) runCalls(ctx context.Context, decision *runtime.Decision) (*runti
 				if d.Note != "" {
 					denial += ": " + d.Note
 				}
-				if err := l.answer(ctx, first, denial, true); err != nil {
+				if err := l.answer(ctx, first, denial, true, false); err != nil {
 					return nil, err
 				}
 				continue
@@ -661,6 +669,13 @@ func (l *loop) runCalls(ctx context.Context, decision *runtime.Decision) (*runti
 				return out, err
 			}
 			continue
+		}
+		if notice, stop := l.toolErrorLoopStop(); stop {
+			if err := l.checkpoint(ctx); err != nil {
+				return nil, err
+			}
+			out, err := l.stopToolErrorLoop(ctx, notice)
+			return &out, err
 		}
 		l.st.Parked = nil
 		batch := l.st.Pending[:1]
@@ -775,10 +790,17 @@ func (l *loop) runBatch(ctx context.Context, batch []runtime.ToolCall) (*runtime
 	for i, call := range batch {
 		res := results[i]
 		if park := tools.AsPark(res.err); park != nil {
+			if notice, stop := l.toolErrorLoopStop(); stop {
+				if err := l.checkpoint(ctx); err != nil {
+					return nil, err
+				}
+				out, err := l.stopToolErrorLoop(ctx, notice)
+				return &out, err
+			}
 			recordToolCallMetric(l.toolEffectLabel(call), "parked", res.duration)
-			// Calls after this one in the batch have settled in the ledger
-			// and are replayed when the turn resumes.
-			l.st.Pending = l.st.Pending[i:]
+			// Earlier calls in the batch have already been popped from Pending;
+			// this call is now Pending[0]. Calls after it have settled in the
+			// ledger and are replayed when the turn resumes.
 			l.st.Parked = &parked{CallID: call.ID, Kind: park.Kind}
 			data, err := json.Marshal(l.st)
 			if err != nil {
@@ -798,6 +820,7 @@ func (l *loop) runBatch(ctx context.Context, batch []runtime.ToolCall) (*runtime
 		if err := l.sink.ToolEnd(ctx, runtime.ToolResult{Call: call, Result: text, Error: failed, Duration: res.duration}); err != nil {
 			return nil, err
 		}
+		snap := l.snapshotLoopGuard()
 		if failed {
 			recordToolCallMetric(l.toolEffectLabel(call), "error", res.duration)
 			l.recordToolError(call, text)
@@ -805,6 +828,7 @@ func (l *loop) runBatch(ctx context.Context, batch []runtime.ToolCall) (*runtime
 			recordToolCallMetric(l.toolEffectLabel(call), "ok", res.duration)
 			l.recordToolSuccess(call, text)
 		}
+		l.updatePendingToolErrorSteer(snap)
 		l.st.Messages = append(l.st.Messages, runtime.Message{Role: runtime.RoleTool, ToolCallID: call.ID, Name: call.Name, Content: text, Images: res.images})
 		l.st.Pending = l.st.Pending[1:]
 	}
@@ -838,7 +862,7 @@ func (l *loop) exec(ctx context.Context, call runtime.ToolCall) callResult {
 
 // answer settles the parked call with what the person said, without running
 // it.
-func (l *loop) answer(ctx context.Context, call runtime.ToolCall, text string, failed bool) error {
+func (l *loop) answer(ctx context.Context, call runtime.ToolCall, text string, failed, isInput bool) error {
 	if err := l.sink.ToolStart(ctx, call); err != nil {
 		return err
 	}
@@ -849,7 +873,13 @@ func (l *loop) answer(ctx context.Context, call runtime.ToolCall, text string, f
 	if failed {
 		outcome = "error"
 	}
-	recordToolCallMetric(l.toolEffectLabel(call), outcome, 0)
+	recordToolCallCountMetric(l.toolEffectLabel(call), outcome)
+	if isInput {
+		l.st.ConsecutiveToolErrors = 0
+		l.st.ToolErrorSteered = false
+		l.st.RecentToolLoops = nil
+		l.pruneStalePendingToolErrorSteer()
+	}
 	l.st.Messages = append(l.st.Messages, runtime.Message{Role: runtime.RoleTool, ToolCallID: call.ID, Name: call.Name, Content: text})
 	l.st.Pending = l.st.Pending[1:]
 	return nil

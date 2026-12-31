@@ -90,17 +90,27 @@ func normalizeToolError(errText string) string {
 	}
 	s = strings.ToLower(strings.Join(strings.Fields(s), " "))
 	if len(s) > 512 {
-		s = s[:512]
+		s = truncateUTF8Bytes(s, 512)
 	}
 	return s
 }
 
-func toolErrorSignature(name, rawArgs, errText string) string {
-	return name + "|" + readCallSignature(name, rawArgs) + "|" + shortDigest(normalizeToolError(errText))
+func effectiveToolName(call runtime.ToolCall) string {
+	effName, _, _ := unwrapToolCall(call)
+	if effName != "" {
+		return effName
+	}
+	return call.Name
 }
 
-func toolOutcomeSignature(name, rawArgs, output string) string {
-	return name + "|" + readCallSignature(name, rawArgs) + "|" + shortDigest(output)
+func toolErrorSignature(call runtime.ToolCall, errText string) string {
+	name := effectiveToolName(call)
+	return name + "|" + readCallSignature(name, call.Arguments) + "|" + shortDigest(normalizeToolError(errText))
+}
+
+func toolOutcomeSignature(call runtime.ToolCall, output string) string {
+	name := effectiveToolName(call)
+	return name + "|" + readCallSignature(name, call.Arguments) + "|" + shortDigest(output)
 }
 
 func signatureToolName(sig string) string {
@@ -110,7 +120,7 @@ func signatureToolName(sig string) string {
 
 func (l *loop) recordToolError(call runtime.ToolCall, errText string) {
 	l.st.ConsecutiveToolErrors++
-	sig := toolErrorSignature(call.Name, call.Arguments, errText)
+	sig := toolErrorSignature(call, errText)
 	if l.st.RepeatedToolErrors == nil {
 		l.st.RepeatedToolErrors = map[string]int{}
 	}
@@ -118,20 +128,21 @@ func (l *loop) recordToolError(call runtime.ToolCall, errText string) {
 }
 
 func (l *loop) recordToolSuccess(call runtime.ToolCall, output string) {
+	effName := effectiveToolName(call)
 	l.st.ConsecutiveToolErrors = 0
 	l.st.ToolErrorSteered = false
-	l.clearToolRepeatedErrors(call.Name)
+	l.clearToolRepeatedErrors(effName)
 
-	outcomeSig := toolOutcomeSignature(call.Name, call.Arguments, output)
+	outcomeSig := toolOutcomeSignature(call, output)
 	l.appendRecentToolLoop(outcomeSig)
 
 	switch {
 	case l.isWrite(call):
 		if !l.st.SeenWrites[outcomeSig] {
-			if l.st.SeenWrites == nil {
-				l.st.SeenWrites = map[string]bool{}
-			}
-			l.st.SeenWrites[outcomeSig] = true
+			// Replace SeenWrites on a novel write so later legitimate re-runs
+			// of an earlier idempotent write (e.g. make fmt / go test) count as
+			// forward progress again; RecentToolLoops still catches A<->B loops.
+			l.st.SeenWrites = map[string]bool{outcomeSig: true}
 			l.st.NoProgressCompactions = 0
 			l.st.ProgressSinceCompact = true
 			l.st.SeenReads = nil
@@ -148,6 +159,51 @@ func (l *loop) recordToolSuccess(call runtime.ToolCall, output string) {
 			l.st.NoProgressCompactions = 0
 		}
 	}
+	l.pruneStalePendingToolErrorSteer()
+}
+
+func (l *loop) updatePendingToolErrorSteer(before loopGuardSnapshot) {
+	if steer := l.toolErrorSteering(before); steer != "" {
+		l.st.PendingToolErrorSteer = steer
+	}
+}
+
+func (l *loop) pruneStalePendingToolErrorSteer() {
+	steer := l.st.PendingToolErrorSteer
+	if steer == "" {
+		return
+	}
+	switch {
+	case strings.Contains(steer, "with the same arguments and error"):
+		for k, count := range l.st.RepeatedToolErrors {
+			if count >= repeatedToolErrorSteerThreshold && strings.Contains(steer, fmt.Sprintf("%q", signatureToolName(k))) {
+				return
+			}
+		}
+		l.st.PendingToolErrorSteer = ""
+	case strings.Contains(steer, "in a row"):
+		if l.st.ConsecutiveToolErrors < consecutiveToolErrorSteerThreshold {
+			l.st.PendingToolErrorSteer = ""
+		}
+	case strings.Contains(steer, "with identical arguments and output"):
+		if trailingIdenticalRun(l.st.RecentToolLoops) < recentLoopSteerThreshold {
+			l.st.PendingToolErrorSteer = ""
+		}
+	case strings.Contains(steer, "oscillating"):
+		if trailingOscillationRun(l.st.RecentToolLoops) < recentLoopSteerThreshold {
+			l.st.PendingToolErrorSteer = ""
+		}
+	}
+}
+
+func (l *loop) ensurePendingToolErrorSteer() {
+	if l.st.PendingToolErrorSteer == "" {
+		return
+	}
+	if n := len(l.st.Messages); n > 0 && l.st.Messages[n-1].Role == runtime.RoleUser && l.st.Messages[n-1].Content == l.st.PendingToolErrorSteer {
+		return
+	}
+	l.st.Messages = append(l.st.Messages, runtime.Message{Role: runtime.RoleUser, Content: l.st.PendingToolErrorSteer})
 }
 
 func (l *loop) clearToolRepeatedErrors(toolName string) {

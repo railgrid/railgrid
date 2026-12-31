@@ -298,6 +298,78 @@ func TestAskUserAndResume(t *testing.T) {
 	}
 }
 
+func TestParallelReadBatchParkAndResume(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		calls []runtime.ToolCall
+	}{
+		{
+			name: "read then ask_user",
+			calls: []runtime.ToolCall{
+				{ID: "r1", Name: "look", Arguments: `{"n":1}`},
+				{ID: "q1", Name: tools.AskUserName, Arguments: `{"question":"which env?"}`},
+			},
+		},
+		{
+			name: "two reads then ask_user",
+			calls: []runtime.ToolCall{
+				{ID: "r1", Name: "look", Arguments: `{"n":1}`},
+				{ID: "r2", Name: "look", Arguments: `{"n":2}`},
+				{ID: "q1", Name: tools.AskUserName, Arguments: `{"question":"which env?"}`},
+			},
+		},
+		{
+			name: "read then ask_user then read",
+			calls: []runtime.ToolCall{
+				{ID: "r1", Name: "look", Arguments: `{"n":1}`},
+				{ID: "q1", Name: tools.AskUserName, Arguments: `{"question":"which env?"}`},
+				{ID: "r2", Name: "look", Arguments: `{"n":2}`},
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var runs atomic.Int32
+			set, _ := tools.AskUser().Open(context.Background(), tools.TurnInfo{})
+			ts := ledgered(t, append(set.Tools, tool("look", assistant.ToolRead, tools.ApprovalNever, &runs, func(raw json.RawMessage) (string, error) {
+				return "looked " + string(raw), nil
+			}))...)
+
+			model := &scripted{steps: []func(llm.Request) (llm.Response, error){
+				calls(tc.calls...),
+				func(req llm.Request) (llm.Response, error) {
+					if err := runtime.ValidatePairing(req.Messages); err != nil {
+						return llm.Response{}, err
+					}
+					var gotAnswer string
+					for _, m := range req.Messages {
+						if m.Role == runtime.RoleTool && m.ToolCallID == "q1" {
+							gotAnswer = m.Content
+						}
+					}
+					if gotAnswer != "prod" {
+						return llm.Response{}, fmt.Errorf("missing ask_user answer in resumed messages: %+v", req.Messages)
+					}
+					return llm.Response{Content: "resumed ok"}, nil
+				},
+			}}
+
+			rt := newRuntime(model)
+			out, err := rt.Start(context.Background(), turn, input(ts), &sink{})
+			if err != nil || out.Status != runtime.StatusParked || out.Parked.CallID != "q1" {
+				t.Fatalf("start outcome %+v err=%v", out, err)
+			}
+			out, err = rt.Resume(context.Background(), turn, runtime.Resumption{
+				State:    out.Parked.State,
+				Decision: &runtime.Decision{Kind: assistant.RequestInput, CallID: "q1", Answer: "prod"},
+				Input:    runtime.Input{System: []string{"you help"}, Tools: ts},
+			}, &sink{})
+			if err != nil || out.Status != runtime.StatusCompleted || out.Final != "resumed ok" {
+				t.Fatalf("resume outcome %+v err=%v", out, err)
+			}
+		})
+	}
+}
+
 // TestCrashResumesFromCheckpointExactlyOnce kills the turn after the first
 // of two writes settled; the resumed turn replays the first from the ledger,
 // runs the second, and asks the model once more.
@@ -1014,6 +1086,24 @@ func TestRefusalStopReason(t *testing.T) {
 			t.Fatalf("messages = %+v", s.messages)
 		}
 	})
+
+	t.Run("blank refusal content falls back to non-empty notice", func(t *testing.T) {
+		for _, content := range []string{"", "   \n\t  "} {
+			model := &scripted{steps: []func(llm.Request) (llm.Response, error){
+				func(llm.Request) (llm.Response, error) {
+					return llm.Response{Content: content, StopReason: llm.StopReasonRefusal, Model: "m1"}, nil
+				},
+			}}
+			s := &sink{}
+			out, err := newRuntime(model).Start(context.Background(), turn, input(nil), s)
+			if err != nil || out.Status != runtime.StatusCompleted || out.Final != refusalNotice {
+				t.Fatalf("content=%q: outcome %+v err=%v", content, out, err)
+			}
+			if len(s.messages) != 1 || s.messages[0].Phase != assistant.PhaseFinal || s.messages[0].StopReason != runtime.StopReasonRefusal || s.messages[0].Content != refusalNotice {
+				t.Fatalf("content=%q: messages = %+v", content, s.messages)
+			}
+		}
+	})
 }
 
 func TestRuntimeMetricsRegisteredAndRecorded(t *testing.T) {
@@ -1046,5 +1136,38 @@ func TestRuntimeMetricsRegisteredAndRecorded(t *testing.T) {
 		if !found[name] {
 			t.Errorf("expected metric %q to be registered on sdkmetrics.Registry", name)
 		}
+	}
+
+	// Verify recordToolCallCountMetric increments counter without observing duration histogram.
+	sampleCount := func() uint64 {
+		fams, err := ctrlmetrics.Registry.Gather()
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, mf := range fams {
+			if mf.GetName() != "railgrid_ai_runtime_tool_duration_seconds" {
+				continue
+			}
+			for _, m := range mf.GetMetric() {
+				var eff, out string
+				for _, lp := range m.GetLabel() {
+					if lp.GetName() == "effect" {
+						eff = lp.GetValue()
+					}
+					if lp.GetName() == "outcome" {
+						out = lp.GetValue()
+					}
+				}
+				if eff == "read" && out == "ok" {
+					return m.GetHistogram().GetSampleCount()
+				}
+			}
+		}
+		return 0
+	}
+	beforeSamples := sampleCount()
+	recordToolCallCountMetric("read", "ok")
+	if afterSamples := sampleCount(); afterSamples != beforeSamples {
+		t.Fatalf("recordToolCallCountMetric observed duration histogram: before=%d after=%d", beforeSamples, afterSamples)
 	}
 }

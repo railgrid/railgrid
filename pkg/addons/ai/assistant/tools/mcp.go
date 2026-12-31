@@ -35,6 +35,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"k8s.io/klog/v2"
 
@@ -188,12 +189,13 @@ func cloneMCPCatalog(cat MCPCatalog) MCPCatalog {
 var errMCPSessionClosed = errors.New("MCP session is closed")
 
 type lazyMCPSession struct {
-	dialMu     sync.Mutex
-	mu         sync.Mutex
-	session    *mcp.ClientSession
-	closed     bool
-	dialCancel context.CancelFunc
-	connect    func(context.Context) (*mcp.ClientSession, error)
+	dialMu      sync.Mutex
+	mu          sync.Mutex
+	session     *mcp.ClientSession
+	closed      bool
+	dialEvicted bool
+	dialCancel  context.CancelFunc
+	connect     func(context.Context) (*mcp.ClientSession, error)
 }
 
 func (l *lazyMCPSession) get(ctx context.Context) (*mcp.ClientSession, error) {
@@ -221,6 +223,7 @@ func (l *lazyMCPSession) get(ctx context.Context) (*mcp.ClientSession, error) {
 	closed := l.closed
 	if err == nil && !closed {
 		l.session = sess
+		l.dialEvicted = false
 	}
 	l.mu.Unlock()
 
@@ -236,30 +239,66 @@ func (l *lazyMCPSession) get(ctx context.Context) (*mcp.ClientSession, error) {
 	return sess, nil
 }
 
-func (l *lazyMCPSession) reset(failed *mcp.ClientSession) {
+func (l *lazyMCPSession) claimDialFailureEvict() bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.closed || l.dialEvicted {
+		return false
+	}
+	l.dialEvicted = true
+	return true
+}
+
+func (l *lazyMCPSession) isClosed() bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.closed
+}
+
+func (l *lazyMCPSession) reset(failed *mcp.ClientSession) (cleared, closed bool) {
 	if failed == nil {
-		return
+		l.mu.Lock()
+		closed = l.closed
+		l.mu.Unlock()
+		return false, closed
 	}
 	l.mu.Lock()
-	cleared := l.session == failed
+	closed = l.closed
+	cleared = !closed && l.session == failed
 	if cleared {
 		l.session = nil
+		l.dialEvicted = true
 	}
 	l.mu.Unlock()
 	if cleared {
-		_ = failed.Close()
+		// Close asynchronously so a hung HTTP DELETE on a dead connection
+		// cannot block error return or read retry indefinitely.
+		go func() { _ = failed.Close() }()
 	}
+	return cleared, closed
 }
 
 var brokenMCPSessionSubstrings = []string{
 	"session not found",
 	"session expired",
 	"unknown session",
-	"404",
 	"connection reset",
 	"broken pipe",
 	"connection closed",
-	"eof",
+	"unexpected eof",
+	": eof",
+	// Streamable HTTP SSE/stream drop strings from go-sdk/mcp/streamable.go.
+	"request terminated without response",
+	"failed to reconnect",
+	"retries without progress",
+	// %v-wrapped net.ErrClosed and HTTP/2 transport teardown strings.
+	"use of closed network connection",
+	"http2: server sent goaway",
+	"http2: client connection lost",
+	"http2: client conn is closed",
+	"http2: response body closed",
+	"stream error:",
+	"closed idle connection",
 }
 
 func isMCPSessionBroken(err error) bool {
@@ -275,8 +314,15 @@ func isMCPSessionBroken(err error) bool {
 		errors.Is(err, io.ErrUnexpectedEOF) ||
 		errors.Is(err, syscall.ECONNRESET) ||
 		errors.Is(err, syscall.EPIPE) ||
+		errors.Is(err, syscall.ECONNABORTED) ||
 		errors.Is(err, net.ErrClosed) {
 		return true
+	}
+	// Never run transport substring checks against JSON-RPC error payloads
+	// returned over a healthy session.
+	var rpcErr *jsonrpc.Error
+	if errors.As(err, &rpcErr) {
+		return false
 	}
 	msg := strings.ToLower(err.Error())
 	if strings.Contains(msg, "unauthorized") || strings.Contains(msg, "forbidden") {
@@ -462,7 +508,11 @@ func (m MCP) Open(ctx context.Context, turn TurnInfo) (Set, error) {
 		if m.Token != nil {
 			tok, err := m.Token(dialCtx)
 			if err != nil {
-				recordMCPDial("error", time.Since(dialStart))
+				if errors.Is(err, context.Canceled) || errors.Is(dialCtx.Err(), context.Canceled) {
+					recordMCPDial("canceled", time.Since(dialStart))
+				} else {
+					recordMCPDial("error", time.Since(dialStart))
+				}
 				return nil, fmt.Errorf("token for MCP server %s: %w", m.Prefix, err)
 			}
 			if strings.TrimSpace(tok) == "" {
@@ -491,6 +541,8 @@ func (m MCP) Open(ctx context.Context, turn TurnInfo) (Set, error) {
 			}
 			if dialRefused.Load() {
 				recordMCPDial("forbidden", time.Since(dialStart))
+			} else if errors.Is(err, context.Canceled) || errors.Is(dialCtx.Err(), context.Canceled) {
+				recordMCPDial("canceled", time.Since(dialStart))
 			} else {
 				recordMCPDial("error", time.Since(dialStart))
 			}
@@ -534,18 +586,21 @@ func (m MCP) Open(ctx context.Context, turn TurnInfo) (Set, error) {
 				Exec: func(ctx context.Context, args json.RawMessage) (string, error) {
 					sess, err := lazy.get(ctx)
 					if err != nil {
-						if m.CatalogCache != nil && m.CatalogKey != "" && ctx.Err() == nil && !errors.Is(err, errMCPSessionClosed) {
+						if m.CatalogCache != nil && m.CatalogKey != "" && ctx.Err() == nil && !errors.Is(err, errMCPSessionClosed) && lazy.claimDialFailureEvict() {
 							m.CatalogCache.Delete(m.CatalogKey)
 							recordMCPCatalogCache("evict")
 						}
 						return "", err
 					}
-					res, isAppErr, callUnauth, err := callMCP(ctx, sess, turn, m.Prefix, name, args, m.callTimeout, app, allowedGroups, showImages, persistImage, spillOutput, unauth)
-					if err == nil || isAppErr || callUnauth || ctx.Err() != nil || !isMCPSessionBroken(err) {
+					res, isAppErr, callUnauth, timedOut, err := callMCP(ctx, sess, turn, m.Prefix, name, args, m.callTimeout, app, allowedGroups, showImages, persistImage, spillOutput, unauth)
+					if err == nil || isAppErr || callUnauth || timedOut || ctx.Err() != nil || !isMCPSessionBroken(err) {
 						return res, err
 					}
-					lazy.reset(sess)
-					if m.CatalogCache != nil && m.CatalogKey != "" {
+					cleared, closed := lazy.reset(sess)
+					if closed {
+						return "", errMCPSessionClosed
+					}
+					if cleared && m.CatalogCache != nil && m.CatalogKey != "" {
 						m.CatalogCache.Delete(m.CatalogKey)
 						recordMCPCatalogCache("evict")
 					}
@@ -555,11 +610,17 @@ func (m MCP) Open(ctx context.Context, turn TurnInfo) (Set, error) {
 					}
 					newSess, gerr := lazy.get(ctx)
 					if gerr != nil {
+						if errors.Is(gerr, errMCPSessionClosed) {
+							return "", gerr
+						}
 						recordMCPReconnect("retried_error")
 						return "", gerr
 					}
-					res, _, _, retryErr := callMCP(ctx, newSess, turn, m.Prefix, name, args, m.callTimeout, app, allowedGroups, showImages, persistImage, spillOutput, unauth)
+					res, _, _, _, retryErr := callMCP(ctx, newSess, turn, m.Prefix, name, args, m.callTimeout, app, allowedGroups, showImages, persistImage, spillOutput, unauth)
 					if retryErr != nil {
+						if errors.Is(retryErr, errMCPSessionClosed) || lazy.isClosed() {
+							return "", errMCPSessionClosed
+						}
 						recordMCPReconnect("retried_error")
 						return "", retryErr
 					}
@@ -584,10 +645,11 @@ func (m MCP) Open(ctx context.Context, turn TurnInfo) (Set, error) {
 	if m.CatalogCache != nil && m.CatalogKey != "" {
 		if cat, ok := m.CatalogCache.Get(m.CatalogKey); ok {
 			if cat.Forbidden {
-				recordMCPCatalogCache("hit_forbidden")
 				if m.ForbiddenIsNone {
+					recordMCPCatalogCache("hit_forbidden")
 					return Set{}, nil
 				}
+				recordMCPCatalogCache("miss")
 			} else {
 				recordMCPCatalogCache("hit")
 				return buildSet(cat, &lazyMCPSession{connect: connectFn}), nil
@@ -677,10 +739,10 @@ func (m MCP) callTimeout(tool string, args map[string]any) time.Duration {
 	return min(timeout, MaxMCPCallTimeout)
 }
 
-func callMCP(ctx context.Context, session *mcp.ClientSession, turn TurnInfo, prefix, name string, raw json.RawMessage, timeout func(string, map[string]any) time.Duration, app func(string) *AppReceipt, allowedGroups []string, showImages bool, persistImage func(ctx context.Context, turn TurnInfo, filename, mediaType string, data []byte) (*ImageReceipt, error), spillOutput OutputSpiller, unauth *statusWatcher) (string, bool, bool, error) {
+func callMCP(ctx context.Context, session *mcp.ClientSession, turn TurnInfo, prefix, name string, raw json.RawMessage, timeout func(string, map[string]any) time.Duration, app func(string) *AppReceipt, allowedGroups []string, showImages bool, persistImage func(ctx context.Context, turn TurnInfo, filename, mediaType string, data []byte) (*ImageReceipt, error), spillOutput OutputSpiller, unauth *statusWatcher) (string, bool, bool, bool, error) {
 	args, err := objectArgs(raw)
 	if err != nil {
-		return "", true, false, err
+		return "", true, false, false, err
 	}
 	// ctx carries the turn's deadline; the call's own can only be sooner.
 	ctx, cancel := context.WithTimeout(ctx, timeout(name, args))
@@ -692,12 +754,15 @@ func callMCP(ctx context.Context, session *mcp.ClientSession, turn TurnInfo, pre
 	result, err := session.CallTool(ctx, &mcp.CallToolParams{Name: name, Arguments: args})
 	if err != nil {
 		if callUnauth.Load() {
-			return "", false, true, fmt.Errorf("OAuth token for MCP server %s was rejected (401 Unauthorized); reconnect it in AI → Tool connections: %w", prefix, err)
+			return "", false, true, false, fmt.Errorf("OAuth token for MCP server %s was rejected (401 Unauthorized); reconnect it in AI → Tool connections: %w", prefix, err)
 		}
 		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
-			return "", false, false, fmt.Errorf("the tool %s did not answer before its deadline: %w", name, err)
+			if errors.Is(err, context.DeadlineExceeded) {
+				return "", false, false, true, fmt.Errorf("the tool %s did not answer before its deadline: %w", name, err)
+			}
+			return "", false, false, true, fmt.Errorf("the tool %s did not answer before its deadline (%w): %w", name, context.DeadlineExceeded, err)
 		}
-		return "", false, false, err
+		return "", false, false, false, err
 	}
 	var b strings.Builder
 	var images []*mcp.ImageContent
@@ -712,7 +777,7 @@ func callMCP(ctx context.Context, session *mcp.ClientSession, turn TurnInfo, pre
 	}
 	text := strings.TrimSpace(b.String())
 	if result.IsError {
-		return "", true, false, errors.New(clip(text, 2000))
+		return "", true, false, false, errors.New(clip(text, 2000))
 	}
 	// Pictures are passed on from an add-on's or platform server only: what a
 	// server a person connected returns is text, as it always was.
@@ -806,7 +871,7 @@ func callMCP(ctx context.Context, session *mcp.ClientSession, turn TurnInfo, pre
 		}
 	}
 	Record(ctx, receipt)
-	return text, false, false, nil
+	return text, false, false, false, nil
 }
 
 // objectArgs decodes the arguments as one JSON object, keeping numbers as

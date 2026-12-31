@@ -1424,3 +1424,78 @@ func TestCompactionFiltersAllSyntheticUserMessages(t *testing.T) {
 		t.Fatalf("latestUser = %q, want real user task", got)
 	}
 }
+
+func TestTightBudgetCompactionShrinksOrOmitsLedgerToKeepLatestUser(t *testing.T) {
+	// Window=400 => budget=300 tokens. Reserve room for fixed + summaryPrefix (~96) + summary (~10) + large latestUser (~150),
+	// leaving ~30 tokens (~120 bytes) — far smaller than a full 3200-byte ledger!
+	bigUserPrompt := strings.Repeat("important-task ", 40) // 600 chars = 150 tokens
+	msgs := []runtime.Message{{Role: runtime.RoleUser, Content: bigUserPrompt}}
+	// Populate enough tool calls to produce a > 2500-byte ledger if uncapped.
+	for i := 1; i <= 20; i++ {
+		id := fmt.Sprintf("w%d", i)
+		path := fmt.Sprintf("pkg/service/module_%02d/%s.go", i, strings.Repeat("segment_", 8))
+		msgs = append(msgs,
+			runtime.Message{Role: runtime.RoleAssistant, ToolCalls: []runtime.ToolCall{{ID: id, Name: "write_file", Arguments: fmt.Sprintf(`{"path":%q}`, path)}}},
+			runtime.Message{Role: runtime.RoleTool, ToolCallID: id, Name: "write_file", Content: fmt.Sprintf("ok toolout-spill_%02d", i)},
+		)
+	}
+
+	s := &sink{}
+	l := &loop{
+		in:     runtime.Input{System: []string{"you help"}},
+		st:     &state{Messages: msgs},
+		r:      New(Options{ContextWindow: 400}),
+		client: &scripted{window: 400, steps: []func(llm.Request) (llm.Response, error){compactStep("concise summary")}},
+		sink:   s,
+	}
+
+	if err := l.compact(context.Background(), false); err != nil {
+		t.Fatalf("compact failed under tight budget with large ledger: %v", err)
+	}
+	if !keeps(l.st.Messages, bigUserPrompt) {
+		t.Fatalf("latest user message dropped: %+v", l.st.Messages)
+	}
+	if len(s.compacted) != 1 || len(s.retained) != 1 || !slices.Contains(s.retained[0], bigUserPrompt) {
+		t.Fatalf("unexpected compaction record: compacted=%q retained=%q", s.compacted, s.retained)
+	}
+}
+
+func TestNovelDifferentWriteClearsSeenWrites(t *testing.T) {
+	var runs atomic.Int32
+	large := strings.Repeat("fmt-output ", 140)
+	ts := ledgered(t,
+		tool("format", assistant.ToolWrite, tools.ApprovalNever, &runs, func(json.RawMessage) (string, error) {
+			return large, nil
+		}),
+		tool("edit_file", assistant.ToolWrite, tools.ApprovalNever, &runs, func(raw json.RawMessage) (string, error) {
+			return "edited " + string(raw) + " " + large, nil
+		}),
+	)
+
+	// Re-running format after a different novel write (edit_file) must count as forward progress
+	// and keep NoProgressCompactions at 0 across > compactionStopThreshold compactions.
+	model := &scripted{window: 400, steps: []func(llm.Request) (llm.Response, error){
+		calls(runtime.ToolCall{ID: "f1", Name: "format", Arguments: `{}`}),
+		compactStep("s1"),
+		calls(runtime.ToolCall{ID: "e1", Name: "edit_file", Arguments: `{"n":1}`}),
+		compactStep("s2"),
+		calls(runtime.ToolCall{ID: "f2", Name: "format", Arguments: `{}`}),
+		compactStep("s3"),
+		calls(runtime.ToolCall{ID: "e2", Name: "edit_file", Arguments: `{"n":2}`}),
+		compactStep("s4"),
+		calls(runtime.ToolCall{ID: "f3", Name: "format", Arguments: `{}`}),
+		compactStep("s5"),
+		func(req llm.Request) (llm.Response, error) {
+			if got := countSteeringMessages(req.Messages); got != 0 {
+				return llm.Response{}, fmt.Errorf("unexpected compaction steering after alternating novel writes: %d", got)
+			}
+			return llm.Response{Content: "all novel writes progressed"}, nil
+		},
+	}}
+
+	s := &sink{}
+	out, err := newRuntime(model).Start(context.Background(), turn, input(ts), s)
+	if err != nil || out.Status != runtime.StatusCompleted || out.Final != "all novel writes progressed" {
+		t.Fatalf("outcome %+v err=%v", out, err)
+	}
+}

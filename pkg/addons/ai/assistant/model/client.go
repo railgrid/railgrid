@@ -120,7 +120,8 @@ type Options struct {
 	// default 200ms.
 	Backoff time.Duration
 	// MaxRetryWait caps how long a provider's Retry-After is waited in-process
-	// before failing over to the next model; default 15s.
+	// per retry attempt before failing over to the next model; default 15s.
+	// With MaxRetries > 1, total wait on one model can reach MaxRetries * MaxRetryWait.
 	MaxRetryWait time.Duration
 }
 
@@ -133,6 +134,7 @@ type Client struct {
 	maxRetryWait time.Duration
 	now          func() time.Time
 	jitter       func(time.Duration) time.Duration
+	retryJitter  func(time.Duration) time.Duration
 }
 
 type member struct {
@@ -143,7 +145,7 @@ type member struct {
 // wire is one API's request and stream format. onStart is called once the
 // response produces anything the caller observes (text, reasoning, or tool call).
 type wire interface {
-	call(ctx context.Context, c *http.Client, s resolve.Settings, req Request, on func(Delta), onStart func()) (Response, error)
+	call(ctx context.Context, c *http.Client, s resolve.Settings, req Request, on func(Delta), onStart func(), now func() time.Time) (Response, error)
 }
 
 // defaultJitter applies +/- 20% jitter to a retry delay.
@@ -153,6 +155,20 @@ func defaultJitter(d time.Duration) time.Duration {
 	}
 	factor := 0.8 + 0.4*rand.Float64()
 	return time.Duration(float64(d) * factor)
+}
+
+// defaultRetryAfterJitter adds positive-only jitter in [0, min(10%, 250ms)]
+// so retries never fire before the provider's Retry-After while spreading
+// concurrent rate-limited requests off the same boundary.
+func defaultRetryAfterJitter(d time.Duration) time.Duration {
+	if d <= 0 {
+		return 0
+	}
+	spread := min(d/10, 250*time.Millisecond)
+	if spread <= 0 {
+		return d
+	}
+	return d + rand.N(spread+1)
 }
 
 // New is a Client of the models, the first the primary.
@@ -167,6 +183,7 @@ func New(models []resolve.Settings, opts Options) (*Client, error) {
 		maxRetryWait: opts.MaxRetryWait,
 		now:          time.Now,
 		jitter:       defaultJitter,
+		retryJitter:  defaultRetryAfterJitter,
 	}
 	if c.http == nil {
 		c.http = &http.Client{}
@@ -235,7 +252,7 @@ func (c *Client) Stream(ctx context.Context, req Request, on func(Delta)) (Respo
 				onStart()
 				on(d)
 			}
-			resp, err := m.wire.call(ctx, c.http, m.settings, withCap(req, m.settings), wrappedOn, onStart)
+			resp, err := m.wire.call(ctx, c.http, m.settings, withCap(req, m.settings), wrappedOn, onStart, c.now)
 			duration := c.now().Sub(startTime)
 			if err == nil {
 				resp.Model = m.settings.Model
@@ -259,7 +276,7 @@ func (c *Client) Stream(ctx context.Context, req Request, on func(Delta)) (Respo
 				return Response{}, &OverflowError{Model: m.settings.Model, Err: err}
 			}
 			if Retryable(err) && attempt < c.maxRetries {
-				wait, retry, reason := c.retryDelay(err, attempt)
+				wait, retry, reason := c.retryDelay(ctx, err, attempt)
 				recordModelRetry(m.settings, reason)
 				if !retry {
 					failures = append(failures, fmt.Errorf("%s: %w", m.settings.Model, err))
@@ -299,15 +316,33 @@ func classifyOutcome(ctx context.Context, err error, started bool) string {
 	}
 }
 
-func (c *Client) retryDelay(err error, attempt int) (wait time.Duration, retry bool, reason string) {
+func (c *Client) retryDelay(ctx context.Context, err error, attempt int) (wait time.Duration, retry bool, reason string) {
+	now := c.now()
+	var at time.Time
+	var ra *retryAfterError
 	var api *APIError
-	if errors.As(err, &api) && !api.RetryAt.IsZero() {
-		d := api.RetryAt.Sub(c.now())
+	switch {
+	case errors.As(err, &ra) && !ra.at.IsZero():
+		at = ra.at
+	case errors.As(err, &api) && !api.RetryAt.IsZero():
+		at = api.RetryAt
+	}
+	if !at.IsZero() {
+		d := at.Sub(now)
 		if d > c.maxRetryWait {
 			return 0, false, "retry_after_exceeded"
 		}
 		if d > 0 {
-			return min(max(d, c.delay(attempt)), c.maxRetryWait), true, "retry_after"
+			base := min(max(d, c.delay(attempt)), c.maxRetryWait)
+			capWait := c.maxRetryWait
+			if deadline, ok := ctx.Deadline(); ok {
+				if now.Add(base).After(deadline) {
+					return 0, false, "retry_after_exceeded"
+				}
+				capWait = min(capWait, deadline.Sub(now))
+			}
+			jittered := c.retryJitter(base)
+			return min(max(jittered, base), capWait), true, "retry_after"
 		}
 	}
 	return min(max(c.jitter(c.delay(attempt)), 0), 10*time.Second), true, "backoff"
@@ -370,7 +405,7 @@ func cacheReadRate(s resolve.Settings) (num, den int64) {
 // at zero and always recorded on u. Of the input, uncached tokens are clamped
 // at zero. Cache write surcharges apply to Anthropic (5/4); other providers
 // charge writes at 1. Cache read multipliers follow cacheReadRate: Anthropic,
-// gpt-5, and gemini-2.5/3/4 bill reads at 1/10; gpt-4.1, o3 (except o3-mini),
+// gpt-5, gpt-6, and gemini-2.5/3/4 bill reads at 1/10; gpt-4.1, o3 (except o3-mini),
 // o4-mini, and older Google models bill reads at 1/4; everything else (such as
 // gpt-4o and o3-mini) bills reads at 1/2.
 func price(u assistant.Usage, cache cacheTokens, s resolve.Settings) assistant.Usage {

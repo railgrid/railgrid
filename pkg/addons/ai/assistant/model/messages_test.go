@@ -547,3 +547,23 @@ func TestMessagesStopReasons(t *testing.T) {
 		})
 	}
 }
+
+func TestMessagesEmptyDeltasDoNotStartStream(t *testing.T) {
+	primary := &fake{replies: []func(http.ResponseWriter){sse(
+		`{"type":"message_start","message":{"usage":{"input_tokens":1}}}`,
+		`{"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":"","signature":""}}`,
+		`{"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":""}}`,
+		`{"type":"content_block_start","index":1,"content_block":{"type":"text","text":""}}`,
+		`{"type":"content_block_delta","index":1,"delta":{"type":"text_delta","text":""}}`,
+	)}}
+	secondary := &fake{replies: []func(http.ResponseWriter){answer("recovered")}}
+	c, err := New([]resolve.Settings{anthropic("a", serve(t, primary)), anthropic("b", serve(t, secondary))}, Options{MaxRetries: -1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var calls int
+	resp, err := c.Stream(context.Background(), request(), func(Delta) { calls++ })
+	if err != nil || resp.Model != "b" || resp.Content != "recovered" || calls != 1 {
+		t.Fatalf("resp %+v err %v deltaCalls=%d, want fallback to b with 1 delta", resp, err, calls)
+	}
+}

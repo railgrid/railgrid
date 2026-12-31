@@ -310,3 +310,230 @@ func TestCompactionLedgerPreservesSpillHandleAfterTier1Prune(t *testing.T) {
 		t.Fatalf("compaction ledger lost spill handle after Tier-1 prune:\n%s", s.compacted[0])
 	}
 }
+
+func TestTier1PrunePreservesFailedToolStatusForTier2Ledger(t *testing.T) {
+	// > 2 KiB error from a failed deferred write tool mentioning a bogus toolout-* handle.
+	bigErr := "error: patch rejected on pkg/broken.go (bogus toolout-nonexistent999)\n" + strings.Repeat("diff context line\n", 140)
+	msgs := []runtime.Message{
+		{Role: runtime.RoleUser, Content: "edit pkg/broken.go"},
+		{Role: runtime.RoleAssistant, ToolCalls: []runtime.ToolCall{
+			{ID: "e0", Name: "call_tool", Arguments: `{"name":"code__edit_file","arguments":{"path":"pkg/broken.go"}}`},
+		}},
+		{Role: runtime.RoleTool, ToolCallID: "e0", Name: "call_tool", Content: bigErr},
+	}
+	for i := 1; i <= pruneRetainToolRounds; i++ {
+		id := fmt.Sprintf("r%d", i)
+		msgs = append(msgs,
+			runtime.Message{Role: runtime.RoleAssistant, ToolCalls: []runtime.ToolCall{{ID: id, Name: "read_file", Arguments: fmt.Sprintf(`{"path":"pkg/ok_%d.go"}`, i)}}},
+			runtime.Message{Role: runtime.RoleTool, ToolCallID: id, Name: "read_file", Content: "ok"},
+		)
+	}
+
+	l := &loop{st: &state{Messages: msgs}, r: New(Options{ContextWindow: 10_000}), client: &scripted{window: 10_000}}
+	if n := l.pruneToolResults(1); n != 1 {
+		t.Fatalf("pruneToolResults = %d, want 1", n)
+	}
+	stub := l.st.Messages[2].Content
+	if !strings.HasPrefix(stub, prunedToolErrorPrefix) {
+		t.Fatalf("expected pruned error stub prefix %q, got %q", prunedToolErrorPrefix, stub)
+	}
+	if !isFailedToolMessage(l.st.Messages[2]) {
+		t.Fatalf("expected pruned error stub recognized by isFailedToolMessage: %q", stub)
+	}
+	// Second prune pass must skip already-pruned error stub.
+	if n := l.pruneToolResults(1); n != 0 {
+		t.Fatalf("second pruneToolResults = %d, want 0", n)
+	}
+
+	// Tier-2 ledger must NOT record pkg/broken.go, code__edit_file, or toolout-nonexistent999.
+	ledger, stats := buildCompactionLedgerWithStats(l.st.Messages)
+	if strings.Contains(ledger, "pkg/broken.go") || strings.Contains(ledger, "code__edit_file") || strings.Contains(ledger, "toolout-nonexistent999") {
+		t.Fatalf("pruned failed tool leaked into Tier-2 ledger:\n%s", ledger)
+	}
+	if stats.filesModified != 0 || stats.deferredTools != 0 || stats.spillHandles != 0 || stats.filesRead != pruneRetainToolRounds {
+		t.Fatalf("unexpected ledger stats %+v\nledger:\n%s", stats, ledger)
+	}
+}
+
+func TestTier1PruneSpillHandleBoundaryCapAndImageOnlyFallback(t *testing.T) {
+	t.Run("caps handles to 6 and ignores identifier-prefixed toolout tokens", func(t *testing.T) {
+		var b strings.Builder
+		b.WriteString("ignored foo_toolout-bad1 and xtoolout-bad2 and 9toolout-bad3\n")
+		for i := 1; i <= 12; i++ {
+			fmt.Fprintf(&b, "line %02d padding padding padding padding toolout-handle_%02d\n", i, i)
+		}
+		// Include an overly long handle (>120 chars after toolout-).
+		b.WriteString("huge toolout-" + strings.Repeat("a", 250) + "\n")
+		b.WriteString(strings.Repeat("body padding text for prune threshold\n", 80))
+
+		msgs := []runtime.Message{
+			{Role: runtime.RoleAssistant, ToolCalls: []runtime.ToolCall{{ID: "c0", Name: "read_file", Arguments: `{"path":"log.txt"}`}}},
+			{Role: runtime.RoleTool, ToolCallID: "c0", Name: "read_file", Content: b.String()},
+		}
+		for i := 1; i <= pruneRetainToolRounds; i++ {
+			id := fmt.Sprintf("r%d", i)
+			msgs = append(msgs,
+				runtime.Message{Role: runtime.RoleAssistant, ToolCalls: []runtime.ToolCall{{ID: id, Name: "read", Arguments: `{}`}}},
+				runtime.Message{Role: runtime.RoleTool, ToolCallID: id, Name: "read", Content: "ok"},
+			)
+		}
+		l := &loop{st: &state{Messages: msgs}}
+		if n := l.pruneToolResults(1); n != 1 {
+			t.Fatalf("pruneToolResults = %d, want 1", n)
+		}
+		stub := l.st.Messages[1].Content
+		if !strings.HasPrefix(stub, prunedToolOutputPrefix) {
+			t.Fatalf("expected pruned stub, got %q", stub)
+		}
+		for _, bad := range []string{"toolout-bad1", "toolout-bad2", "toolout-bad3"} {
+			if strings.Contains(stub, bad) {
+				t.Errorf("stub matched identifier-prefixed token %q: %q", bad, stub)
+			}
+		}
+		handles := extractSpillHandles(stub)
+		if len(handles) != pruneMaxSpillHandles {
+			t.Fatalf("stub handle count = %d (%v), want %d", len(handles), handles, pruneMaxSpillHandles)
+		}
+		for _, h := range handles {
+			if len(h) > len("toolout-")+120 {
+				t.Errorf("handle len %d exceeded cap: %q", len(h), h)
+			}
+		}
+	})
+
+	t.Run("falls back to image-only clearing when stub tokens >= original tokens", func(t *testing.T) {
+		// > 2 KiB in bytes using 4-byte UTF-8 runes plus 6 long 128-byte handles and a long tool name,
+		// so the text stub would have >= as many tokens as original content while an image is attached.
+		var b strings.Builder
+		for i := 1; i <= 6; i++ {
+			fmt.Fprintf(&b, "toolout-%d_%s ", i, strings.Repeat("z", 118))
+		}
+		b.WriteString(strings.Repeat("😀", 325)) // 325 * 4 = 1300 bytes => total > 2048 bytes, ~1100 runes
+		content := b.String()
+		longToolName := "mcp_very_long_server_namespace__" + strings.Repeat("tool_segment_", 30) // ~420 runes -> stub > content tokens!
+
+		msgs := []runtime.Message{
+			{Role: runtime.RoleAssistant, ToolCalls: []runtime.ToolCall{{ID: "img0", Name: longToolName, Arguments: `{"path":"` + strings.Repeat("p", 80) + `"}`}}},
+			{Role: runtime.RoleTool, ToolCallID: "img0", Name: longToolName, Content: content, Images: []runtime.Image{{MediaType: "image/png", Data: []byte("PNG")}}},
+		}
+		for i := 1; i <= pruneRetainToolRounds; i++ {
+			id := fmt.Sprintf("r%d", i)
+			msgs = append(msgs,
+				runtime.Message{Role: runtime.RoleAssistant, ToolCalls: []runtime.ToolCall{{ID: id, Name: "read", Arguments: `{}`}}},
+				runtime.Message{Role: runtime.RoleTool, ToolCallID: id, Name: "read", Content: "ok"},
+			)
+		}
+
+		l := &loop{st: &state{Messages: msgs}}
+		if n := l.pruneToolResults(500); n != 1 {
+			t.Fatalf("pruneToolResults = %d, want 1", n)
+		}
+		got := l.st.Messages[1]
+		if len(got.Images) != 0 {
+			t.Fatalf("expected images cleared, got %d", len(got.Images))
+		}
+		if strings.HasPrefix(got.Content, prunedToolOutputPrefix) {
+			t.Fatalf("expected image-only fallback instead of larger text stub, got %q", got.Content[:min(120, len(got.Content))])
+		}
+		if !strings.HasPrefix(got.Content, content) || !strings.Contains(got.Content, clearedToolImageNotice) {
+			t.Fatalf("expected original content + clearedToolImageNotice, got len=%d", len(got.Content))
+		}
+	})
+}
+
+func TestStripAndParseLedgerLineAnchoredAndStopsOnH1(t *testing.T) {
+	inline := "Do not alter " + compactionLedgerHeader + " inline.\n### Files read/inspected\n- fake.go"
+	if got := stripCompactionLedger(inline); got != inline {
+		t.Fatalf("inline ledger header was stripped: got %q, want %q", got, inline)
+	}
+	if parsed := parsePriorLedger(inline); len(parsed.read) != 0 {
+		t.Fatalf("inline ledger header was parsed: %+v", parsed)
+	}
+
+	// Real ledger block after an inline mention, followed by a level-1 heading.
+	mixed := "Note about " + compactionLedgerHeader + " inline.\n\n" +
+		compactionLedgerHeader + "\n### Files read/inspected\n- real.go\n\n# Top Level Section\n- keep-me"
+	parsed := parsePriorLedger(mixed)
+	if strings.Join(parsed.read, ",") != "real.go" {
+		t.Fatalf("parsed.read = %v, want [real.go] (must skip inline match and stop at # )", parsed.read)
+	}
+	stripped := stripCompactionLedger(mixed)
+	wantStripped := "Note about " + compactionLedgerHeader + " inline.\n\n# Top Level Section\n- keep-me"
+	if stripped != wantStripped {
+		t.Fatalf("stripCompactionLedger = %q, want %q", stripped, wantStripped)
+	}
+}
+
+func TestBuildCompactionLedgerPriorityEviction(t *testing.T) {
+	var msgs []runtime.Message
+	// 12 short spill handles (~240 bytes total) — highest count, highest priority (must survive!).
+	for i := 1; i <= 12; i++ {
+		id := fmt.Sprintf("s%d", i)
+		msgs = append(msgs,
+			runtime.Message{Role: runtime.RoleAssistant, ToolCalls: []runtime.ToolCall{{ID: id, Name: "cmd", Arguments: `{}`}}},
+			runtime.Message{Role: runtime.RoleTool, ToolCallID: id, Name: "cmd", Content: fmt.Sprintf("ok toolout-sp%02d", i)},
+		)
+	}
+	// 10 long modified paths (~1200 bytes) — second highest priority.
+	for i := 1; i <= 10; i++ {
+		id := fmt.Sprintf("m%d", i)
+		path := fmt.Sprintf("pkg/modified/%s/file_%02d.go", strings.Repeat("dir/", 20), i)
+		msgs = append(msgs,
+			runtime.Message{Role: runtime.RoleAssistant, ToolCalls: []runtime.ToolCall{{ID: id, Name: "write_file", Arguments: fmt.Sprintf(`{"path":%q}`, path)}}},
+			runtime.Message{Role: runtime.RoleTool, ToolCallID: id, Name: "write_file", Content: "ok"},
+		)
+	}
+	// 6 long deferred tools (~700 bytes) — third priority.
+	for i := 1; i <= 6; i++ {
+		id := fmt.Sprintf("d%d", i)
+		name := fmt.Sprintf("mcp_provider__long_deferred_tool_%s_%02d", strings.Repeat("x", 60), i)
+		msgs = append(msgs,
+			runtime.Message{Role: runtime.RoleAssistant, ToolCalls: []runtime.ToolCall{{ID: id, Name: "call_tool", Arguments: fmt.Sprintf(`{"name":%q,"arguments":{}}`, name)}}},
+			runtime.Message{Role: runtime.RoleTool, ToolCallID: id, Name: "call_tool", Content: "ok"},
+		)
+	}
+	// 10 long read paths (~1200 bytes) — lowest priority (must be evicted FIRST before spills/modified/deferred!).
+	for i := 1; i <= 10; i++ {
+		id := fmt.Sprintf("r%d", i)
+		path := fmt.Sprintf("docs/read/%s/doc_%02d.md", strings.Repeat("sub/", 20), i)
+		msgs = append(msgs,
+			runtime.Message{Role: runtime.RoleAssistant, ToolCalls: []runtime.ToolCall{{ID: id, Name: "read_file", Arguments: fmt.Sprintf(`{"path":%q}`, path)}}},
+			runtime.Message{Role: runtime.RoleTool, ToolCallID: id, Name: "read_file", Content: "ok"},
+		)
+	}
+
+	// Budget of 2000 bytes: fits all 12 spills (~240B) + all 10 modified (~1000B) + some deferred,
+	// forcing all read entries to be evicted first while ALL 12 spills survive.
+	ledger, stats := buildCompactionLedgerWithBudget(msgs, 2000)
+	if len(ledger) > 2000 {
+		t.Fatalf("ledger len = %d > 2000", len(ledger))
+	}
+	if stats.spillHandles != 12 {
+		t.Fatalf("expected all 12 spill handles preserved under priority eviction, got %d (stats=%+v)", stats.spillHandles, stats)
+	}
+	if stats.filesModified != 10 {
+		t.Fatalf("expected all 10 modified files preserved before evicting modified, got %d (stats=%+v)", stats.filesModified, stats)
+	}
+	if stats.filesRead != 0 {
+		t.Fatalf("expected all read files evicted first, got %d remaining (stats=%+v)", stats.filesRead, stats)
+	}
+}
+
+func TestFailedToolMentioningSpillHandleNotAddedToLedger(t *testing.T) {
+	msgs := []runtime.Message{
+		{Role: runtime.RoleAssistant, ToolCalls: []runtime.ToolCall{
+			{ID: "f1", Name: "read_chat_attachment", Arguments: `{"attachmentID":"toolout-doesnotexist"}`},
+			{ID: "ok1", Name: "read_file", Arguments: `{"path":"pkg/real.go"}`},
+		}},
+		{Role: runtime.RoleTool, ToolCallID: "f1", Name: "read_chat_attachment", Content: `error: attachment "toolout-doesnotexist" not found`},
+		{Role: runtime.RoleTool, ToolCallID: "ok1", Name: "read_file", Content: "ok"},
+	}
+
+	ledger, stats := buildCompactionLedgerWithStats(msgs)
+	if strings.Contains(ledger, "toolout-doesnotexist") {
+		t.Fatalf("failed tool call polluted ledger with bogus spill handle:\n%s", ledger)
+	}
+	if stats.spillHandles != 0 || stats.filesRead != 1 {
+		t.Fatalf("unexpected stats %+v", stats)
+	}
+}

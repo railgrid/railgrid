@@ -37,8 +37,8 @@ var (
 
 	mcpDialDurationSeconds = prometheus.NewHistogramVec(prometheus.HistogramOpts{
 		Name:    "railgrid_ai_mcp_dial_duration_seconds",
-		Help:    "Duration of MCP server connect attempts in seconds by outcome.",
-		Buckets: prometheus.DefBuckets,
+		Help:    "Duration of MCP server connect attempts in seconds by outcome (ok, unauthorized, forbidden, canceled, error).",
+		Buckets: []float64{0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 20, 30, 60},
 	}, []string{"outcome"})
 
 	mcpReconnectsTotal = prometheus.NewCounterVec(prometheus.CounterOpts{

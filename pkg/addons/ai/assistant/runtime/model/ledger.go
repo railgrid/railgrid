@@ -44,7 +44,21 @@ const (
 	maxLedgerDeferredTools = 20
 )
 
-var spillHandlePattern = regexp.MustCompile(`toolout-[A-Za-z0-9_-]+`)
+var spillHandlePattern = regexp.MustCompile(`(?:^|[^A-Za-z0-9_])(toolout-[A-Za-z0-9_-]{1,120})`)
+
+func extractSpillHandles(content string) []string {
+	matches := spillHandlePattern.FindAllStringSubmatch(content, -1)
+	if len(matches) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(matches))
+	for _, m := range matches {
+		if len(m) > 1 && m[1] != "" {
+			out = append(out, m[1])
+		}
+	}
+	return out
+}
 
 type ledgerStats struct {
 	spillHandles  int
@@ -58,6 +72,13 @@ type ledgerStats struct {
 // an earlier compaction summary) so spill handles, file paths, and deferred
 // tool names survive compaction intact.
 func buildCompactionLedgerWithStats(messages []runtime.Message) (string, ledgerStats) {
+	return buildCompactionLedgerWithBudget(messages, maxLedgerBytes)
+}
+
+func buildCompactionLedgerWithBudget(messages []runtime.Message, maxBytes int) (string, ledgerStats) {
+	if maxBytes <= 0 {
+		return "", ledgerStats{}
+	}
 	var spillsChrono, modifiedChrono, readChrono, deferredChrono []string
 	callByID := map[string]runtime.ToolCall{}
 
@@ -91,10 +112,10 @@ func buildCompactionLedgerWithStats(messages []runtime.Message) (string, ledgerS
 		if m.Role != runtime.RoleTool {
 			continue
 		}
-		spillsChrono = append(spillsChrono, spillHandlePattern.FindAllString(m.Content, -1)...)
 		if isFailedToolMessage(m) {
 			continue
 		}
+		spillsChrono = append(spillsChrono, extractSpillHandles(m.Content)...)
 		call, ok := callByID[m.ToolCallID]
 		if !ok {
 			call = runtime.ToolCall{ID: m.ToolCallID, Name: m.Name}
@@ -126,15 +147,17 @@ func buildCompactionLedgerWithStats(messages []runtime.Message) (string, ledgerS
 		return "", ledgerStats{}
 	}
 
-	// Enforce total byte budget by dropping the oldest entry (slice tail) from
-	// the longest remaining section until within maxLedgerBytes.
+	// Enforce total byte budget by dropping the oldest entry (slice tail) in
+	// priority order (read -> deferred -> modified -> spills) so high-value
+	// spill handles and modified files survive longest.
 	sections := []*[]string{&read, &deferred, &modified, &spills}
 	rendered := renderLedger(spills, modified, read, deferred)
-	for len(rendered) > maxLedgerBytes {
+	for len(rendered) > maxBytes {
 		var victim *[]string
 		for _, sec := range sections {
-			if len(*sec) > 0 && (victim == nil || len(*sec) > len(*victim)) {
+			if len(*sec) > 0 {
 				victim = sec
+				break
 			}
 		}
 		if victim == nil {
@@ -143,8 +166,8 @@ func buildCompactionLedgerWithStats(messages []runtime.Message) (string, ledgerS
 		*victim = (*victim)[:len(*victim)-1]
 		rendered = renderLedger(spills, modified, read, deferred)
 	}
-	if len(rendered) > maxLedgerBytes {
-		rendered = truncateUTF8Bytes(rendered, maxLedgerBytes)
+	if len(rendered) > maxBytes {
+		rendered = truncateUTF8Bytes(rendered, maxBytes)
 	}
 
 	stats := ledgerStats{
@@ -187,20 +210,30 @@ type parsedLedger struct {
 	deferred []string
 }
 
+func isLedgerHeaderLine(line string) bool {
+	return strings.TrimSpace(line) == compactionLedgerHeader
+}
+
+func isLedgerTerminatingHeading(trimmed string) bool {
+	return strings.HasPrefix(trimmed, "# ") || (strings.HasPrefix(trimmed, "## ") && !strings.HasPrefix(trimmed, "### "))
+}
+
 func parsePriorLedger(content string) parsedLedger {
-	idx := strings.Index(content, compactionLedgerHeader)
-	if idx < 0 {
-		return parsedLedger{}
-	}
-	block := content[idx+len(compactionLedgerHeader):]
 	var out parsedLedger
 	var current *[]string
-	for line := range strings.SplitSeq(block, "\n") {
+	inLedger := false
+	for line := range strings.SplitSeq(content, "\n") {
 		trimmed := strings.TrimSpace(line)
+		if !inLedger {
+			if isLedgerHeaderLine(trimmed) {
+				inLedger = true
+			}
+			continue
+		}
 		if trimmed == "" {
 			continue
 		}
-		if strings.HasPrefix(trimmed, "## ") && !strings.HasPrefix(trimmed, "### ") {
+		if isLedgerTerminatingHeading(trimmed) {
 			break
 		}
 		if strings.HasPrefix(trimmed, "### ") {
@@ -230,18 +263,39 @@ func parsePriorLedger(content string) parsedLedger {
 	return out
 }
 
+func findLedgerHeaderSpan(s string) (start, afterHeader int, ok bool) {
+	offset := 0
+	for offset < len(s) {
+		nl := strings.IndexByte(s[offset:], '\n')
+		var line string
+		var nextOffset int
+		if nl < 0 {
+			line = s[offset:]
+			nextOffset = len(s)
+		} else {
+			line = s[offset : offset+nl]
+			nextOffset = offset + nl + 1
+		}
+		if isLedgerHeaderLine(line) {
+			return offset, nextOffset, true
+		}
+		offset = nextOffset
+	}
+	return 0, 0, false
+}
+
 // stripCompactionLedger removes any prior Working Memory Ledger block that an
 // LLM may have echoed into a compaction summary.
 func stripCompactionLedger(summary string) string {
 	s := summary
 	for {
-		idx := strings.Index(s, compactionLedgerHeader)
-		if idx < 0 {
+		start, afterHeader, ok := findLedgerHeaderSpan(s)
+		if !ok {
 			break
 		}
-		before := strings.TrimRight(s[:idx], " \t\r\n")
-		rest := s[idx+len(compactionLedgerHeader):]
-		// Advance until the next level-2 heading (not ###), or end of string.
+		before := strings.TrimRight(s[:start], " \t\r\n")
+		rest := s[afterHeader:]
+		// Advance until the next level-1 or level-2 heading (not ###), or end of string.
 		after := ""
 		offset := 0
 		for offset < len(rest) {
@@ -256,7 +310,7 @@ func stripCompactionLedger(summary string) string {
 				nextOffset = offset + nl + 1
 			}
 			trimmed := strings.TrimSpace(line)
-			if offset > 0 && strings.HasPrefix(trimmed, "## ") && !strings.HasPrefix(trimmed, "### ") {
+			if isLedgerTerminatingHeading(trimmed) {
 				after = strings.TrimLeft(rest[offset:], "\r\n")
 				break
 			}
@@ -275,7 +329,9 @@ func stripCompactionLedger(summary string) string {
 }
 
 func isFailedToolMessage(m runtime.Message) bool {
-	return strings.HasPrefix(m.Content, "error: ") || strings.HasPrefix(m.Content, "the user denied this tool call")
+	return strings.HasPrefix(m.Content, "error: ") ||
+		strings.HasPrefix(m.Content, "the user denied this tool call") ||
+		strings.HasPrefix(m.Content, prunedToolErrorPrefix)
 }
 
 func unwrapToolCall(call runtime.ToolCall) (effName string, effArgs map[string]any, deferredName string) {
