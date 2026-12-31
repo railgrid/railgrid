@@ -587,7 +587,11 @@ test('AgentsOverlay collapses and hides on /organizations while keeping the moun
   assert.equal(el.isConnected, true)
   assert.equal(s.getElement(), el)
   assert.deepEqual(s.overlay.activeSession, { agent: 'helper', threadID: 't-77', title: 'Draft reply' })
-  assert.equal(el.railgridContext, initialCtx)
+  assert.equal(el.railgridContext.overlay.open, false)
+  assert.equal(el.railgridContext.overlay.project, initialCtx.overlay.project)
+  assert.equal(el.railgridContext.overlay.agent, initialCtx.overlay.agent)
+  assert.equal(el.railgridContext.theme, initialCtx.theme)
+  assert.equal(el.railgridContext.basePath, initialCtx.basePath)
 
   // Opening while off a workspace route immediately collapses again.
   s.overlay.openOverlay()

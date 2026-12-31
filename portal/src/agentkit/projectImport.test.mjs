@@ -20,7 +20,8 @@ async function load(file, modules = {}) {
   return mod.exports
 }
 
-const sse = await load('thread/sse.ts')
+const sseStreamMod = await load('../portalkit/sseStream.ts')
+const sse = await load('thread/sse.ts', { '../../portalkit/sseStream': sseStreamMod })
 const {
   normalizeCodeConnections,
   pickRepositoryResourceName,

@@ -13,11 +13,20 @@ new Function('module', 'exports', ts.transpileModule(composerSource, {
   compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS },
 }).outputText)(composerMod, composerMod.exports)
 
+const sseStreamSource = await readFile(path.join(here, '../portalkit/sseStream.ts'), 'utf8')
+const sseStreamMod = { exports: {} }
+new Function('module', 'exports', ts.transpileModule(sseStreamSource, {
+  compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS },
+}).outputText)(sseStreamMod, sseStreamMod.exports)
+
 const sseSource = await readFile(path.join(here, '../agentkit/thread/sse.ts'), 'utf8')
 const sseMod = { exports: {} }
-new Function('module', 'exports', ts.transpileModule(sseSource, {
+new Function('module', 'exports', 'require', ts.transpileModule(sseSource, {
   compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS },
-}).outputText)(sseMod, sseMod.exports)
+}).outputText)(sseMod, sseMod.exports, name => {
+  if (name === '../../portalkit/sseStream') return sseStreamMod.exports
+  throw new Error(`unexpected import ${name}`)
+})
 
 const projectImportSource = await readFile(path.join(here, '../agentkit/projectImport.ts'), 'utf8')
 const projectImportMod = { exports: {} }

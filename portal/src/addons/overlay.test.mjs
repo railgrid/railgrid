@@ -20,7 +20,8 @@ async function load(file, deps = {}) {
 }
 
 const composer = await load('../agentkit/composer.ts')
-const sse = await load('../agentkit/thread/sse.ts')
+const sseStream = await load('../portalkit/sseStream.ts')
+const sse = await load('../agentkit/thread/sse.ts', { '../../portalkit/sseStream': sseStream })
 const projectImport = await load('../agentkit/projectImport.ts', { './thread/sse': sse })
 const edgeWorkspace = await load('../agentkit/edgeWorkspace.ts', { './projectImport': projectImport })
 const page = await load('pageContext.ts')

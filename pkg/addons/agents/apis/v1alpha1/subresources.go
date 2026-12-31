@@ -696,6 +696,44 @@ type PullRequestsRequest struct {
 	Result runtime.RawExtension `json:"result,omitempty"`
 }
 
+// PresenceStreamRequest is the payload of the "presence-stream" verb: stream
+// live viewer presence and typing indicators for a shared session.
+//
+// +kubebuilder:object:root=true
+// +kubebuilder:storageversion
+// +kubebuilder:resource:path=presence-stream,scope=Cluster
+type PresenceStreamRequest struct {
+	metav1.TypeMeta   `json:",inline"`
+	metav1.ObjectMeta `json:"metadata,omitempty"`
+	// Input is the request body.
+	// +optional
+	// +kubebuilder:pruning:PreserveUnknownFields
+	Input runtime.RawExtension `json:"input,omitempty"`
+	// Result is the response body.
+	// +optional
+	// +kubebuilder:pruning:PreserveUnknownFields
+	Result runtime.RawExtension `json:"result,omitempty"`
+}
+
+// PresenceRequest is the payload of the "presence" verb: update or remove a
+// caller's ephemeral viewer presence and typing focus on a shared session.
+//
+// +kubebuilder:object:root=true
+// +kubebuilder:storageversion
+// +kubebuilder:resource:path=presence,scope=Cluster
+type PresenceRequest struct {
+	metav1.TypeMeta   `json:",inline"`
+	metav1.ObjectMeta `json:"metadata,omitempty"`
+	// Input is the request body.
+	// +optional
+	// +kubebuilder:pruning:PreserveUnknownFields
+	Input runtime.RawExtension `json:"input,omitempty"`
+	// Result is the response body.
+	// +optional
+	// +kubebuilder:pruning:PreserveUnknownFields
+	Result runtime.RawExtension `json:"result,omitempty"`
+}
+
 func init() {
 	SchemeBuilder.Register(func(scheme *runtime.Scheme) error {
 		scheme.AddKnownTypes(SchemeGroupVersion,
@@ -735,6 +773,8 @@ func init() {
 			&UpdateSubagentGroupRequest{},
 			&ChildrenRequest{},
 			&PullRequestsRequest{},
+			&PresenceStreamRequest{},
+			&PresenceRequest{},
 		)
 		return nil
 	})

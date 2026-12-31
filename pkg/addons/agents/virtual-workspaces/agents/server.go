@@ -57,6 +57,7 @@ import (
 	assistantverbs "github.com/railgrid/railgrid/pkg/addons/ai/assistant/verbs"
 	"github.com/railgrid/railgrid/pkg/addons/ai/skills"
 	"github.com/railgrid/railgrid/pkg/addons/apps/preview"
+	"github.com/railgrid/railgrid/pkg/addons/sdk/presence"
 	"github.com/railgrid/railgrid/pkg/addons/sdk/virtualworkspace"
 )
 
@@ -105,6 +106,9 @@ var verbs = map[string]map[string]verb{
 		"children":              {methods: methodGet, handler: (*Server).listChildren},
 		// Server-tracked pull requests per session (pull_request_verbs.go).
 		"pull-requests": {methods: methodGetDelete, handler: (*Server).sessionPullRequests},
+		// Shared session ephemeral viewer presence and typing indicators (presence_verbs.go).
+		"presence-stream": {methods: methodPost, handler: (*Server).presenceStream},
+		"presence":        {methods: methodPost, handler: (*Server).updatePresence},
 	},
 	"runs": {
 		"cancel": {methods: methodPost, handler: (*Server).cancelRun},
@@ -193,6 +197,11 @@ type Options struct {
 	Subagents Subagents
 	// PullRequests serves GET/DELETE agents/{name}/pull-requests.
 	PullRequests SessionPullRequests
+	// Presence tracks ephemeral viewer presence and typing focus on shared
+	// sessions (agents/{name}/presence-stream and agents/{name}/presence).
+	Presence *presence.Hub
+	// ShutdownCtx optionally cancels long-lived SSE presence streams on shutdown.
+	ShutdownCtx context.Context
 	// MCPAppDigests are the app HTML digests the operator reviewed, by
 	// ToolConnection; empty shows no app.
 	MCPAppDigests mcpapps.Approved
@@ -210,9 +219,10 @@ type Options struct {
 
 // Server answers what kcp forwards to the agents add-on.
 type Server struct {
-	opts Options
+	opts            Options
 	// chat serves the engine's verbs.
-	chat http.Handler
+	chat            http.Handler
+	presenceLimiter presenceRateLimiter
 }
 
 // New builds the server.
@@ -286,6 +296,10 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		if s.chat == nil {
 			writeStatus(w, http.StatusServiceUnavailable, "Unavailable", "the add-on runs without the assistant turn engine")
+			return
+		}
+		if s.opts.Presence != nil && (req.Verb == assistantverbs.Turn || req.Verb == assistantverbs.Steer) {
+			s.serveChatAndClearTyping(w, r, req)
 			return
 		}
 		s.chat.ServeHTTP(w, r)

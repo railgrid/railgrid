@@ -501,7 +501,7 @@ describe('AgentChat /skill command palette integration', () => {
         'composerHasActiveRun', 'toast', 'harnessBacked', 'acpPlanBinding',
         'currentDraftKey', 'sessionPlanMode', 'setPlanMode', 'writeChatDraft',
         'capturesPending', 'parseAgentKitActionCommand', 'composerCommands',
-        'sessionID', 'handleComposerInvokeCommand', 'emit', 'steerUnsupported', 'steer',
+        'sessionID', 'handleComposerInvokeCommand', 'emit', 'steerUnsupported', 'steer', 'typingController',
         `${compiledSubmit}\nreturn submitMessage`,
       )(
         { sideQuestion: null, allowBtw: true, name: 'agy-coder' },
@@ -540,6 +540,7 @@ describe('AgentChat /skill command palette integration', () => {
         vi.fn(),
         ref(false),
         steer,
+        { clearNow: vi.fn() },
       ) as () => Promise<boolean>
       return { submitMessage, steer, toasts }
     }

@@ -438,6 +438,25 @@ spec:
           apiGroup: agents.ai.railgrid.ai
           kind: EndpointSlice
           name: agents
+  # Live ephemeral viewer presence and typing indicators for shared sessions.
+  - group: agents.ai.railgrid.ai
+    name: agents/presence-stream
+    schema: v261230-2478632ca.presence-stream.agents.ai.railgrid.ai
+    storage:
+      virtual:
+        reference:
+          apiGroup: agents.ai.railgrid.ai
+          kind: EndpointSlice
+          name: agents
+  - group: agents.ai.railgrid.ai
+    name: agents/presence
+    schema: v261230-2478632ca.presence.agents.ai.railgrid.ai
+    storage:
+      virtual:
+        reference:
+          apiGroup: agents.ai.railgrid.ai
+          kind: EndpointSlice
+          name: agents
   # The chat verbs, the assistant engine's: sessions, their transcript and
   # journal, turns, and the answers to what a turn waits on.
   - group: agents.ai.railgrid.ai

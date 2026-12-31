@@ -52,6 +52,7 @@ import (
 	"github.com/railgrid/railgrid/pkg/addons/ai/skills"
 	appsbackend "github.com/railgrid/railgrid/pkg/addons/apps/backend"
 	"github.com/railgrid/railgrid/pkg/addons/sdk/module"
+	"github.com/railgrid/railgrid/pkg/addons/sdk/presence"
 	"github.com/railgrid/railgrid/pkg/addons/sdk/readtools"
 	"github.com/railgrid/railgrid/pkg/addons/sdk/virtualworkspace"
 	"github.com/railgrid/railgrid/pkg/addons/sdk/vwhealth"
@@ -111,6 +112,13 @@ func (Agents) Start(ctx context.Context, opts module.Options) (mount module.Moun
 		return mount, err
 	}
 	closers = append(closers, func() { _ = own.Close(); _ = turns.Close() })
+
+	var presenceBus presence.Bus
+	if pg, ok := turns.(*assistantpostgres.Store); ok {
+		presenceBus = pg.PresenceBus()
+	}
+	presenceHub := presence.NewHub(presenceBus)
+	closers = append(closers, presenceHub.Close)
 
 	// The add-on's reach into the workspaces that bound it, as itself, from
 	// every replica: the verbs and the public listener act through it, and
@@ -230,6 +238,8 @@ func (Agents) Start(ctx context.Context, opts module.Options) (mount module.Moun
 				Engine:             eng,
 				Subagents:          eng,
 				PullRequests:       eng,
+				Presence:           presenceHub,
+				ShutdownCtx:        ctx,
 				PublicURL:          publicURL,
 				Key:                key,
 				Attachments:        files,

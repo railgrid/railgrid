@@ -55,7 +55,7 @@ test('Violet Circuit tokens and railgrid-ui.css v81 craft styles are aligned', a
   ])
   assert.match(mainCSS, /--color-text-secondary:\s*#a7a9c2;/)
   assert.match(mainCSS, /--color-text-secondary:\s*#454866;/)
-  assert.match(uiCSS, /--railgrid-ui-core-version:\s*82;/)
+  assert.match(uiCSS, /--railgrid-ui-core-version:\s*83;/)
   assert.match(uiCSS, /\.k-table__controls-start/)
   assert.match(uiCSS, /\.k-table__selection-count\s*\{[\s\S]*?font-size:\s*12px;/)
   assert.match(uiCSS, /\.k-table__row--selected\s*>\s*td:first-child\s*\{[^}]*inset 2px 0 0/)

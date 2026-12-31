@@ -28,7 +28,7 @@
   --railgrid-ui-canonical: 1;
   /* This marker covers the core PortalKit recipes only. It advances when a
    * core primitive changes, independently from optional AgentKit recipes. */
-  --railgrid-ui-core-version: 82;
+  --railgrid-ui-core-version: 83;
   --k-toast-top-offset: 16px;
   --k-toast-right-offset: 16px;
   /* Shared stacking contract: menus sit above page content, fullscreen
@@ -5451,4 +5451,215 @@ html.light .shell-nav-active {
   border: 0;
   display: block;
   background: var(--bg-surface-elevated, var(--color-surface-raised));
+}
+
+/* ── Anchored Popover Surface ─────────────────────────────────────────────
+ * Shared surface for teleported non-menu popovers (e.g. PresenceStack).
+ * Supports both host `html.light` and add-on `[data-theme="light"|"dark"]`. */
+.k-popover {
+  box-sizing: border-box;
+  z-index: var(--k-layer-menu, 1000);
+  min-inline-size: 200px;
+  padding: 8px;
+  overflow-y: auto;
+  border: 1px solid var(--color-border-default, rgba(255, 255, 255, 0.11));
+  border-radius: 6px;
+  background: var(--color-surface-raised, #111320);
+  color: var(--color-text-primary, #e9e9f2);
+  box-shadow: 0 12px 30px color-mix(in srgb, var(--color-surface, #0a0b12) 64%, transparent);
+}
+.k-popover:focus:not(:focus-visible) {
+  outline: none;
+}
+html.light .k-popover:not([data-theme="dark"]),
+.k-popover[data-theme="light"] {
+  --color-surface: #f1f1f6;
+  --color-surface-raised: #ffffff;
+  --color-surface-overlay: #eaeaf2;
+  --color-surface-hover: #e3e3ee;
+  --color-border-default: #dfdeeb;
+  --color-text-primary: #14152a;
+  --color-text-secondary: #454866;
+  --color-text-muted: #60637b;
+  border-color: var(--color-border-default);
+  background: var(--color-surface-raised);
+  color: var(--color-text-primary);
+  box-shadow: 0 10px 26px color-mix(in srgb, var(--color-text-primary) 14%, transparent);
+}
+.k-popover[data-theme="dark"] {
+  --color-surface: #0a0b12;
+  --color-surface-raised: #111320;
+  --color-surface-overlay: #171927;
+  --color-surface-hover: #1e2033;
+  --color-border-default: rgba(255, 255, 255, 0.11);
+  --color-text-primary: #e9e9f2;
+  --color-text-secondary: #a7a9c2;
+  --color-text-muted: #8587a1;
+  border-color: var(--color-border-default);
+  background: var(--color-surface-raised);
+  color: var(--color-text-primary);
+  box-shadow: 0 12px 30px color-mix(in srgb, var(--color-surface) 64%, transparent);
+}
+
+/* ── Presence Stack ───────────────────────────────────────────────────────
+ * Shared live-viewer stack for console views and custom-element add-ons. */
+.k-presence {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+}
+.k-presence__trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 6px;
+  border: 1px solid transparent;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--color-text-secondary, #a7a9c2);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+.k-presence__trigger--compact {
+  gap: 0;
+  padding: 2px;
+}
+.k-presence__trigger:hover {
+  background: var(--color-surface-hover, #1e2033);
+  color: var(--color-text-primary, #e9e9f2);
+}
+.k-presence__trigger:focus-visible {
+  outline: 2px solid var(--color-accent, #8b6bff);
+  outline-offset: 2px;
+}
+.k-presence--touch .k-presence__trigger {
+  min-inline-size: 44px;
+  min-block-size: 44px;
+  justify-content: center;
+}
+@media (pointer: coarse) {
+  .k-presence__trigger {
+    min-inline-size: 44px;
+    min-block-size: 44px;
+    justify-content: center;
+  }
+}
+.k-presence__avatars {
+  display: inline-flex;
+  align-items: center;
+}
+.k-presence__avatar {
+  box-sizing: border-box;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  border: 2px solid var(--color-surface-raised, #111320);
+  border-radius: 9999px;
+  background: var(--color-accent-subtle, rgba(139, 107, 255, 0.14));
+  color: var(--color-accent-ink, #c2b2ff);
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 1;
+}
+.k-presence__avatar + .k-presence__avatar,
+.k-presence__avatar + .k-presence__overflow {
+  margin-inline-start: -6px;
+}
+.k-presence__avatar--self {
+  background: var(--color-accent, #8b6bff);
+  color: var(--color-on-accent, #0a0b12);
+}
+.k-presence__overflow {
+  box-sizing: border-box;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-inline-size: 22px;
+  block-size: 22px;
+  padding: 0 3px;
+  border: 2px solid var(--color-surface-raised, #111320);
+  border-radius: 9999px;
+  background: var(--color-surface-overlay, #171927);
+  color: var(--color-text-secondary, #a7a9c2);
+  font-family: var(--font-mono, "IBM Plex Mono", ui-monospace, "SF Mono", Menlo, monospace);
+  font-variant-numeric: tabular-nums;
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 1;
+}
+.k-presence__popover {
+  inline-size: 240px;
+}
+.k-presence__heading {
+  margin: 0 0 4px;
+  padding: 0 6px;
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1.3;
+  color: var(--color-text-muted, #8587a1);
+}
+.k-presence__list {
+  display: grid;
+  gap: 2px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.k-presence__row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 4px 6px;
+  border-radius: 4px;
+  font-size: 12px;
+  line-height: 1.35;
+}
+.k-presence__row-btn {
+  inline-size: 100%;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font-family: inherit;
+  font-size: 12px;
+  line-height: 1.35;
+  text-align: start;
+  cursor: pointer;
+}
+.k-presence__row-btn:hover {
+  background: var(--color-surface-hover, #1e2033);
+}
+.k-presence__row-btn:focus-visible {
+  outline: 2px solid var(--color-accent, #8b6bff);
+  outline-offset: 1px;
+}
+.k-presence__identity {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.k-presence__name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.k-presence__dot {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 9999px;
+  background: var(--color-accent, #8b6bff);
+}
+.k-presence__meta {
+  flex: none;
+  font-size: 11px;
+  color: var(--color-text-secondary, #a7a9c2);
+}
+p.k-presence__meta {
+  margin: 0;
+  padding: 4px 6px;
 }

@@ -294,6 +294,7 @@ watch(
 function context(current: number): AddonContext {
   const base = scopePath(`/addons/${AGENTS_ADDON}`)
   const overlayContext: AddonOverlay = {
+    open: panelVisible.value,
     agent: overlay.agent,
     project: activeProjectName.value,
     selectAgent: name => { if (current === epoch) overlay.select(name) },
@@ -448,6 +449,10 @@ watch(panelVisible, visible => {
     void nextTick(() => panel.value?.focus())
   } else {
     stopResize?.()
+    if (element?.railgridContext?.overlay) {
+      const prev = element.railgridContext
+      element.railgridContext = { ...prev, overlay: { ...prev.overlay!, open: false } }
+    }
   }
 })
 

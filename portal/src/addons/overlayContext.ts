@@ -24,6 +24,10 @@ export interface OverlaySessionInfo {
 }
 
 export interface AddonOverlay {
+  // open reports whether the overlay panel is currently visible to the user.
+  // The custom element stays mounted across collapse/reopen, so views use this
+  // to pause ephemeral streams (such as shared-thread viewer presence).
+  open?: boolean
   // agent is the agent the overlay talks to: the person's choice, which the
   // console keeps per workspace in this browser. null until they choose.
   agent: string | null
