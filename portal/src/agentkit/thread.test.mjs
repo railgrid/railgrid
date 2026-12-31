@@ -1620,10 +1620,10 @@ test('AIConversationStatus is retired and all active lifecycle states fold into 
   assert.match(agentChatSrc, /v-if="handoffOptimistic && !turn"/)
   assert.match(agentChatSrc, /<AITurnProgress status="pending" focus="Starting…" :has-details="false" status-announcement="Starting…" \/>/)
 
-  // AITurnProgress pulses focus on pending/running/stopping (not waiting) and announces discrete transitions.
+  // AITurnProgress shimmers focus on pending/running/stopping (not waiting) and announces discrete transitions.
   assert.match(turnProgressSrc, /statusAnnouncement\?: string/)
   assert.match(turnProgressSrc, /const isFocusActive = computed\(\(\) => isAITurnProgressFocusActive\(props\.status\)\)/)
-  assert.match(turnProgressSrc, /:class="\{ 'is-running': isFocusActive \}"/)
+  assert.match(turnProgressSrc, /:class="\{ 'is-running': isFocusActive, 'k-ai-shimmer-text': isFocusActive \}"/)
   assert.match(
     turnProgressSrc,
     /<span v-if="statusAnnouncement" class="k-ai-sr-only" role="status" aria-live="polite" aria-atomic="true">\{\{ statusAnnouncement \}\}<\/span>\s*<span v-else-if="announce" class="k-ai-sr-only" role="status">\{\{ progressLabel \}\}<\/span>/,
