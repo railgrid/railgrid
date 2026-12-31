@@ -39,6 +39,12 @@ const GitHubMCPEndpoint = "https://api.githubcopilot.com/mcp"
 // github: GitHub's MCP server (spec.url, else GitHubMCPEndpoint), using the
 // connection's bearer or OAuth credential and custom headers.
 func ConnectionGitHub(w Workspace, connection string, httpClient *http.Client) Source {
+	return ConnectionGitHubWithSpill(w, connection, httpClient, nil, false)
+}
+
+// ConnectionGitHubWithSpill is ConnectionGitHub with an optional OutputSpiller
+// for oversized text results and deferrable tool-loading flag.
+func ConnectionGitHubWithSpill(w Workspace, connection string, httpClient *http.Client, spill OutputSpiller, deferrable bool) Source {
 	return SourceFunc(func(ctx context.Context, turn TurnInfo) (Set, error) {
 		resolved, err := w.ResolveConnection(ctx, connection, aiv1alpha1.ToolConnectionGitHub, turn.Actor)
 		if err != nil {
@@ -53,12 +59,14 @@ func ConnectionGitHub(w Workspace, connection string, httpClient *http.Client) S
 			client = guardedStreamClient(true)
 		}
 		return MCP{
-			Prefix:     connection,
-			Endpoint:   endpoint,
-			Token:      staticToken(resolved.Token),
-			Headers:    resolved.Headers,
-			OAuth:      resolved.Conn.Spec.IsOAuth(),
-			HTTPClient: client,
+			Prefix:      connection,
+			Endpoint:    endpoint,
+			Token:       staticToken(resolved.Token),
+			Headers:     resolved.Headers,
+			OAuth:       resolved.Conn.Spec.IsOAuth(),
+			HTTPClient:  client,
+			SpillOutput: spill,
+			Deferrable:  deferrable,
 		}.Open(ctx, turn)
 	})
 }

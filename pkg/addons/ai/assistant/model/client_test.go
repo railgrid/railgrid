@@ -477,3 +477,408 @@ func TestGoogleNilIndexStreamingAndFirstParallelFallback(t *testing.T) {
 		t.Fatalf("parallel fallback mismatch: tc0=%v tc1=%v", tcs[0], tcs[1])
 	}
 }
+
+func TestResponsesPromptCaching(t *testing.T) {
+	f := &fake{replies: []func(http.ResponseWriter){sse(
+		`{"type":"response.output_text.delta","delta":"cached"}`,
+		`{"type":"response.completed","response":{"usage":{"input_tokens":1000,"output_tokens":100,"input_tokens_details":{"cached_tokens":600}}}}`,
+	)}}
+	s := settings("gpt-5", serve(t, f), aiv1alpha1.ModelWireResponses)
+	s.Type = aiv1alpha1.ModelProviderOpenAI
+	s.InputPerMillion, s.OutputPerMillion = "2", "10"
+	c, err := New([]resolve.Settings{s}, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := request()
+	req.DynamicSystem = []string{"turn-context"}
+	req.CacheKey = "session-abc"
+	resp, err := c.Stream(context.Background(), req, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body := f.bodies[0]
+	if body["prompt_cache_key"] != "session-abc" || body["instructions"] != "be brief" {
+		t.Fatalf("body = %v", body)
+	}
+	inputItems := body["input"].([]any)
+	lastInput := inputItems[len(inputItems)-1].(map[string]any)
+	if lastInput["role"] != "user" || lastInput["content"] != "<turn_context>\nturn-context\n</turn_context>" {
+		t.Fatalf("trailing turn context = %v", lastInput)
+	}
+	// Changing DynamicSystem leaves instructions and prior input byte-identical.
+	req2 := req
+	req2.DynamicSystem = []string{"turn-context-2"}
+	b1, _ := json.Marshal(responsesBody(s, req).Input[:len(responsesBody(s, req).Input)-1])
+	b2, _ := json.Marshal(responsesBody(s, req2).Input[:len(responsesBody(s, req2).Input)-1])
+	if string(b1) != string(b2) || responsesBody(s, req).Instructions != responsesBody(s, req2).Instructions {
+		t.Fatalf("responses prefix changed when DynamicSystem changed")
+	}
+	// gpt-5: uncached=400, cached=600 at 1/10 => billed input = 400 + 60 = 460.
+	// 460 * 2 + 100 * 10 = 920 + 1000 = 1920 micro-dollars.
+	wantUsage := assistant.Usage{
+		InputTokens:     1000,
+		OutputTokens:    100,
+		CacheReadTokens: 600,
+		USDMicros:       1920,
+		Completeness:    assistant.UsageComplete,
+		CostBasis:       assistant.CostCatalogEstimate,
+	}
+	if resp.Usage != wantUsage {
+		t.Fatalf("usage = %+v, want %+v", resp.Usage, wantUsage)
+	}
+
+	// Empty CacheKey omits prompt_cache_key.
+	reqNoKey := responsesBody(s, Request{System: []string{"s"}})
+	raw, _ := json.Marshal(reqNoKey)
+	if strings.Contains(string(raw), "prompt_cache_key") {
+		t.Fatalf("expected prompt_cache_key to be omitted, got %s", raw)
+	}
+}
+
+func assertNoConsecutiveUsers(t *testing.T, msgs []chatMessage) {
+	t.Helper()
+	for i := 1; i < len(msgs); i++ {
+		if msgs[i-1].Role == "user" && msgs[i].Role == "user" {
+			t.Fatalf("consecutive user messages at %d and %d: %+v", i-1, i, msgs)
+		}
+	}
+}
+
+func TestChatPromptCaching(t *testing.T) {
+	f := &fake{replies: []func(http.ResponseWriter){
+		sse(
+			`{"choices":[{"delta":{"content":"hi"}}]}`,
+			`{"choices":[],"usage":{"prompt_tokens":1000,"completion_tokens":50,"prompt_tokens_details":{"cached_tokens":400}}}`,
+			`[DONE]`,
+		),
+		sse(
+			`{"choices":[{"delta":{"content":"again"}}]}`,
+			`{"choices":[],"usage":{"prompt_tokens":1000,"completion_tokens":50,"prompt_tokens_details":{"cached_tokens":400}}}`,
+			`{"choices":[],"usage":{"prompt_tokens":1000,"completion_tokens":60}}`,
+			`[DONE]`,
+		),
+	}}
+	s := googleSettings("gemini-2.5", serve(t, f))
+	s.InputPerMillion, s.OutputPerMillion = "4", "10"
+	c, err := New([]resolve.Settings{s}, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := request()
+	req.DynamicSystem = []string{"dynamic-part"}
+	resp, err := c.Stream(context.Background(), req, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	msgs := f.bodies[0]["messages"].([]any)
+	if len(msgs) != 2 {
+		t.Fatalf("messages = %v, want 2 (system + merged user)", msgs)
+	}
+	sysMsg := msgs[0].(map[string]any)
+	if sysMsg["role"] != "system" || sysMsg["content"] != "be brief" {
+		t.Fatalf("system message = %v", sysMsg)
+	}
+	lastMsg := msgs[len(msgs)-1].(map[string]any)
+	if lastMsg["role"] != "user" || lastMsg["content"] != "hi\n\n<turn_context>\ndynamic-part\n</turn_context>" {
+		t.Fatalf("merged trailing user message = %v", lastMsg)
+	}
+	// Changing DynamicSystem leaves system and prior messages byte-identical.
+	req2 := req
+	req2.DynamicSystem = []string{"dynamic-part-2"}
+	body1, body2 := chatBody(s, req), chatBody(s, req2)
+	assertNoConsecutiveUsers(t, body1.Messages)
+	assertNoConsecutiveUsers(t, body2.Messages)
+	cm1, _ := json.Marshal(body1.Messages[:len(body1.Messages)-1])
+	cm2, _ := json.Marshal(body2.Messages[:len(body2.Messages)-1])
+	if string(cm1) != string(cm2) {
+		t.Fatalf("chat prefix changed when DynamicSystem changed")
+	}
+	// gemini-2.5: uncached=600, cached=400 at 1/10 => billed input = 600 + 40 = 640.
+	// 640 * 4 + 50 * 10 = 2560 + 500 = 3060 micro-dollars.
+	wantUsage := assistant.Usage{
+		InputTokens:     1000,
+		OutputTokens:    50,
+		CacheReadTokens: 400,
+		USDMicros:       3060,
+		Completeness:    assistant.UsageComplete,
+		CostBasis:       assistant.CostCatalogEstimate,
+	}
+	if resp.Usage != wantUsage {
+		t.Fatalf("usage = %+v, want %+v", resp.Usage, wantUsage)
+	}
+
+	// A later usage chunk omitting prompt_tokens_details resets cache.read to 0.
+	resp2, err := c.Stream(context.Background(), req, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp2.Usage.CacheReadTokens != 0 || resp2.Usage.OutputTokens != 60 {
+		t.Fatalf("usage after chunk omitting prompt_tokens_details = %+v, want CacheReadTokens=0 OutputTokens=60", resp2.Usage)
+	}
+
+	// Multipart user message with image merges <turn_context> into parts.
+	imgReq := Request{
+		System:        []string{"sys"},
+		DynamicSystem: []string{"ctx"},
+		Messages: []runtime.Message{
+			{Role: runtime.RoleUser, Content: "see", Images: []runtime.Image{{MediaType: "image/png", Data: []byte("png")}}},
+		},
+	}
+	imgBody := chatBody(s, imgReq)
+	assertNoConsecutiveUsers(t, imgBody.Messages)
+	if len(imgBody.Messages) != 2 {
+		t.Fatalf("img messages len = %d, want 2", len(imgBody.Messages))
+	}
+	parts, ok := imgBody.Messages[1].Content.([]any)
+	if !ok || len(parts) != 3 {
+		t.Fatalf("img parts = %#v, want 3 parts", imgBody.Messages[1].Content)
+	}
+	if last, ok := parts[2].(map[string]string); !ok || last["type"] != "text" || last["text"] != "<turn_context>\nctx\n</turn_context>" {
+		t.Fatalf("last img part = %#v", parts[2])
+	}
+
+	// Empty trailing user message sets <turn_context> directly without leading blank lines.
+	emptyUserBody := chatBody(s, Request{
+		DynamicSystem: []string{"ctx"},
+		Messages:      []runtime.Message{{Role: runtime.RoleUser, Content: ""}},
+	})
+	assertNoConsecutiveUsers(t, emptyUserBody.Messages)
+	if got := *emptyUserBody.Messages[0].Content.(*string); got != "<turn_context>\nctx\n</turn_context>" {
+		t.Fatalf("empty user merged content = %q", got)
+	}
+
+	// Tool image message (trailing user []any) merges <turn_context> into parts.
+	toolImgReq := Request{
+		System:        []string{"sys"},
+		DynamicSystem: []string{"ctx"},
+		Messages: []runtime.Message{
+			{Role: runtime.RoleUser, Content: "go"},
+			{Role: runtime.RoleAssistant, ToolCalls: []runtime.ToolCall{{ID: "c1", Name: "shot", Arguments: "{}"}}},
+			{Role: runtime.RoleTool, ToolCallID: "c1", Name: "shot", Content: "ok", Images: []runtime.Image{{MediaType: "image/png", Data: []byte("png")}}},
+		},
+	}
+	toolImgBody := chatBody(s, toolImgReq)
+	assertNoConsecutiveUsers(t, toolImgBody.Messages)
+	if len(toolImgBody.Messages) != 5 {
+		t.Fatalf("toolImg messages len = %d, want 5: %+v", len(toolImgBody.Messages), toolImgBody.Messages)
+	}
+	toolImgParts, ok := toolImgBody.Messages[4].Content.([]any)
+	if !ok || len(toolImgParts) != 3 {
+		t.Fatalf("toolImg parts = %#v, want 3", toolImgBody.Messages[4].Content)
+	}
+	if last, ok := toolImgParts[2].(map[string]string); !ok || last["text"] != "<turn_context>\nctx\n</turn_context>" {
+		t.Fatalf("last toolImg part = %#v", toolImgParts[2])
+	}
+
+	// Plain tool result (no images) still appends a separate user <turn_context> message
+	// and leaves prior turns byte-identical when DynamicSystem changes.
+	toolReq := Request{
+		System:        []string{"sys"},
+		DynamicSystem: []string{"ctx-1"},
+		Messages: []runtime.Message{
+			{Role: runtime.RoleUser, Content: "go"},
+			{Role: runtime.RoleAssistant, ToolCalls: []runtime.ToolCall{{ID: "c1", Name: "look", Arguments: "{}"}}},
+			{Role: runtime.RoleTool, ToolCallID: "c1", Name: "look", Content: "ok"},
+		},
+	}
+	toolReq2 := toolReq
+	toolReq2.DynamicSystem = []string{"ctx-2"}
+	tb1, tb2 := chatBody(s, toolReq), chatBody(s, toolReq2)
+	assertNoConsecutiveUsers(t, tb1.Messages)
+	if len(tb1.Messages) != 5 || tb1.Messages[3].Role != "tool" || tb1.Messages[4].Role != "user" {
+		t.Fatalf("tool messages = %+v", tb1.Messages)
+	}
+	if got := *tb1.Messages[4].Content.(*string); got != "<turn_context>\nctx-1\n</turn_context>" {
+		t.Fatalf("tool turn context = %q", got)
+	}
+	tRaw1, _ := json.Marshal(tb1.Messages[:4])
+	tRaw2, _ := json.Marshal(tb2.Messages[:4])
+	if string(tRaw1) != string(tRaw2) {
+		t.Fatalf("tool prefix changed when DynamicSystem changed")
+	}
+}
+
+func TestPrice(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		settings  resolve.Settings
+		usage     assistant.Usage
+		cache     cacheTokens
+		wantRead  int64
+		wantWrite int64
+		wantMicro int64
+		wantBasis assistant.CostBasis
+	}{
+		{
+			name:      "anthropic wire read 1/10 write 5/4",
+			settings:  resolve.Settings{Wire: aiv1alpha1.ModelWireMessages, InputPerMillion: "10", OutputPerMillion: "20"},
+			usage:     assistant.Usage{InputTokens: 1000, OutputTokens: 100, Completeness: assistant.UsageComplete},
+			cache:     cacheTokens{read: 500, write: 200},
+			wantRead:  500,
+			wantWrite: 200,
+			wantMicro: 10*(300+50+250) + 20*100,
+			wantBasis: assistant.CostCatalogEstimate,
+		},
+		{
+			name:      "anthropic provider type read 1/10 write 5/4",
+			settings:  resolve.Settings{Type: aiv1alpha1.ModelProviderAnthropic, InputPerMillion: "10", OutputPerMillion: "0"},
+			usage:     assistant.Usage{InputTokens: 1000, Completeness: assistant.UsageComplete},
+			cache:     cacheTokens{read: 400, write: 400},
+			wantRead:  400,
+			wantWrite: 400,
+			wantMicro: 10 * (200 + 40 + 500),
+			wantBasis: assistant.CostCatalogEstimate,
+		},
+		{
+			name:      "gpt-5 read 1/10 write 1",
+			settings:  resolve.Settings{Type: aiv1alpha1.ModelProviderOpenAI, Wire: aiv1alpha1.ModelWireResponses, ModelID: "gpt-5-2025-08-07", InputPerMillion: "10", OutputPerMillion: "20"},
+			usage:     assistant.Usage{InputTokens: 1000, OutputTokens: 10, Completeness: assistant.UsageComplete},
+			cache:     cacheTokens{read: 600, write: 100},
+			wantRead:  600,
+			wantWrite: 100,
+			wantMicro: 10*(300+60+100) + 20*10,
+			wantBasis: assistant.CostCatalogEstimate,
+		},
+		{
+			name:      "multi-slash gpt-5 read 1/10 write 1",
+			settings:  resolve.Settings{Type: aiv1alpha1.ModelProviderOpenAICompatible, Wire: aiv1alpha1.ModelWireChat, ModelID: "openrouter/openai/gpt-5.1", InputPerMillion: "10", OutputPerMillion: "0"},
+			usage:     assistant.Usage{InputTokens: 1000, Completeness: assistant.UsageComplete},
+			cache:     cacheTokens{read: 500, write: 0},
+			wantRead:  500,
+			wantWrite: 0,
+			wantMicro: 10 * (500 + 50),
+			wantBasis: assistant.CostCatalogEstimate,
+		},
+		{
+			name:      "gpt-4.1 read 1/4 write 1",
+			settings:  resolve.Settings{Type: aiv1alpha1.ModelProviderOpenAI, Wire: aiv1alpha1.ModelWireResponses, ModelID: "gpt-4.1-mini", InputPerMillion: "4", OutputPerMillion: "0"},
+			usage:     assistant.Usage{InputTokens: 1000, Completeness: assistant.UsageComplete},
+			cache:     cacheTokens{read: 400, write: 0},
+			wantRead:  400,
+			wantWrite: 0,
+			wantMicro: 4 * (600 + 100),
+			wantBasis: assistant.CostCatalogEstimate,
+		},
+		{
+			name:      "o3 read 1/4 write 1",
+			settings:  resolve.Settings{Type: aiv1alpha1.ModelProviderOpenAI, Wire: aiv1alpha1.ModelWireResponses, ModelID: "o3", InputPerMillion: "4", OutputPerMillion: "0"},
+			usage:     assistant.Usage{InputTokens: 1000, Completeness: assistant.UsageComplete},
+			cache:     cacheTokens{read: 400, write: 0},
+			wantRead:  400,
+			wantWrite: 0,
+			wantMicro: 4 * (600 + 100),
+			wantBasis: assistant.CostCatalogEstimate,
+		},
+		{
+			name:      "o4-mini read 1/4 write 1",
+			settings:  resolve.Settings{Type: aiv1alpha1.ModelProviderOpenAI, Wire: aiv1alpha1.ModelWireResponses, ModelID: "o4-mini-2025-04-16", InputPerMillion: "4", OutputPerMillion: "0"},
+			usage:     assistant.Usage{InputTokens: 1000, Completeness: assistant.UsageComplete},
+			cache:     cacheTokens{read: 400, write: 0},
+			wantRead:  400,
+			wantWrite: 0,
+			wantMicro: 4 * (600 + 100),
+			wantBasis: assistant.CostCatalogEstimate,
+		},
+		{
+			name:      "o3-mini read 1/2 write 1",
+			settings:  resolve.Settings{Type: aiv1alpha1.ModelProviderOpenAI, Wire: aiv1alpha1.ModelWireResponses, ModelID: "o3-mini-2025-01-31", InputPerMillion: "2", OutputPerMillion: "0"},
+			usage:     assistant.Usage{InputTokens: 1000, Completeness: assistant.UsageComplete},
+			cache:     cacheTokens{read: 600, write: 0},
+			wantRead:  600,
+			wantWrite: 0,
+			wantMicro: 2 * (400 + 300),
+			wantBasis: assistant.CostCatalogEstimate,
+		},
+		{
+			name:      "gpt-4o read 1/2 write 1",
+			settings:  resolve.Settings{Type: aiv1alpha1.ModelProviderOpenAI, Wire: aiv1alpha1.ModelWireResponses, ModelID: "gpt-4o", InputPerMillion: "2", OutputPerMillion: "10"},
+			usage:     assistant.Usage{InputTokens: 1000, OutputTokens: 10, Completeness: assistant.UsageComplete},
+			cache:     cacheTokens{read: 600, write: 100},
+			wantRead:  600,
+			wantWrite: 100,
+			wantMicro: 2*(300+300+100) + 10*10,
+			wantBasis: assistant.CostCatalogEstimate,
+		},
+		{
+			name:      "gemini-2.5 read 1/10 write 1",
+			settings:  resolve.Settings{Type: aiv1alpha1.ModelProviderGoogle, ModelID: "gemini-2.5-pro", InputPerMillion: "10", OutputPerMillion: "8"},
+			usage:     assistant.Usage{InputTokens: 1000, OutputTokens: 50, Completeness: assistant.UsageComplete},
+			cache:     cacheTokens{read: 400, write: 200},
+			wantRead:  400,
+			wantWrite: 200,
+			wantMicro: 10*(400+40+200) + 8*50,
+			wantBasis: assistant.CostCatalogEstimate,
+		},
+		{
+			name:      "gemini-3 read 1/10 write 1",
+			settings:  resolve.Settings{Type: aiv1alpha1.ModelProviderGoogle, ModelID: "vertex/publishers/google/models/gemini-3-flash", InputPerMillion: "10", OutputPerMillion: "0"},
+			usage:     assistant.Usage{InputTokens: 1000, Completeness: assistant.UsageComplete},
+			cache:     cacheTokens{read: 500, write: 0},
+			wantRead:  500,
+			wantWrite: 0,
+			wantMicro: 10 * (500 + 50),
+			wantBasis: assistant.CostCatalogEstimate,
+		},
+		{
+			name:      "gemini-2.0 read 1/4 write 1",
+			settings:  resolve.Settings{Type: aiv1alpha1.ModelProviderGoogle, ModelID: "gemini-2.0-flash", InputPerMillion: "4", OutputPerMillion: "8"},
+			usage:     assistant.Usage{InputTokens: 1000, OutputTokens: 50, Completeness: assistant.UsageComplete},
+			cache:     cacheTokens{read: 400, write: 200},
+			wantRead:  400,
+			wantWrite: 200,
+			wantMicro: 4*(400+100+200) + 8*50,
+			wantBasis: assistant.CostCatalogEstimate,
+		},
+		{
+			name:      "other provider read 1/2 write 1",
+			settings:  resolve.Settings{Type: aiv1alpha1.ModelProviderOpenAICompatible, Wire: aiv1alpha1.ModelWireChat, ModelID: "llama-3.3", InputPerMillion: "2", OutputPerMillion: "0"},
+			usage:     assistant.Usage{InputTokens: 1000, Completeness: assistant.UsageComplete},
+			cache:     cacheTokens{read: 500, write: 0},
+			wantRead:  500,
+			wantWrite: 0,
+			wantMicro: 2 * (500 + 250),
+			wantBasis: assistant.CostCatalogEstimate,
+		},
+		{
+			name:      "negative uncached clamped to zero",
+			settings:  resolve.Settings{Type: aiv1alpha1.ModelProviderOpenAI, ModelID: "gpt-4o", InputPerMillion: "2", OutputPerMillion: "0"},
+			usage:     assistant.Usage{InputTokens: 100, Completeness: assistant.UsageComplete},
+			cache:     cacheTokens{read: 120, write: 40},
+			wantRead:  120,
+			wantWrite: 40,
+			wantMicro: 2 * (0 + 60 + 40),
+			wantBasis: assistant.CostCatalogEstimate,
+		},
+		{
+			name:      "negative cache counts clamped to zero",
+			settings:  resolve.Settings{Type: aiv1alpha1.ModelProviderOpenAI, ModelID: "gpt-5", InputPerMillion: "2", OutputPerMillion: "0"},
+			usage:     assistant.Usage{InputTokens: 100, Completeness: assistant.UsageComplete},
+			cache:     cacheTokens{read: -50, write: -20},
+			wantRead:  0,
+			wantWrite: 0,
+			wantMicro: 2 * 100,
+			wantBasis: assistant.CostCatalogEstimate,
+		},
+		{
+			name:      "records cache counts even when cost unavailable",
+			settings:  resolve.Settings{Type: aiv1alpha1.ModelProviderOpenAI},
+			usage:     assistant.Usage{InputTokens: 100, Completeness: assistant.UsageUnavailable},
+			cache:     cacheTokens{read: 30, write: 10},
+			wantRead:  30,
+			wantWrite: 10,
+			wantMicro: 0,
+			wantBasis: assistant.CostUnavailable,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := price(tc.usage, tc.cache, tc.settings)
+			if got.CacheReadTokens != tc.wantRead || got.CacheWriteTokens != tc.wantWrite {
+				t.Fatalf("cache counts = (%d, %d), want (%d, %d)", got.CacheReadTokens, got.CacheWriteTokens, tc.wantRead, tc.wantWrite)
+			}
+			if got.USDMicros != tc.wantMicro || got.CostBasis != tc.wantBasis {
+				t.Fatalf("price = (%d, %q), want (%d, %q)", got.USDMicros, got.CostBasis, tc.wantMicro, tc.wantBasis)
+			}
+		})
+	}
+}

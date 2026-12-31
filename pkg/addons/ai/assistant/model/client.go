@@ -45,8 +45,14 @@ import (
 
 // Request is one model request.
 type Request struct {
-	// System is the system prompt in parts, joined with blank lines.
-	System   []string
+	// System is the static system prompt in parts, joined with blank lines.
+	System []string
+	// DynamicSystem is volatile per-turn system prompt parts placed after
+	// System so providers can cache the static prefix.
+	DynamicSystem []string
+	// CacheKey is an opaque session-scoped routing hint for prompt caching
+	// (e.g. OpenAI's prompt_cache_key).
+	CacheKey string
 	Messages []runtime.Message
 	Tools    []ToolSpec
 	// MaxOutputTokens caps the response; 0 is the model's own cap, or the
@@ -234,21 +240,62 @@ func withCap(req Request, s resolve.Settings) Request {
 	return req
 }
 
+func hasModelFamily(id, fam string) bool {
+	return id == fam || strings.HasPrefix(id, fam+"-") || strings.HasPrefix(id, fam+".")
+}
+
+// cacheReadRate returns the prompt-cache read price multiplier (num/den) for s.
+func cacheReadRate(s resolve.Settings) (num, den int64) {
+	id := strings.ToLower(strings.TrimSpace(s.ModelID))
+	if i := strings.LastIndex(id, "/"); i >= 0 {
+		id = id[i+1:]
+	}
+	switch {
+	case s.Wire == aiv1alpha1.ModelWireMessages || s.Type == aiv1alpha1.ModelProviderAnthropic:
+		return 1, 10
+	case hasModelFamily(id, "gpt-5"):
+		return 1, 10
+	case hasModelFamily(id, "gemini-2.5"), hasModelFamily(id, "gemini-3"), hasModelFamily(id, "gemini-4"):
+		return 1, 10
+	case hasModelFamily(id, "gpt-4.1"),
+		hasModelFamily(id, "o3") && !hasModelFamily(id, "o3-mini"),
+		hasModelFamily(id, "o4-mini"),
+		s.Type == aiv1alpha1.ModelProviderGoogle:
+		return 1, 4
+	default:
+		return 1, 2
+	}
+}
+
 // price fills the cost of u at the model's price. Tokens times dollars per
 // million tokens is exactly micro-dollars, computed in rationals so a price
-// string never passes through a float. Of the input, cache reads cost a tenth
-// of the input price and cache writes a quarter more, as Anthropic bills
-// them; the Model states one input price only.
+// string never passes through a float. Cache read and write counts are clamped
+// at zero and always recorded on u. Of the input, uncached tokens are clamped
+// at zero. Cache write surcharges apply to Anthropic (5/4); other providers
+// charge writes at 1. Cache read multipliers follow cacheReadRate: Anthropic,
+// gpt-5, and gemini-2.5/3/4 bill reads at 1/10; gpt-4.1, o3 (except o3-mini),
+// o4-mini, and older Google models bill reads at 1/4; everything else (such as
+// gpt-4o and o3-mini) bills reads at 1/2.
 func price(u assistant.Usage, cache cacheTokens, s resolve.Settings) assistant.Usage {
+	cache.read = max(cache.read, 0)
+	cache.write = max(cache.write, 0)
+	u.CacheReadTokens = cache.read
+	u.CacheWriteTokens = cache.write
 	in, inOK := new(big.Rat).SetString(strings.TrimSpace(s.InputPerMillion))
 	out, outOK := new(big.Rat).SetString(strings.TrimSpace(s.OutputPerMillion))
 	if u.Completeness == assistant.UsageUnavailable || !inOK || !outOK {
 		u.CostBasis = assistant.CostUnavailable
 		return u
 	}
-	billed := new(big.Rat).SetInt64(u.InputTokens - cache.read - cache.write)
-	billed.Add(billed, big.NewRat(cache.read, 10))
-	billed.Add(billed, big.NewRat(cache.write*5, 4))
+	uncached := max(u.InputTokens-cache.read-cache.write, 0)
+	billed := new(big.Rat).SetInt64(uncached)
+	readNum, readDen := cacheReadRate(s)
+	billed.Add(billed, big.NewRat(cache.read*readNum, readDen))
+	if s.Wire == aiv1alpha1.ModelWireMessages || s.Type == aiv1alpha1.ModelProviderAnthropic {
+		billed.Add(billed, big.NewRat(cache.write*5, 4))
+	} else {
+		billed.Add(billed, new(big.Rat).SetInt64(cache.write))
+	}
 	total := new(big.Rat).Mul(in, billed)
 	total.Add(total, new(big.Rat).Mul(out, new(big.Rat).SetInt64(u.OutputTokens)))
 	micros := new(big.Int).Quo(total.Num(), total.Denom())
@@ -265,6 +312,16 @@ func systemText(parts []string) string {
 		}
 	}
 	return strings.Join(kept, "\n\n")
+}
+
+// turnContextText wraps volatile per-turn instructions so they can be
+// appended after the cacheable conversation prefix on every wire protocol.
+func turnContextText(parts []string) string {
+	text := systemText(parts)
+	if text == "" {
+		return ""
+	}
+	return "<turn_context>\n" + text + "\n</turn_context>"
 }
 
 // bearer authenticates a request the way every supported provider's

@@ -276,13 +276,17 @@ func TestAdapterPrepareIncludesAnnotationPrompt(t *testing.T) {
 		t.Fatalf("prepare: %v", err)
 	}
 	system := strings.Join(plan.System, "\n")
+	turnSystem := strings.Join(plan.TurnSystem, "\n")
 	for _, want := range []string{
 		`<user_annotation_instruction id="ann-1">`,
 		"<untrusted_preview_annotation>",
 		`The message's image attachment "att-crop" is a picture of the element`,
 	} {
-		if !strings.Contains(system, want) {
-			t.Errorf("prepare system prompt missing %q:\n%s", want, system)
+		if strings.Contains(system, want) {
+			t.Errorf("prepare session-invariant system prompt unexpectedly contained %q:\n%s", want, system)
+		}
+		if !strings.Contains(turnSystem, want) {
+			t.Errorf("prepare TurnSystem missing %q:\n%s", want, turnSystem)
 		}
 	}
 }

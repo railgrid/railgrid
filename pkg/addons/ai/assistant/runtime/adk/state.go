@@ -287,6 +287,8 @@ func addUsage(total, u assistant.Usage) assistant.Usage {
 	}
 	total.InputTokens += u.InputTokens
 	total.OutputTokens += u.OutputTokens
+	total.CacheReadTokens += u.CacheReadTokens
+	total.CacheWriteTokens += u.CacheWriteTokens
 	total.USDMicros += u.USDMicros
 	return total
 }

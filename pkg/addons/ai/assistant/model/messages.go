@@ -59,9 +59,21 @@ const (
 	minThinkingOutput = 1024
 )
 
+type cacheControl struct {
+	Type string `json:"type"`
+}
+
+var ephemeralCache = &cacheControl{Type: "ephemeral"}
+
+type systemTextBlock struct {
+	Type         string        `json:"type"`
+	Text         string        `json:"text"`
+	CacheControl *cacheControl `json:"cache_control,omitempty"`
+}
+
 type messagesRequest struct {
 	Model        string            `json:"model"`
-	System       string            `json:"system,omitempty"`
+	System       []systemTextBlock `json:"system,omitempty"`
 	Messages     []messagesMessage `json:"messages"`
 	Tools        []messagesTool    `json:"tools,omitempty"`
 	MaxTokens    int64             `json:"max_tokens"`
@@ -91,20 +103,23 @@ type messagesMessage struct {
 }
 
 type messagesTool struct {
-	Name        string          `json:"name"`
-	Description string          `json:"description,omitempty"`
-	InputSchema json.RawMessage `json:"input_schema"`
+	Name         string          `json:"name"`
+	Description  string          `json:"description,omitempty"`
+	InputSchema  json.RawMessage `json:"input_schema"`
+	CacheControl *cacheControl   `json:"cache_control,omitempty"`
 }
 
 type textBlock struct {
-	Type string `json:"type"`
-	Text string `json:"text"`
+	Type         string        `json:"type"`
+	Text         string        `json:"text"`
+	CacheControl *cacheControl `json:"cache_control,omitempty"`
 }
 
 // imageBlock is an image a user message shows, inline.
 type imageBlock struct {
-	Type   string      `json:"type"`
-	Source imageSource `json:"source"`
+	Type         string        `json:"type"`
+	Source       imageSource   `json:"source"`
+	CacheControl *cacheControl `json:"cache_control,omitempty"`
 }
 
 type imageSource struct {
@@ -114,18 +129,20 @@ type imageSource struct {
 }
 
 type toolUseBlock struct {
-	Type  string          `json:"type"`
-	ID    string          `json:"id"`
-	Name  string          `json:"name"`
-	Input json.RawMessage `json:"input"`
+	Type         string          `json:"type"`
+	ID           string          `json:"id"`
+	Name         string          `json:"name"`
+	Input        json.RawMessage `json:"input"`
+	CacheControl *cacheControl   `json:"cache_control,omitempty"`
 }
 
 // toolResultBlock is a tool's answer. Content is its text, or, when the call
 // showed images, a text block and an image block for each.
 type toolResultBlock struct {
-	Type      string `json:"type"`
-	ToolUseID string `json:"tool_use_id"`
-	Content   any    `json:"content"`
+	Type         string        `json:"type"`
+	ToolUseID    string        `json:"tool_use_id"`
+	Content      any           `json:"content"`
+	CacheControl *cacheControl `json:"cache_control,omitempty"`
 }
 
 // continuation is a Response.Continuation of this wire: the thinking and
@@ -313,11 +330,61 @@ func messagesBody(s resolve.Settings, req Request) (messagesRequest, string, err
 			add("user", blocks...)
 		}
 	}
-	body.System = systemText(system)
+	if staticText := systemText(system); staticText != "" {
+		body.System = append(body.System, systemTextBlock{Type: "text", Text: staticText, CacheControl: ephemeralCache})
+	}
 	for _, t := range req.Tools {
 		body.Tools = append(body.Tools, messagesTool{Name: t.Name, Description: t.Description, InputSchema: t.Schema})
 	}
+	if len(body.Tools) > 0 {
+		body.Tools[len(body.Tools)-1].CacheControl = ephemeralCache
+	}
+	markLastCacheableMessageBlock(body.Messages)
+	if tc := turnContextText(req.DynamicSystem); tc != "" {
+		add("user", textBlock{Type: "text", Text: tc})
+	}
 	return body, beta, nil
+}
+
+// markLastCacheableMessageBlock attaches an ephemeral cache breakpoint to the
+// trailing cacheable content block, skipping raw continuation thinking blocks
+// because Anthropic rejects cache_control on them.
+func markLastCacheableMessageBlock(messages []messagesMessage) {
+	for i := len(messages) - 1; i >= 0; i-- {
+		content := messages[i].Content
+		for j := len(content) - 1; j >= 0; j-- {
+			switch b := content[j].(type) {
+			case textBlock:
+				b.CacheControl = ephemeralCache
+				content[j] = b
+				return
+			case toolResultBlock:
+				switch c := b.Content.(type) {
+				case string:
+					if strings.TrimSpace(c) == "" {
+						continue
+					}
+				case []any:
+					if len(c) == 0 {
+						continue
+					}
+				case nil:
+					continue
+				}
+				b.CacheControl = ephemeralCache
+				content[j] = b
+				return
+			case toolUseBlock:
+				b.CacheControl = ephemeralCache
+				content[j] = b
+				return
+			case imageBlock:
+				b.CacheControl = ephemeralCache
+				content[j] = b
+				return
+			}
+		}
+	}
 }
 
 // toolInput is a call's arguments as the object the API takes: the model's

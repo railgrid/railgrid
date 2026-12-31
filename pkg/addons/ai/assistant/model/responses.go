@@ -44,6 +44,7 @@ type responsesRequest struct {
 	Store           bool              `json:"store"`
 	MaxOutputTokens int64             `json:"max_output_tokens,omitempty"`
 	Reasoning       map[string]string `json:"reasoning,omitempty"`
+	PromptCacheKey  string            `json:"prompt_cache_key,omitempty"`
 }
 
 type responsesItem struct {
@@ -77,8 +78,11 @@ type responsesEvent struct {
 	Response    struct {
 		Error *errorBody `json:"error"`
 		Usage *struct {
-			InputTokens  int64 `json:"input_tokens"`
-			OutputTokens int64 `json:"output_tokens"`
+			InputTokens        int64 `json:"input_tokens"`
+			OutputTokens       int64 `json:"output_tokens"`
+			InputTokensDetails *struct {
+				CachedTokens int64 `json:"cached_tokens"`
+			} `json:"input_tokens_details"`
 		} `json:"usage"`
 	} `json:"response"`
 }
@@ -89,6 +93,7 @@ func responsesBody(s resolve.Settings, req Request) responsesRequest {
 		Instructions:    systemText(req.System),
 		Stream:          true,
 		MaxOutputTokens: req.MaxOutputTokens,
+		PromptCacheKey:  req.CacheKey,
 		Input:           []responsesItem{},
 	}
 	if s.ReasoningEffort != "" {
@@ -137,6 +142,9 @@ func responsesBody(s resolve.Settings, req Request) responsesRequest {
 		}
 	}
 	flush()
+	if tc := turnContextText(req.DynamicSystem); tc != "" {
+		body.Input = append(body.Input, responsesItem{Type: "message", Role: "user", Content: tc})
+	}
 	for _, t := range req.Tools {
 		body.Tools = append(body.Tools, responsesTool{Type: "function", Name: t.Name, Description: t.Description, Parameters: t.Schema})
 	}
@@ -189,6 +197,9 @@ func (responsesWire) call(ctx context.Context, c *http.Client, s resolve.Setting
 		case "response.completed", "response.incomplete":
 			if u := ev.Response.Usage; u != nil {
 				out.Usage.InputTokens, out.Usage.OutputTokens = u.InputTokens, u.OutputTokens
+				if u.InputTokensDetails != nil {
+					out.cache.read = u.InputTokensDetails.CachedTokens
+				}
 				reported = true
 			}
 			done = true

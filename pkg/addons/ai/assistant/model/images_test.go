@@ -73,7 +73,7 @@ func TestImagesOnTheWires(t *testing.T) {
 	messages := encoded(t, body)
 	for _, want := range []string{
 		`{"role":"user","content":[{"type":"image","source":{"type":"base64","media_type":"image/png","data":"` + data + `"}},{"type":"text","text":"what is this?"}]}`,
-		`{"type":"tool_result","tool_use_id":"c1","content":"a cat"}`,
+		`{"type":"tool_result","tool_use_id":"c1","content":"a cat","cache_control":{"type":"ephemeral"}}`,
 	} {
 		if !strings.Contains(messages, want) {
 			t.Errorf("messages body lacks %s:\n%s", want, messages)

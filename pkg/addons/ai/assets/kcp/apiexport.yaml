@@ -54,7 +54,7 @@ spec:
       crd: {}
   - group: ai.railgrid.ai
     name: models
-    schema: v261205-7f985ee35f1.models.ai.railgrid.ai
+    schema: v261231-e5cb7b4f6.models.ai.railgrid.ai
     storage:
       crd: {}
   - group: ai.railgrid.ai

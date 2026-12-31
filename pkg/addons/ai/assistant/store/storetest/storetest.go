@@ -1034,7 +1034,7 @@ func testTurnUpdateCAS(t *testing.T, s store.Store) {
 	next.Status = assistant.TurnRunning
 	next.StartedAt = started
 	next.Checkpoint = json.RawMessage(`{"step":1}`)
-	next.Usage = assistant.Usage{InputTokens: 10, OutputTokens: 5, USDMicros: 1234,
+	next.Usage = assistant.Usage{InputTokens: 10, OutputTokens: 5, CacheReadTokens: 4, CacheWriteTokens: 2, USDMicros: 1234,
 		Completeness: assistant.UsagePartial, CostBasis: assistant.CostCatalogEstimate}
 	running := must(s.UpdateTurn(ctx(t), next))
 	if running.Revision != tr.Revision+1 {

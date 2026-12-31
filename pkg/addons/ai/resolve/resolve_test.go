@@ -282,3 +282,72 @@ func TestProvider(t *testing.T) {
 		}
 	}
 }
+
+func TestDefaultContextWindow(t *testing.T) {
+	tests := []struct {
+		provider aiv1alpha1.ModelProviderType
+		modelID  string
+		want     int64
+	}{
+		{aiv1alpha1.ModelProviderGoogle, "gemini-2.5-pro", 1_000_000},
+		{aiv1alpha1.ModelProviderGoogle, "models/gemini-2.5-flash", 1_000_000},
+		{aiv1alpha1.ModelProviderGoogle, "openrouter/google/gemini-2.5-pro", 1_000_000},
+		{aiv1alpha1.ModelProviderGoogle, "google/gemini-3-pro-preview", 1_000_000},
+		{aiv1alpha1.ModelProviderGoogle, "  Gemini-4-Neon  ", 1_000_000},
+		{aiv1alpha1.ModelProviderAnthropic, "claude-opus-4-6", 200_000},
+		{aiv1alpha1.ModelProviderAnthropic, "anthropic/claude-sonnet-4-5", 200_000},
+		{aiv1alpha1.ModelProviderAnthropic, "claude-haiku-4-5", 200_000},
+		{aiv1alpha1.ModelProviderAnthropic, "claude-opus-5", 200_000},
+		{aiv1alpha1.ModelProviderAnthropic, "claude-sonnet-5", 200_000},
+		{aiv1alpha1.ModelProviderAnthropic, "claude-haiku-5", 200_000},
+		{aiv1alpha1.ModelProviderOpenAI, "gpt-4.1", 1_000_000},
+		{aiv1alpha1.ModelProviderOpenAI, "openai/gpt-4.1-mini", 1_000_000},
+		{aiv1alpha1.ModelProviderOpenAI, "gpt-5", 400_000},
+		{aiv1alpha1.ModelProviderOpenAI, "gpt-5-mini", 400_000},
+		{aiv1alpha1.ModelProviderOpenAI, "gpt-5-chat-latest", 128_000},
+		{aiv1alpha1.ModelProviderOpenAI, "o3-mini", 200_000},
+		{aiv1alpha1.ModelProviderOpenAI, "o4-mini", 200_000},
+		{aiv1alpha1.ModelProviderOpenAI, "openai/o3", 200_000},
+		{aiv1alpha1.ModelProviderOpenAI, "gpt-50", 0},
+		{aiv1alpha1.ModelProviderOpenAI, "o30", 0},
+		{aiv1alpha1.ModelProviderOpenAICompatible, "llama", 0},
+		{aiv1alpha1.ModelProviderOpenAI, "gpt-4o", 0},
+		{aiv1alpha1.ModelProviderGoogle, "gemini-1.5-pro", 0},
+		{aiv1alpha1.ModelProviderAnthropic, "claude-3-5-sonnet", 0},
+		{aiv1alpha1.ModelProviderOpenAICompatible, "", 0},
+	}
+	for _, tc := range tests {
+		if got := DefaultContextWindow(tc.provider, tc.modelID); got != tc.want {
+			t.Errorf("DefaultContextWindow(%q, %q) = %d, want %d", tc.provider, tc.modelID, got, tc.want)
+		}
+	}
+}
+
+func TestModelContextWindowDefaultsAndOverride(t *testing.T) {
+	geminiDefault := model("gem-default", "google", "models/gemini-2.5-pro")
+	geminiOverride := model("gem-override", "google", "gemini-2.5-pro")
+	geminiOverride.Spec.ContextWindow = 123_456
+	claudeDefault := model("claude-default", "anthropic", "claude-sonnet-4-5")
+	customDefault := model("custom-default", "gateway", "my-custom-model")
+
+	c := workspace(
+		provider("google", aiv1alpha1.ModelProviderGoogle, ""), key("google-key", map[string]string{"apiKey": "g"}), geminiDefault, geminiOverride,
+		provider("anthropic", aiv1alpha1.ModelProviderAnthropic, ""), key("anthropic-key", map[string]string{"apiKey": "a"}), claudeDefault,
+		provider("gateway", aiv1alpha1.ModelProviderOpenAICompatible, "http://gw/v1"), key("gateway-key", map[string]string{"apiKey": "gw"}), customDefault,
+	)
+
+	for name, want := range map[string]int64{
+		"gem-default":    1_000_000,
+		"gem-override":   123_456,
+		"claude-default": 200_000,
+		"custom-default": 0,
+	} {
+		got, err := Model(context.Background(), c, name)
+		if err != nil {
+			t.Fatalf("Model(%s) error: %v", name, err)
+		}
+		if got.ContextWindow != want {
+			t.Errorf("Model(%s).ContextWindow = %d, want %d", name, got.ContextWindow, want)
+		}
+	}
+}

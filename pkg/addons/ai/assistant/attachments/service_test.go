@@ -257,3 +257,126 @@ func TestStoreSessionImageAndOpen(t *testing.T) {
 		t.Fatalf("Delete should reject assistant output: %v", err)
 	}
 }
+
+func TestSaveToolOutputAndReadTool(t *testing.T) {
+	ctx := context.Background()
+	s, turns := newService(t)
+	sess1, err := turns.CreateSession(ctx, assistant.Session{Scope: scope, CreatedBy: "alice", Visibility: assistant.VisibilityShared})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sess2, err := turns.CreateSession(ctx, assistant.Session{Scope: scope, CreatedBy: "alice", Visibility: assistant.VisibilityShared})
+	if err != nil {
+		t.Fatal(err)
+	}
+	turn1, _, err := turns.CreateTurn(ctx, assistant.Turn{Cluster: scope.Cluster, SessionID: sess1.ID, Actor: "alice", Status: assistant.TurnQueued})
+	if err != nil {
+		t.Fatal(err)
+	}
+	turn2, _, err := turns.CreateTurn(ctx, assistant.Turn{Cluster: scope.Cluster, SessionID: sess2.ID, Actor: "alice", Status: assistant.TurnQueued})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Forged user uploads claiming the reserved tool-output prefix are rejected.
+	if _, _, err := s.Upload(ctx, scope, "alice", Upload{ID: ToolOutputIDPrefix + "forged", Filename: "out.txt", Data: []byte("hi")}); !errors.Is(err, assistantstore.ErrInvalid) {
+		t.Fatalf("expected reserved prefix refusal, got %v", err)
+	}
+
+	// Invalid UTF-8 bytes are sanitized so read_chat_attachment stays readable.
+	raw := append([]byte("head "), 0xff, 0xfe)
+	raw = append(raw, []byte(" tail\n"+strings.Repeat("line\n", 100))...)
+	if got := SanitizeToolOutputFilename("apps", "exec/development"); got != "apps-development.txt" {
+		t.Fatalf("SanitizeToolOutputFilename(apps, exec/development) = %q, want %q", got, "apps-development.txt")
+	}
+	if got := SanitizeToolOutputFilename("apps", "exec_development"); got != "apps-exec_development.txt" {
+		t.Fatalf("SanitizeToolOutputFilename(apps, exec_development) = %q, want %q", got, "apps-exec_development.txt")
+	}
+	saved, storedBytes, err := s.SaveToolOutput(ctx, scope, sess1.ID, turn1.ID, "../../secret.txt", raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if saved.Filename != "secret.txt" {
+		t.Fatalf("SaveToolOutput filename = %q, want %q", saved.Filename, "secret.txt")
+	}
+	if !strings.HasPrefix(saved.ID, ToolOutputIDPrefix) || saved.CreatedBy != AssistantCreator || saved.SessionID != sess1.ID {
+		t.Fatalf("unexpected saved tool output: %+v", saved)
+	}
+	if storedBytes != int(saved.Size) || storedBytes == 0 {
+		t.Fatalf("unexpected storedBytes=%d size=%d", storedBytes, saved.Size)
+	}
+
+	// Same-session turn (even another actor in the shared session) can read slices.
+	info := tools.TurnInfo{Scope: scope, SessionID: sess1.ID, TurnID: turn1.ID, Actor: "bob"}
+	set, _ := s.ReadTool().Open(ctx, info)
+	read := set.Tools[0]
+	out, err := read.Exec(ctx, json.RawMessage(`{"attachmentID":"`+saved.ID+`","offset":0,"limit":32}`))
+	if err != nil {
+		t.Fatalf("reading spilled tool output failed: %v", err)
+	}
+	var got struct {
+		Content   string `json:"content"`
+		Truncated bool   `json:"truncated"`
+	}
+	if err := json.Unmarshal([]byte(out), &got); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(got.Content, "head \uFFFD tail") || !got.Truncated {
+		t.Fatalf("unexpected slice result: %+v", got)
+	}
+
+	// Different session cannot read the tool output.
+	otherSess := tools.TurnInfo{Scope: scope, SessionID: sess2.ID, TurnID: turn2.ID, Actor: "alice"}
+	set2, _ := s.ReadTool().Open(ctx, otherSess)
+	if _, err := set2.Tools[0].Exec(ctx, json.RawMessage(`{"attachmentID":"`+saved.ID+`"}`)); err == nil {
+		t.Fatal("other session must not read tool output")
+	}
+
+	// Assistant image outputs (out-...) remain unreadable via read_chat_attachment.
+	img, err := s.StoreSessionImage(ctx, scope, sess1.ID, turn1.ID, Upload{Filename: "shot.png", ContentType: "image/png", Data: png})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := read.Exec(ctx, json.RawMessage(`{"attachmentID":"`+img.ID+`"}`)); err == nil {
+		t.Fatal("out- image must not be readable via read_chat_attachment by another actor")
+	}
+
+	// List for alice excludes assistant tool outputs.
+	listed, err := s.List(ctx, scope, "alice", sess1.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, item := range listed {
+		if item.ID == saved.ID {
+			t.Fatalf("List must not expose tool output in user drafts: %+v", item)
+		}
+	}
+
+	// Oversized output > MaxTextBytes is capped cleanly on a UTF-8 rune boundary.
+	oversized := strings.Repeat("é", (MaxTextBytes/2)+50)
+	capped, cappedBytes, err := s.SaveToolOutput(ctx, scope, sess1.ID, turn1.ID, "big.txt", []byte(oversized))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cappedBytes > MaxTextBytes || int(capped.Size) != cappedBytes {
+		t.Fatalf("expected cappedBytes <= %d, got %d (size=%d)", MaxTextBytes, cappedBytes, capped.Size)
+	}
+	data, err := s.Read(ctx, capped)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasSuffix(string(data), "é") {
+		t.Fatalf("capped output did not end on a clean UTF-8 rune boundary")
+	}
+
+	// PurgeScope removes the bound tool output once its session is gone.
+	if err := turns.DeleteSession(ctx, scope, sess1.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.PurgeScope(ctx, scope); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Blobs.Get(ctx, saved.BlobRef); err == nil {
+		t.Fatal("expected PurgeScope to delete swept tool output blob")
+	}
+}

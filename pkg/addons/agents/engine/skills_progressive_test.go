@@ -144,26 +144,41 @@ func TestAdapterPreparePinsSelectsAndShortlistsSkills(t *testing.T) {
 	}
 
 	joined := make([]string, 0, len(opened))
+	joinedTurn := make([]string, 0, len(opened))
 	for _, set := range opened {
 		joined = append(joined, set.Instructions...)
+		joinedTurn = append(joinedTurn, set.TurnInstructions...)
 	}
 	allInstr := strings.Join(joined, "\n")
+	allTurnInstr := strings.Join(joinedTurn, "\n")
 
-	// The Agent's spec.skills are pinned, what the person picked is loaded,
-	// and the page's tags with the Agent's own shortlist the rest.
+	// The Agent's spec.skills and agent-level skillTags stay in session-invariant
+	// Instructions; what the person picked and turn-only page tags go into TurnInstructions.
 	for _, want := range []string{
 		`<pinned_skill id="workspace:deploy"`, "Pinned deploy body.",
-		`<selected_skill id="workspace:tone"`, "Selected tone body.",
 		"- workspace:review (review): Review diffs. [tags: code]",
-		"- workspace:decks (decks): Design decks. [tags: slides]",
 	} {
 		if !strings.Contains(allInstr, want) {
-			t.Errorf("instructions lack %q:\n%s", want, allInstr)
+			t.Errorf("Instructions lack %q:\n%s", want, allInstr)
+		}
+	}
+	for _, want := range []string{
+		`<selected_skill id="workspace:tone"`, "Selected tone body.",
+		"- workspace:decks (decks): Design decks. [tags: slides]",
+	} {
+		if strings.Contains(allInstr, want) {
+			t.Errorf("Instructions unexpectedly carry turn-scoped %q:\n%s", want, allInstr)
+		}
+		if !strings.Contains(allTurnInstr, want) {
+			t.Errorf("TurnInstructions lack %q:\n%s", want, allTurnInstr)
 		}
 	}
 	for _, not := range []string{"Lazy review body.", "Lazy decks body.", "workspace:other", "Other body."} {
 		if strings.Contains(allInstr, not) {
-			t.Errorf("instructions carry %q:\n%s", not, allInstr)
+			t.Errorf("Instructions carry %q:\n%s", not, allInstr)
+		}
+		if strings.Contains(allTurnInstr, not) {
+			t.Errorf("TurnInstructions carry %q:\n%s", not, allTurnInstr)
 		}
 	}
 }

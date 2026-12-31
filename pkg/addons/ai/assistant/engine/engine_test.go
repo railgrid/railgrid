@@ -2325,3 +2325,194 @@ func TestStartTurnWithItemReturnsOpeningUserMessageAndIdempotentReplay(t *testin
 		t.Fatalf("unexpected replay item: %+v (want %+v)", replayItem, item)
 	}
 }
+
+type funcToolSource func(context.Context, tools.TurnInfo) (tools.Set, error)
+
+func (f funcToolSource) Open(ctx context.Context, info tools.TurnInfo) (tools.Set, error) {
+	return f(ctx, info)
+}
+
+func TestRunnerInputConcurrentSourcesPrecedenceAndDedupDropped(t *testing.T) {
+	ctx := context.Background()
+	h := newHarness(t, Policy{})
+	sess, err := h.store.CreateSession(ctx, assistant.Session{
+		Scope:      h.scope,
+		ID:         "s-src-precedence",
+		CreatedBy:  "alice",
+		Visibility: assistant.VisibilityShared,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	turn, _, err := h.store.CreateTurn(ctx, assistant.Turn{
+		ID:        "t-src-precedence",
+		Cluster:   h.scope.Cluster,
+		SessionID: sess.ID,
+		Trigger:   "chat",
+		Status:    assistant.TurnRunning,
+		Actor:     "alice",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := h.a.newRunner(sess, turn)
+	defer r.close()
+
+	src1 := funcToolSource(func(context.Context, tools.TurnInfo) (tools.Set, error) {
+		time.Sleep(40 * time.Millisecond)
+		return tools.Set{
+			Tools: []tools.Tool{{
+				Name:     "shared_tool",
+				Effect:   assistant.ToolRead,
+				Approval: tools.ApprovalNever,
+				Exec:     func(context.Context, json.RawMessage) (string, error) { return "first", nil },
+			}},
+		}, nil
+	})
+	src2 := funcToolSource(func(context.Context, tools.TurnInfo) (tools.Set, error) {
+		return tools.Set{
+			Tools: []tools.Tool{
+				{
+					Name:     "shared_tool",
+					Effect:   assistant.ToolRead,
+					Approval: tools.ApprovalNever,
+					Exec:     func(context.Context, json.RawMessage) (string, error) { return "second", nil },
+				},
+				{
+					Name:     "shared_tool",
+					Effect:   assistant.ToolRead,
+					Approval: tools.ApprovalNever,
+					Exec:     func(context.Context, json.RawMessage) (string, error) { return "second", nil },
+				},
+			},
+		}, nil
+	})
+
+	in, closeSources, err := r.input(ctx, Plan{Sources: []tools.Source{src1, src2}})
+	defer closeSources()
+	if err != nil {
+		t.Fatalf("r.input failed: %v", err)
+	}
+	if len(in.Tools) != 1 || in.Tools[0].Name != "shared_tool" {
+		t.Fatalf("expected 1 shared_tool, got %+v", in.Tools)
+	}
+	callCtx := tools.WithCall(ctx, tools.Call{ID: "call-1", Name: "shared_tool"})
+	got, err := in.Tools[0].Exec(callCtx, json.RawMessage(`{}`))
+	if err != nil || got != "first" {
+		t.Fatalf("shared_tool executed %q (err=%v), want %q", got, err, "first")
+	}
+
+	const wantNotice = "These tools are left out because another tool has their name: shared_tool."
+	found := false
+	for _, s := range in.System {
+		if s == wantNotice {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("expected system prompt to contain %q, got %+v", wantNotice, in.System)
+	}
+}
+
+func TestRunnerInputTurnSystemAndCacheKey(t *testing.T) {
+	ctx := context.Background()
+	h := newHarness(t, Policy{})
+
+	makeRunner := func(cluster, sessionID, turnID string) *runner {
+		scope := h.scope
+		scope.Cluster = cluster
+		sess := assistant.Session{Scope: scope, ID: sessionID, CreatedBy: "alice", Visibility: assistant.VisibilityPrivate}
+		turn := assistant.Turn{ID: turnID, Cluster: cluster, SessionID: sessionID, Trigger: "chat", Status: assistant.TurnRunning, Actor: "alice"}
+		return h.a.newRunner(sess, turn)
+	}
+
+	src1 := funcToolSource(func(context.Context, tools.TurnInfo) (tools.Set, error) {
+		time.Sleep(30 * time.Millisecond)
+		return tools.Set{
+			Instructions:     []string{"src1-static"},
+			TurnInstructions: []string{"src1-turn"},
+		}, nil
+	})
+	src2 := funcToolSource(func(context.Context, tools.TurnInfo) (tools.Set, error) {
+		return tools.Set{
+			Instructions:     []string{"src2-static"},
+			TurnInstructions: []string{"src2-turn"},
+		}, nil
+	})
+
+	planTurnSys := []string{"plan-turn"}
+	plan := Plan{
+		System:     []string{"plan-static"},
+		TurnSystem: planTurnSys,
+		Sources:    []tools.Source{src1, src2},
+	}
+
+	r1 := makeRunner("c1", "sess-a", "turn-1")
+	defer r1.close()
+	in1, close1, err := r1.input(ctx, plan)
+	defer close1()
+	if err != nil {
+		t.Fatalf("r1.input: %v", err)
+	}
+	// Mutate caller slice to verify defensive copy.
+	planTurnSys[0] = "mutated"
+
+	wantSystem := []string{"plan-static", "src1-static", "src2-static"}
+	if strings.Join(in1.System, "|") != strings.Join(wantSystem, "|") {
+		t.Fatalf("in1.System = %v, want %v", in1.System, wantSystem)
+	}
+	wantTurnSystem := []string{"plan-turn", "src1-turn", "src2-turn"}
+	if strings.Join(in1.TurnSystem, "|") != strings.Join(wantTurnSystem, "|") {
+		t.Fatalf("in1.TurnSystem = %v, want %v", in1.TurnSystem, wantTurnSystem)
+	}
+	if len(in1.CacheKey) != 32 {
+		t.Fatalf("in1.CacheKey = %q (len %d), want 32 hex chars", in1.CacheKey, len(in1.CacheKey))
+	}
+
+	// Same cluster + session across a second turn produces identical CacheKey.
+	r2 := makeRunner("c1", "sess-a", "turn-2")
+	defer r2.close()
+	in2, close2, err := r2.input(ctx, Plan{System: []string{"plan-static"}})
+	defer close2()
+	if err != nil {
+		t.Fatalf("r2.input: %v", err)
+	}
+	if in2.CacheKey != in1.CacheKey {
+		t.Fatalf("CacheKey changed across turns in same session: %q vs %q", in2.CacheKey, in1.CacheKey)
+	}
+
+	// Different session ID or different cluster produces distinct CacheKeys.
+	rOtherSess := makeRunner("c1", "sess-b", "turn-1")
+	defer rOtherSess.close()
+	inOtherSess, close3, err := rOtherSess.input(ctx, Plan{})
+	defer close3()
+	if err != nil {
+		t.Fatalf("rOtherSess.input: %v", err)
+	}
+	if inOtherSess.CacheKey == in1.CacheKey {
+		t.Fatalf("expected distinct CacheKey for different session, both %q", in1.CacheKey)
+	}
+
+	rOtherCluster := makeRunner("c2", "sess-a", "turn-1")
+	defer rOtherCluster.close()
+	inOtherCluster, close4, err := rOtherCluster.input(ctx, Plan{})
+	defer close4()
+	if err != nil {
+		t.Fatalf("rOtherCluster.input: %v", err)
+	}
+	if inOtherCluster.CacheKey == in1.CacheKey {
+		t.Fatalf("expected distinct CacheKey for different cluster, both %q", in1.CacheKey)
+	}
+
+	// Empty session ID leaves CacheKey empty.
+	rEmpty := makeRunner("c1", "", "turn-1")
+	defer rEmpty.close()
+	inEmpty, close5, err := rEmpty.input(ctx, Plan{})
+	defer close5()
+	if err != nil {
+		t.Fatalf("rEmpty.input: %v", err)
+	}
+	if inEmpty.CacheKey != "" {
+		t.Fatalf("expected empty CacheKey for empty session ID, got %q", inEmpty.CacheKey)
+	}
+}

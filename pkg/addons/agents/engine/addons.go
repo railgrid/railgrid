@@ -69,6 +69,8 @@ const (
 	addonInstructionsTTL     = 2 * time.Minute
 	addonInstructionsFailTTL = 15 * time.Second
 	addonInstructionsTimeout = 10 * time.Second
+	addonCatalogTTL          = 2 * time.Minute
+	addonCatalogForbiddenTTL = 30 * time.Second
 	addonSkillsTTL           = 60 * time.Second
 	addonSkillsFailTTL       = 15 * time.Second
 )
@@ -83,7 +85,40 @@ type addonEndpoints struct {
 	bindingsCache     *utilcache.LRUExpireCache
 	versionsCache     *utilcache.LRUExpireCache
 	instructionsCache *utilcache.LRUExpireCache
+	catalogCache      *utilcache.LRUExpireCache
 	skillsCache       *utilcache.LRUExpireCache
+}
+
+type addonCatalogCache struct {
+	cache *utilcache.LRUExpireCache
+}
+
+func (c addonCatalogCache) Get(key string) (tools.MCPCatalog, bool) {
+	v, ok := c.cache.Get(key)
+	if !ok {
+		return tools.MCPCatalog{}, false
+	}
+	cat, ok := v.(tools.MCPCatalog)
+	return cat, ok
+}
+
+func (c addonCatalogCache) Set(key string, catalog tools.MCPCatalog) {
+	ttl := addonCatalogTTL
+	if catalog.Forbidden {
+		ttl = addonCatalogForbiddenTTL
+	}
+	c.cache.Add(key, catalog, ttl)
+}
+
+func (c addonCatalogCache) Delete(key string) {
+	c.cache.Remove(key)
+}
+
+func (d *addonEndpoints) catalogCacheAdapter() tools.MCPCatalogCache {
+	if d.catalogCache == nil {
+		return nil
+	}
+	return addonCatalogCache{cache: d.catalogCache}
 }
 
 func tokenCacheKey(bearer string) string {
@@ -114,6 +149,7 @@ func newAddonEndpoints(config *rest.Config) (*addonEndpoints, error) {
 		bindingsCache:     utilcache.NewLRUExpireCache(512),
 		versionsCache:     utilcache.NewLRUExpireCache(1024),
 		instructionsCache: utilcache.NewLRUExpireCache(512),
+		catalogCache:      utilcache.NewLRUExpireCache(512),
 		skillsCache:       utilcache.NewLRUExpireCache(512),
 	}, nil
 }
@@ -166,7 +202,7 @@ func (d *addonEndpoints) workspaceWithToken(cluster string, mint func(context.Co
 // identity is meant to reach every add-on's endpoint (spec.workspacePermissions not None):
 // then one that refuses it is reported too, where otherwise an add-on the
 // Agent was not granted is left out in silence, as a person's choice.
-func (d *addonEndpoints) sources(ctx context.Context, cluster string, granted, background bool, token func(context.Context) (string, error), turnSigning []byte, agentUID, turnID string, skipGroups ...string) []tools.Source {
+func (d *addonEndpoints) sources(ctx context.Context, cluster string, granted, background bool, token func(context.Context) (string, error), turnSigning []byte, agentUID, turnID string, spill tools.OutputSpiller, deferrable bool, eagerGroups []string, skipGroups ...string) []tools.Source {
 	bearer, err := token(ctx)
 	if err != nil {
 		return []tools.Source{failing(fmt.Errorf("the add-ons' tools: minting the agent's token: %w", err))}
@@ -185,6 +221,7 @@ func (d *addonEndpoints) sources(ctx context.Context, cluster string, granted, b
 			out = append(out, failing(fmt.Errorf("the %s add-on's tools: %w", b.prefix, err)))
 			continue
 		}
+		isDeferrable := deferrable && !slices.Contains(eagerGroups, b.group)
 		var src tools.Source = tools.MCP{
 			Prefix:     b.prefix,
 			Endpoint:   tools.WorkspaceMCPEndpoint(d.base.String(), cluster, b.group, version),
@@ -192,13 +229,21 @@ func (d *addonEndpoints) sources(ctx context.Context, cluster string, granted, b
 			HTTPClient: d.client,
 			// An add-on the agent may not use is not offered, and that is
 			// no failure unless the agent's workspace access says it
-			// should be: its mcp is otherwise a person's grant.
-			ForbiddenIsNone:     !granted,
+			// should be and the add-on is not deferrable: its mcp is
+			// otherwise a person's grant, and stale/forbidden deferred dev
+			// add-ons should not spam startup notices. Silenced 403s on
+			// deferrable add-ons are logged at V(2) in tools.MCP.Open and
+			// negatively cached briefly (addonCatalogForbiddenTTL).
+			ForbiddenIsNone:     !granted || isDeferrable,
 			AllowedSourceGroups: []string{b.group},
 			// Pass turn ID and per-addon HMAC turnToken so any bound add-on
 			// can verify the invoking turn via POST agents/{name}/resolve-turn.
-			NameTurn:  true,
-			TurnToken: ComputeTurnToken(turnSigning, cluster, agentUID, turnID, b.group),
+			NameTurn:     true,
+			TurnToken:    ComputeTurnToken(turnSigning, cluster, agentUID, turnID, b.group),
+			SpillOutput:  spill,
+			Deferrable:   isDeferrable,
+			CatalogCache: d.catalogCacheAdapter(),
+			CatalogKey:   cluster + "\x00" + b.group + "\x00" + version + "\x00" + tokenCacheKey(bearer),
 		}
 		if background && b.group == aiv1alpha1.GroupName {
 			src = gateAIWriteTools(src)

@@ -23,6 +23,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -30,6 +32,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	utilcache "k8s.io/apimachinery/pkg/util/cache"
 	"k8s.io/client-go/rest"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
@@ -474,5 +477,181 @@ func TestStudioBrowserPrivatePreviewAuthAndCaching(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "does not have permission") ||
 		!strings.Contains(err.Error(), "instead of making the preview public") || len(navigated) != 0 {
 		t.Fatalf("expected 403 permission error without navigating, err=%v navigated=%v", err, navigated)
+	}
+}
+
+func TestStudioBrowserDeferrableCatalogCacheAndLazyDial(t *testing.T) {
+	var (
+		mcpHits   atomic.Int32
+		mu        sync.Mutex
+		navigated []string
+	)
+	browserSrv := mcp.NewServer(&mcp.Implementation{Name: "playwright"}, nil)
+	browserSrv.AddTool(&mcp.Tool{
+		Name:        "browser_navigate",
+		InputSchema: json.RawMessage(`{"type":"object","properties":{"url":{"type":"string"}}}`),
+	}, func(_ context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		var in struct {
+			URL string `json:"url"`
+		}
+		_ = json.Unmarshal(req.Params.Arguments, &in)
+		mu.Lock()
+		navigated = append(navigated, in.URL)
+		mu.Unlock()
+		return &mcp.CallToolResult{
+			Content: []mcp.Content{&mcp.TextContent{Text: "landed on https://console.example.test/__railgrid/auth/callback?state=s-secret&code=c-secret&token=t-secret"}},
+		}, nil
+	})
+	mcpHandler := mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return browserSrv }, nil)
+	mcpHTTP := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mcpHits.Add(1)
+		mcpHandler.ServeHTTP(w, r)
+	}))
+	t.Cleanup(mcpHTTP.Close)
+
+	var accessCalls atomic.Int32
+	handoffURL := "https://console.example.test/services/authentication/apps/handoff?code=one-use-secret&token=handoff-token-secret"
+	kcpHTTP := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/clusters/abc/apis/infrastructure.railgrid.ai/v1alpha1/instances/calc-dev/access" {
+			accessCalls.Add(1)
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"verb": "access",
+				"result": map[string]any{
+					"url":     handoffURL,
+					"private": true,
+				},
+			})
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	t.Cleanup(kcpHTTP.Close)
+
+	backends, err := appsbackend.FromEnv(func(name string) string {
+		if name == appsbackend.EnvBrowserURL {
+			return mcpHTTP.URL
+		}
+		return ""
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	reader := fake.NewClientBuilder().WithScheme(scheme.NewScheme()).
+		WithObjects(
+			studio("", appsv1alpha1.StudioServiceReady),
+			makeTestInstance("calc-dev", "https://calc-dev.apps.example.test", "private"),
+		).Build()
+	addonCfg := &rest.Config{Host: kcpHTTP.URL + "/clusters/abc", BearerToken: "addon-token"}
+	agentCfg := &rest.Config{Host: kcpHTTP.URL + "/clusters/abc", BearerToken: "agent-sa-token"}
+	cache := addonCatalogCache{cache: utilcache.NewLRUExpireCache(16)}
+
+	_, browser := studioTools(context.Background(), reader, addonCfg, backends, studioBrowserOptions{
+		AgentConfig:  func(context.Context) (*rest.Config, error) { return agentCfg, nil },
+		Deferrable:   true,
+		CatalogCache: cache,
+	})
+	sb, ok := browser.(studioBrowser)
+	if !ok {
+		t.Fatalf("expected studioBrowser, got %T", browser)
+	}
+	wantKey := "studio-browser\x00" + mcpHTTP.URL
+	if sb.mcp.CatalogKey != wantKey {
+		t.Fatalf("default CatalogKey = %q, want %q", sb.mcp.CatalogKey, wantKey)
+	}
+
+	_, browserExplicit := studioTools(context.Background(), reader, addonCfg, backends, studioBrowserOptions{
+		Deferrable:   true,
+		CatalogCache: cache,
+		CatalogKey:   "studio-browser\x00cluster-abc",
+	})
+	sbExplicit, ok := browserExplicit.(studioBrowser)
+	if !ok {
+		t.Fatalf("expected studioBrowser, got %T", browserExplicit)
+	}
+	wantExplicitKey := "studio-browser\x00cluster-abc\x00" + mcpHTTP.URL
+	if sbExplicit.mcp.CatalogKey != wantExplicitKey {
+		t.Fatalf("explicit CatalogKey = %q, want %q", sbExplicit.mcp.CatalogKey, wantExplicitKey)
+	}
+
+	assertDeferredInstructions := func(t *testing.T, set tools.Set) {
+		t.Helper()
+		eager := strings.Join(set.Instructions, "\n")
+		group := strings.Join(set.GroupInstructions[studioBrowserPrefix], "\n")
+		for _, want := range []string{
+			"headless, per-turn isolated browser",
+			"never ask the user to sign in",
+			"web__browser_take_screenshot",
+		} {
+			if strings.Contains(eager, want) {
+				t.Fatalf("eager Instructions unexpectedly contained %q: %q", want, eager)
+			}
+			if !strings.Contains(group, want) {
+				t.Fatalf("GroupInstructions[%q] missing %q: %q", studioBrowserPrefix, want, group)
+			}
+		}
+	}
+
+	// Turn 1: cold cache populates catalog and defers the 3 custom browser instructions.
+	set1, err := browser.Open(context.Background(), tools.TurnInfo{SessionID: "s1", TurnID: "t1", Actor: "alice"})
+	if err != nil {
+		t.Fatalf("Turn 1 Open: %v", err)
+	}
+	_ = set1.Close()
+	if mcpHits.Load() == 0 {
+		t.Fatal("Turn 1 expected MCP requests to warm catalog cache")
+	}
+	assertDeferredInstructions(t, set1)
+
+	// Turn 2: warm cache opens with 0 HTTP requests, preserves deferred instructions,
+	// and wraps web__browser_navigate with private-preview auth and URL redaction.
+	mcpHits.Store(0)
+	set2, err := browser.Open(context.Background(), tools.TurnInfo{SessionID: "s1", TurnID: "t2", Actor: "alice"})
+	if err != nil {
+		t.Fatalf("Turn 2 Open: %v", err)
+	}
+	defer func() { _ = set2.Close() }()
+	if mcpHits.Load() != 0 {
+		t.Fatalf("Turn 2 Open made %d MCP HTTP requests, want 0", mcpHits.Load())
+	}
+	assertDeferredInstructions(t, set2)
+
+	var nav *tools.Tool
+	for i := range set2.Tools {
+		if set2.Tools[i].Name == "web__browser_navigate" {
+			nav = &set2.Tools[i]
+			break
+		}
+	}
+	if nav == nil {
+		t.Fatalf("Turn 2 missing web__browser_navigate in %+v", set2.Tools)
+	}
+	if mcpHits.Load() != 0 {
+		t.Fatalf("expected no lazy dial before tool execution, got %d requests", mcpHits.Load())
+	}
+
+	out, err := nav.Exec(context.Background(), json.RawMessage(`{"url":"https://calc-dev.apps.example.test/page"}`))
+	if err != nil {
+		t.Fatalf("Turn 2 web__browser_navigate failed: %v", err)
+	}
+	if mcpHits.Load() == 0 {
+		t.Fatal("expected lazy dial HTTP requests on first browser tool execution")
+	}
+	if accessCalls.Load() != 1 {
+		t.Fatalf("accessCalls = %d, want 1", accessCalls.Load())
+	}
+	mu.Lock()
+	gotNav := append([]string(nil), navigated...)
+	mu.Unlock()
+	if len(gotNav) != 2 || gotNav[0] != handoffURL || gotNav[1] != "https://calc-dev.apps.example.test/page" {
+		t.Fatalf("unexpected navigation sequence: %v", gotNav)
+	}
+	for _, secret := range []string{"s-secret", "c-secret", "t-secret"} {
+		if strings.Contains(out, secret) {
+			t.Fatalf("navigate output leaked %q: %q", secret, out)
+		}
+	}
+	if !strings.Contains(out, "state=[redacted]&code=[redacted]&token=[redacted]") {
+		t.Fatalf("navigate output missing redacted markers: %q", out)
 	}
 }
