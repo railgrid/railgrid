@@ -69,7 +69,9 @@ func Project(run *agentsv1alpha1.Run, turn assistant.Turn) bool {
 	}
 	if u := turn.Usage; u != (assistant.Usage{}) || turn.WorkedMS > 0 {
 		usage := &agentsv1alpha1.RunUsage{
-			InputTokens: u.InputTokens, OutputTokens: u.OutputTokens, USDMicros: u.USDMicros,
+			InputTokens: u.InputTokens, OutputTokens: u.OutputTokens,
+			CacheReadTokens: u.CacheReadTokens, CacheWriteTokens: u.CacheWriteTokens,
+			USDMicros:        u.USDMicros,
 			WorkedDurationMS: turn.WorkedMS, Completeness: string(u.Completeness), CostBasis: string(u.CostBasis),
 		}
 		if !turn.StartedAt.IsZero() && !turn.FinishedAt.IsZero() {

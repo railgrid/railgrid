@@ -644,6 +644,12 @@ type RunUsage struct {
 	InputTokens int64 `json:"inputTokens,omitempty"`
 	// +optional
 	OutputTokens int64 `json:"outputTokens,omitempty"`
+	// CacheReadTokens is the subset of InputTokens served from a prompt cache.
+	// +optional
+	CacheReadTokens int64 `json:"cacheReadTokens,omitempty"`
+	// CacheWriteTokens is the subset of InputTokens written into a prompt cache.
+	// +optional
+	CacheWriteTokens int64 `json:"cacheWriteTokens,omitempty"`
 	// USDMicros is the cost in millionths of a USD.
 	// +optional
 	USDMicros int64 `json:"usdMicros,omitempty"`

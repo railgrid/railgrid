@@ -122,7 +122,9 @@ func (e *Engine) launchWith(ctx context.Context, turn assistant.Turn, decision *
 		// Without its scope or session nobody can run the turn.
 		leased.Status, leased.FinishedAt, leased.RunningSince = assistant.TurnFailed, time.Now(), time.Time{}
 		leased.Error = mustJSON(map[string]string{"message": fmt.Sprintf("the turn cannot be resumed: %v", err)})
-		_, _ = e.cfg.Store.UpdateTurn(ctx, leased)
+		if _, uerr := e.cfg.Store.UpdateTurn(ctx, leased); uerr == nil {
+			recordTurnMetric(e.runtimeLabel(ck.Runtime), leased.Status, turnDuration(leased))
+		}
 		release()
 		return assistant.Turn{}, false, err
 	}
@@ -149,7 +151,9 @@ func (e *Engine) launchWith(ctx context.Context, turn assistant.Turn, decision *
 				t.Status, t.FinishedAt = assistant.TurnFailed, time.Now()
 				t.Error = mustJSON(map[string]string{"message": fmt.Sprintf("journaling turn start: %v", err)})
 			}); uerr == nil {
-				_ = runner.event(ctx, "", assistant.EventTurnFailed, map[string]any{"turn": view(runner.current())})
+				cur := view(runner.current())
+				_ = runner.event(ctx, "", assistant.EventTurnFailed, map[string]any{"turn": cur})
+				recordTurnMetric(runner.runtimeName(), cur.Status, turnDuration(cur))
 			}
 			_, _ = e.cfg.Store.ReleaseLease(ctx, running.Cluster, running.ID, e.cfg.Worker)
 			runner.close()
@@ -424,6 +428,28 @@ func (r *runner) runtimeOf() runtime.Runtime {
 	return r.rt
 }
 
+// runtimeLabel normalizes a runtime name against the engine's registered
+// runtimes so Prometheus labels stay bounded to known runtimes or "unknown".
+func (e *Engine) runtimeLabel(name string) string {
+	if name == "" || e == nil || e.cfg.Runtimes[name] == nil {
+		return "unknown"
+	}
+	return name
+}
+
+func (r *runner) runtimeName() string {
+	r.mu.Lock()
+	name := r.ck.Runtime
+	r.mu.Unlock()
+	if name == "" {
+		name = r.session.Runtime
+	}
+	if name == "" {
+		name = modelruntime.Name
+	}
+	return r.e.runtimeLabel(name)
+}
+
 func (r *runner) current() assistant.Turn {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -487,15 +513,15 @@ func (r *runner) drive(decision *runtime.Decision) {
 		name = modelruntime.Name
 	}
 	rt := r.e.cfg.Runtimes[name]
-	if rt == nil {
-		fail(fmt.Errorf("unknown runtime %q", name))
-		return
-	}
 	r.mu.Lock()
 	r.rt = rt
 	r.ck.Runtime = name
 	state = r.ck.State
 	r.mu.Unlock()
+	if rt == nil {
+		fail(fmt.Errorf("unknown runtime %q", name))
+		return
+	}
 
 	in, closeSources, err := r.input(prepCtx, plan)
 	defer closeSources()
@@ -512,6 +538,7 @@ func (r *runner) drive(decision *runtime.Decision) {
 		// already made from running twice.
 		transcript, err := r.e.cfg.Store.Transcript(ctx, r.cluster, r.session.ID)
 		if err != nil {
+			r.stopWork()
 			fail(err)
 			return
 		}
@@ -1918,6 +1945,7 @@ func (r *runner) finish(ctx context.Context, out runtime.Outcome, runErr error) 
 		r.stopSubagentTimers()
 		return
 	}
+	r.stopWork()
 	ctx = context.WithoutCancel(ctx)
 	r.mu.Lock()
 	if runErr == nil && r.sinkErr != nil {
@@ -1983,6 +2011,7 @@ func (r *runner) finish(ctx context.Context, out runtime.Outcome, runErr error) 
 	turn := view(r.current())
 	_ = r.event(ctx, "", assistant.EventUsage, map[string]any{"usage": turn.Usage})
 	_ = r.event(ctx, "", typ, map[string]any{"turn": turn})
+	recordTurnMetric(r.runtimeName(), turn.Status, turnDuration(turn))
 	if hook := r.e.cfg.Hooks.OnTurnEnd; hook != nil {
 		hook(ctx, r.session, turn)
 	}
@@ -2037,6 +2066,8 @@ func (r *runner) park(ctx context.Context, out runtime.Outcome) error {
 	if _, err := r.e.cfg.Store.ReleaseLease(ctx, r.cluster, r.turnID, r.e.cfg.Worker); err != nil && !errors.Is(err, store.ErrLeaseLost) {
 		return err
 	}
+	cur := view(r.current())
+	recordTurnMetric(r.runtimeName(), cur.Status, turnDuration(cur))
 	r.status(ctx, &request)
 	return nil
 }

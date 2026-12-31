@@ -36,7 +36,8 @@ const RetryAfterPhrase = "; retry after "
 const retryMessageLimit = 1500
 
 // WithRetryAfter is message closed with RetryAfterPhrase and at, or message
-// as it is when at is zero.
+// as it is when at is zero. The time is rounded up to a whole UTC second so
+// RFC 3339 output is never before the provider's requested time.
 func WithRetryAfter(message string, at time.Time) string {
 	if at.IsZero() {
 		return message
@@ -48,8 +49,19 @@ func WithRetryAfter(message string, at time.Time) string {
 		}
 		message = message[:cut] + "..."
 	}
-	return message + RetryAfterPhrase + at.UTC().Format(time.RFC3339)
+	return message + RetryAfterPhrase + wholeSecond(at).Format(time.RFC3339)
 }
+
+// retryAfterError preserves the provider's unrounded retry time alongside an
+// *APIError whose RetryAt field remains rounded up to a whole UTC second for
+// RFC 3339 formatting.
+type retryAfterError struct {
+	err *APIError
+	at  time.Time
+}
+
+func (e *retryAfterError) Error() string { return e.err.Error() }
+func (e *retryAfterError) Unwrap() error { return e.err }
 
 // maxRetryWait bounds how far ahead a provider's reset is believed.
 const maxRetryWait = 31 * 24 * time.Hour
@@ -65,6 +77,14 @@ const maxRetryWait = 31 * 24 * time.Hour
 // has passed, or is more than a month away, is not one. The time is to the
 // second, rounded up: it is never before the provider's.
 func RetryAt(status int, header http.Header, now time.Time) time.Time {
+	at := retryAt(status, header, now)
+	if at.IsZero() {
+		return time.Time{}
+	}
+	return wholeSecond(at)
+}
+
+func retryAt(status int, header http.Header, now time.Time) time.Time {
 	if status < 400 {
 		return time.Time{}
 	}
@@ -72,19 +92,19 @@ func RetryAt(status int, header http.Header, now time.Time) time.Time {
 	value := strings.TrimSpace(header.Get("Retry-After"))
 	if wait, err := strconv.ParseFloat(value, 64); err == nil && wait >= 0 && wait <= maxRetryWait.Seconds() {
 		if at := now.Add(time.Duration(wait * float64(time.Second))); sane(at) {
-			return wholeSecond(at)
+			return at
 		}
 	} else if at, err := http.ParseTime(value); err == nil && sane(at) {
-		return wholeSecond(at)
+		return at
 	}
 	if status == http.StatusTooManyRequests || status == http.StatusPaymentRequired {
 		if wait, ok := resetDuration(header.Get("X-Ratelimit-Reset-Tokens")); ok && spent(header.Get("X-Ratelimit-Remaining-Tokens")) {
 			if at := now.Add(wait); sane(at) {
-				return wholeSecond(at)
+				return at
 			}
 		}
 		if at := anthropicReset(header); sane(at) {
-			return wholeSecond(at)
+			return at
 		}
 	}
 	return time.Time{}

@@ -99,8 +99,11 @@ type chatRequest struct {
 
 type chatChunk struct {
 	Choices []struct {
-		Delta struct {
+		Index        int    `json:"index"`
+		FinishReason string `json:"finish_reason"`
+		Delta        struct {
 			Content          string         `json:"content"`
+			Refusal          string         `json:"refusal"`
 			ReasoningContent string         `json:"reasoning_content"`
 			Reasoning        string         `json:"reasoning"`
 			ToolCalls        []chatToolCall `json:"tool_calls"`
@@ -228,8 +231,23 @@ func chatBody(s resolve.Settings, req Request) chatRequest {
 	return body
 }
 
-func (chatWire) call(ctx context.Context, c *http.Client, s resolve.Settings, req Request, on func(Delta), started *bool) (Response, error) {
-	resp, err := post(ctx, c, apiBase(s)+"/chat/completions", bearer(s), chatBody(s, req))
+func chatStopReason(reason string) StopReason {
+	switch reason {
+	case "length":
+		return StopReasonMaxTokens
+	case "content_filter":
+		return StopReasonRefusal
+	case "tool_calls", "function_call":
+		return StopReasonToolUse
+	case "stop":
+		return StopReasonEndTurn
+	default:
+		return ""
+	}
+}
+
+func (chatWire) call(ctx context.Context, c *http.Client, s resolve.Settings, req Request, on func(Delta), onStart func(), now func() time.Time) (Response, error) {
+	resp, err := postAt(ctx, c, apiBase(s)+"/chat/completions", bearer(s), chatBody(s, req), now)
 	if err != nil {
 		return Response{}, err
 	}
@@ -239,7 +257,8 @@ func (chatWire) call(ctx context.Context, c *http.Client, s resolve.Settings, re
 	var content, reasoning strings.Builder
 	calls := map[int]*runtime.ToolCall{}
 	lastIndex := -1
-	reported, done := false, false
+	finishReason := ""
+	refused, reported, done := false, false, false
 	err = readEvents(resp.Body, func(_, data string) (bool, error) {
 		if data == "[DONE]" {
 			done = true
@@ -261,19 +280,31 @@ func (chatWire) call(ctx context.Context, c *http.Client, s resolve.Settings, re
 			reported = true
 		}
 		for _, choice := range chunk.Choices {
+			if choice.Index != 0 {
+				continue
+			}
+			if choice.FinishReason != "" {
+				finishReason = choice.FinishReason
+			}
 			d := choice.Delta
 			if r := d.ReasoningContent + d.Reasoning; r != "" {
-				*started = true
+				onStart()
 				reasoning.WriteString(r)
 				on(Delta{Reasoning: r})
 			}
 			if d.Content != "" {
-				*started = true
+				onStart()
 				content.WriteString(d.Content)
 				on(Delta{Text: d.Content})
 			}
+			if d.Refusal != "" {
+				refused = true
+				onStart()
+				content.WriteString(d.Refusal)
+				on(Delta{Text: d.Refusal})
+			}
 			for _, tc := range d.ToolCalls {
-				*started = true
+				onStart()
 				var index int
 				switch {
 				case tc.Index != nil:
@@ -318,6 +349,12 @@ func (chatWire) call(ctx context.Context, c *http.Client, s resolve.Settings, re
 	for _, i := range indexes {
 		out.ToolCalls = append(out.ToolCalls, *calls[i])
 	}
+	out.StopReason = chatStopReason(finishReason)
+	if refused {
+		out.StopReason = StopReasonRefusal
+	} else if len(out.ToolCalls) > 0 && (out.StopReason == StopReasonEndTurn || out.StopReason == "") {
+		out.StopReason = StopReasonToolUse
+	}
 	out.Usage.Completeness = assistant.UsageComplete
 	if !reported {
 		out.Usage.Completeness = assistant.UsageUnavailable
@@ -351,6 +388,10 @@ func dataURL(img runtime.Image) string {
 // post sends body with the wire's headers and returns a 2xx response, or the
 // provider's error.
 func post(ctx context.Context, c *http.Client, url string, headers func(*http.Request), body any) (*http.Response, error) {
+	return postAt(ctx, c, url, headers, body, time.Now)
+}
+
+func postAt(ctx context.Context, c *http.Client, url string, headers func(*http.Request), body any, now func() time.Time) (*http.Response, error) {
 	raw, err := json.Marshal(body)
 	if err != nil {
 		return nil, err
@@ -378,7 +419,14 @@ func post(ctx context.Context, c *http.Client, url string, headers func(*http.Re
 	if json.Unmarshal(data, &wrapped) == nil && wrapped.Error != nil {
 		failure = wrapped.Error.apiError(resp.StatusCode)
 	}
-	failure.RetryAt = RetryAt(resp.StatusCode, resp.Header, time.Now())
+	if now == nil {
+		now = time.Now
+	}
+	at := retryAt(resp.StatusCode, resp.Header, now())
+	if !at.IsZero() {
+		failure.RetryAt = wholeSecond(at)
+		return nil, &retryAfterError{err: failure, at: at}
+	}
 	return nil, failure
 }
 

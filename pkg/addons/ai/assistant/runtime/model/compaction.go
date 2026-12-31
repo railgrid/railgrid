@@ -56,7 +56,9 @@ const (
 	pruneMinToolBytes        = 2 << 10
 	pruneMinSavingsPercent   = 10
 	pruneImageTokensEstimate = 1000
+	pruneMaxSpillHandles     = 6
 	prunedToolOutputPrefix   = "[tool output cleared: "
+	prunedToolErrorPrefix    = "[tool error cleared: "
 	clearedToolImageNotice   = "[tool image cleared]"
 
 	// Tier-2 tail-preserving compaction keeps up to compactionTailRounds of the
@@ -216,6 +218,49 @@ func (l *loop) minPruneSavings() int {
 	return max(l.budget()*pruneMinSavingsPercent/100, 1)
 }
 
+func isPrunedToolResult(content string) bool {
+	return strings.HasPrefix(content, prunedToolOutputPrefix) || strings.HasPrefix(content, prunedToolErrorPrefix)
+}
+
+func appendClearedImageNotice(content string) string {
+	if strings.Contains(content, clearedToolImageNotice) {
+		return content
+	}
+	if strings.TrimSpace(content) == "" {
+		return clearedToolImageNotice
+	}
+	return content + "\n" + clearedToolImageNotice
+}
+
+func uniqueSpillHandles(content string, maxHandles int) []string {
+	matches := extractSpillHandles(content)
+	if len(matches) == 0 {
+		return nil
+	}
+	seen := make(map[string]bool, len(matches))
+	capOut := len(matches)
+	if maxHandles > 0 && maxHandles < capOut {
+		capOut = maxHandles
+	}
+	out := make([]string, 0, capOut)
+	// Scan backward so the most recent handles (e.g. a spill notice appended at
+	// the tail of a tool output) survive when capped, then reverse to preserve
+	// original order.
+	for i := len(matches) - 1; i >= 0; i-- {
+		h := matches[i]
+		if seen[h] {
+			continue
+		}
+		seen[h] = true
+		out = append(out, h)
+		if maxHandles > 0 && len(out) >= maxHandles {
+			break
+		}
+	}
+	slices.Reverse(out)
+	return out
+}
+
 // pruneToolResults replaces oversized tool outputs older than the newest
 // pruneRetainToolRounds tool-call groups with compact stubs inside runtime
 // state only (never modifying the durable user-facing transcript). Mutations
@@ -224,6 +269,7 @@ func (l *loop) minPruneSavings() int {
 func (l *loop) pruneToolResults(minSavingsTokens int) int {
 	groups := findToolGroups(l.st.Messages)
 	if len(groups) <= pruneRetainToolRounds {
+		recordPruneMetric("skipped")
 		return 0
 	}
 	type pruneEdit struct {
@@ -244,16 +290,9 @@ func (l *loop) pruneToolResults(minSavingsTokens int) int {
 				continue
 			}
 			origBytes := len(m.Content)
-			if origBytes <= pruneMinToolBytes || strings.HasPrefix(m.Content, prunedToolOutputPrefix) {
+			if origBytes <= pruneMinToolBytes || isPrunedToolResult(m.Content) {
 				if len(m.Images) > 0 {
-					stub := m.Content
-					if !strings.Contains(stub, clearedToolImageNotice) {
-						if strings.TrimSpace(stub) == "" {
-							stub = clearedToolImageNotice
-						} else {
-							stub = stub + "\n" + clearedToolImageNotice
-						}
-					}
+					stub := appendClearedImageNotice(m.Content)
 					saved := len(m.Images) * pruneImageTokensEstimate
 					edits = append(edits, pruneEdit{idx: idx, stub: stub, saved: saved})
 					totalSaved += saved
@@ -268,12 +307,34 @@ func (l *loop) pruneToolResults(minSavingsTokens int) int {
 			if name == "" {
 				name = "tool"
 			}
+			failed := isFailedToolMessage(*m)
+			prefix := prunedToolOutputPrefix
+			if failed {
+				prefix = prunedToolErrorPrefix
+			}
 			target := briefToolTarget(call.Arguments)
+			var handles []string
+			if !failed {
+				handles = uniqueSpillHandles(m.Content, pruneMaxSpillHandles)
+			}
 			var stub string
 			if target != "" {
-				stub = fmt.Sprintf("%s%s(%s), %d bytes]", prunedToolOutputPrefix, name, target, origBytes)
+				stub = fmt.Sprintf("%s%s(%s), %d bytes", prefix, name, target, origBytes)
 			} else {
-				stub = fmt.Sprintf("%s%s, %d bytes]", prunedToolOutputPrefix, name, origBytes)
+				stub = fmt.Sprintf("%s%s, %d bytes", prefix, name, origBytes)
+			}
+			if len(handles) > 0 {
+				stub += fmt.Sprintf("; saved attachment: %s (inspect with read_chat_attachment)", strings.Join(handles, ", "))
+			}
+			stub += "]"
+			if tokens(stub) >= tokens(m.Content) {
+				if len(m.Images) > 0 {
+					imgStub := appendClearedImageNotice(m.Content)
+					saved := len(m.Images) * pruneImageTokensEstimate
+					edits = append(edits, pruneEdit{idx: idx, stub: imgStub, saved: saved})
+					totalSaved += saved
+				}
+				continue
 			}
 			saved := tokens(m.Content) - tokens(stub) + len(m.Images)*pruneImageTokensEstimate
 			if saved <= 0 {
@@ -284,6 +345,7 @@ func (l *loop) pruneToolResults(minSavingsTokens int) int {
 		}
 	}
 	if len(edits) == 0 || totalSaved < minSavingsTokens {
+		recordPruneMetric("skipped")
 		return 0
 	}
 	savedBeforeCalib := 0
@@ -297,6 +359,7 @@ func (l *loop) pruneToolResults(minSavingsTokens int) int {
 	if l.lastInputTokens > 0 {
 		l.lastInputTokens = max(l.lastInputTokens-int64(savedBeforeCalib), 0)
 	}
+	recordPruneMetric("pruned")
 	return len(edits)
 }
 
@@ -349,10 +412,12 @@ func extractRecentToolTail(messages []runtime.Message, maxRounds, tokenBudget in
 // call.
 func (l *loop) compact(ctx context.Context, preserveTail bool) error {
 	if len(l.st.Pending) > 0 {
+		recordCompactionMetric("error")
 		return errors.New("model runtime: compaction with calls unanswered")
 	}
 	history := l.st.Messages
 	if err := runtime.ValidatePairing(history); err != nil {
+		recordCompactionMetric("error")
 		return fmt.Errorf("model runtime: the conversation to compact: %w", err)
 	}
 	var summary string
@@ -367,13 +432,41 @@ func (l *loop) compact(ctx context.Context, preserveTail bool) error {
 			break
 		}
 		if !llm.IsContextOverflow(err) || attempt == compactionAttempts-1 {
+			recordCompactionMetric("error")
 			return fmt.Errorf("model runtime: compacting the conversation: %w", err)
 		}
 		trimmed, ok := dropOldestGroup(history)
 		if !ok {
+			recordCompactionMetric("error")
 			return fmt.Errorf("model runtime: compacting the conversation: %w", err)
 		}
+		recordCompactionMetric("overflow_retry")
 		history = trimmed
+	}
+
+	summary = stripCompactionLedger(summary)
+	latest := latestUser(l.st.Messages)
+	latestTokens := 0
+	if latest != "" {
+		latestTokens = tokens(latest) + 8
+	}
+	fixedTokens := l.estimateFixed()
+	ledgerRoomTokens := l.budget() - fixedTokens - tokens(runtime.SummaryPrefix) - tokens(summary) - latestTokens
+	if summary != "" {
+		ledgerRoomTokens -= 2
+	}
+	ledgerByteCap := min(maxLedgerBytes, max(ledgerRoomTokens*4, 0))
+	var ledger string
+	var ledgerCounts ledgerStats
+	if ledgerByteCap > 0 {
+		ledger, ledgerCounts = buildCompactionLedgerWithBudget(l.st.Messages, ledgerByteCap)
+	}
+	if ledger != "" {
+		if summary != "" {
+			summary = summary + "\n\n" + ledger
+		} else {
+			summary = ledger
+		}
 	}
 
 	nextNoProgress := l.st.NoProgressCompactions + 1
@@ -385,14 +478,18 @@ func (l *loop) compact(ctx context.Context, preserveTail bool) error {
 		steeringNotice = compactionSteeringNotice
 	}
 	steer := nextNoProgress >= compactionSteerThreshold && nextNoProgress < compactionStopThreshold
-	baseRoom := l.budget() - l.estimateFixed() - tokens(runtime.SummaryPrefix) - tokens(summary)
+	baseRoom := l.budget() - fixedTokens - tokens(runtime.SummaryPrefix) - tokens(summary)
 	room := baseRoom
 	if steer {
 		room -= tokens(steeringNotice) + 8
 	}
+	pendingSteerTokens := 0
+	if l.st.PendingToolErrorSteer != "" {
+		pendingSteerTokens = tokens(l.st.PendingToolErrorSteer) + 8
+		room -= pendingSteerTokens
+	}
 	retained := recentUserMessages(l.st.Messages, room)
-	latest := latestUser(l.st.Messages)
-	if steer && latest != "" && !slices.Contains(retained, latest) {
+	if (steer || pendingSteerTokens > 0) && latest != "" && !slices.Contains(retained, latest) {
 		retained = recentUserMessages(l.st.Messages, baseRoom)
 	}
 	var tail []runtime.Message
@@ -401,23 +498,34 @@ func (l *loop) compact(ctx context.Context, preserveTail bool) error {
 		for _, text := range retained {
 			retainedTokens += tokens(text) + 8
 		}
-		if remaining := baseRoom - retainedTokens - 8; remaining > 0 {
+		if remaining := baseRoom - pendingSteerTokens - retainedTokens - 8; remaining > 0 {
 			tailBudget := min(l.budget()*compactionTailPercent/100, remaining)
 			tail = extractRecentToolTail(l.st.Messages, compactionTailRounds, tailBudget)
 		}
 	}
 	replacement := runtime.CompactedWithTail(retained, summary, tail)
 	if err := runtime.ValidatePairing(replacement); err != nil {
+		recordCompactionMetric("error")
 		return fmt.Errorf("model runtime: compaction: %w", err)
 	}
 	if latest != "" && !keeps(replacement, latest) {
+		recordCompactionMetric("error")
 		return errors.New("model runtime: compaction dropped the latest user message; the turn's own message is larger than the context window")
 	}
 	if err := l.sink.Compacted(ctx, summary, retained); err != nil {
+		recordCompactionMetric("error")
 		return err
 	}
+	recordCompactionMetric("ok")
+	recordLedgerEntriesMetric("spill_handle", ledgerCounts.spillHandles)
+	recordLedgerEntriesMetric("file_modified", ledgerCounts.filesModified)
+	recordLedgerEntriesMetric("file_read", ledgerCounts.filesRead)
+	recordLedgerEntriesMetric("deferred_tool", ledgerCounts.deferredTools)
 	if steer {
 		replacement = append(replacement, runtime.Message{Role: runtime.RoleUser, Content: steeringNotice})
+	}
+	if l.st.PendingToolErrorSteer != "" {
+		replacement = append(replacement, runtime.Message{Role: runtime.RoleUser, Content: l.st.PendingToolErrorSteer})
 	}
 	l.st.Messages = replacement
 	l.lastInputTokens = 0
@@ -449,14 +557,26 @@ func isCompactionSteering(m runtime.Message) bool {
 	return m.Role == runtime.RoleUser && (m.Content == compactionSteeringNotice || m.Content == compactionReadOnlySteeringNotice)
 }
 
+// isSyntheticUserMessage reports any runtime-injected synthetic user prompt
+// (compaction steering, output continuation nudges, or tool-error loop
+// steering) that compaction must never preserve as a user turn.
+func isSyntheticUserMessage(m runtime.Message) bool {
+	if m.Role != runtime.RoleUser {
+		return false
+	}
+	return isCompactionSteering(m) ||
+		m.Content == outputContinuationPrompt ||
+		strings.HasPrefix(m.Content, toolErrorSteeringPrefix)
+}
+
 // recentUserMessages keeps the newest user messages that fit in room,
-// oldest first, leaving earlier summaries and synthetic compaction reminders
+// oldest first, leaving earlier summaries and synthetic runtime reminders
 // out: the new summary covers them.
 func recentUserMessages(messages []runtime.Message, room int) []string {
 	var kept []string
 	for i := len(messages) - 1; i >= 0 && room > 0; i-- {
 		m := messages[i]
-		if m.Role != runtime.RoleUser || runtime.IsSummary(m) || isCompactionSteering(m) || strings.TrimSpace(m.Content) == "" {
+		if m.Role != runtime.RoleUser || runtime.IsSummary(m) || isSyntheticUserMessage(m) || strings.TrimSpace(m.Content) == "" {
 			continue
 		}
 		n := tokens(m.Content) + 8
@@ -474,7 +594,7 @@ func recentUserMessages(messages []runtime.Message, room int) []string {
 
 func latestUser(messages []runtime.Message) string {
 	for i := len(messages) - 1; i >= 0; i-- {
-		if m := messages[i]; m.Role == runtime.RoleUser && !runtime.IsSummary(m) && !isCompactionSteering(m) {
+		if m := messages[i]; m.Role == runtime.RoleUser && !runtime.IsSummary(m) && !isSyntheticUserMessage(m) && strings.TrimSpace(m.Content) != "" {
 			return m.Content
 		}
 	}

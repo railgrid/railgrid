@@ -322,6 +322,11 @@ func buildToolSearchTool(sortedDeferred []Tool, byName map[string]Tool, groupIns
 			})
 
 			total := len(matches)
+			if total > 0 {
+				recordToolSearch("hit")
+			} else {
+				recordToolSearch("miss")
+			}
 			if len(matches) > limit {
 				matches = matches[:limit]
 			}
