@@ -93,7 +93,7 @@ const props = withDefaults(defineProps<{
   appTheme?: 'light' | 'dark'
   /** Enables "Open in Workbench" on inline Generative UI widgets. */
   canOpenUiInWorkbench?: boolean
-  /** Enables opening cited App Studio projects in the workbench sidepane. */
+  /** Enables opening cited Apps projects in the workbench sidepane. */
   canOpenProjectInWorkbench?: boolean
   /** Enables opening text attachments in the workbench sidepane. */
   canOpenAttachmentInWorkbench?: boolean

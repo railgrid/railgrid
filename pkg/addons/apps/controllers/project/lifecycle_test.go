@@ -392,12 +392,10 @@ func TestReconcileAsksAgainForARunNotFoundYet(t *testing.T) {
 	}
 }
 
-// A lookup that fails on every workflow is retried from the first one,
-// backing off.
+// A lookup that fails on the workflow is retried, backing off.
 func TestReconcileRetriesAFailedLookupFromThePrimaryWorkflow(t *testing.T) {
 	w, r, now, p := buildFixture(t)
 	primary := buildrun.RequestName(p, "abc123", buildrun.DefaultWorkflow)
-	legacy := buildrun.RequestName(p, "abc123", buildrun.LegacyWorkflow)
 	step := func() reconcile.Result {
 		t.Helper()
 		result, err := w.reconcileWith(t, r, "shop")
@@ -408,9 +406,6 @@ func TestReconcileRetriesAFailedLookupFromThePrimaryWorkflow(t *testing.T) {
 	}
 	step()
 	answer(t, w, primary, map[string]any{"phase": "Failed"})
-	step() // moves on to the legacy workflow
-	step()
-	answer(t, w, legacy, map[string]any{"phase": "Failed"})
 	first := step()
 	b := w.project(t, "shop").Status.Build
 	if b == nil || b.Error != BuildUnavailable || b.FailedLookups != 1 || b.Workflow != buildrun.DefaultWorkflow {
@@ -419,9 +414,6 @@ func TestReconcileRetriesAFailedLookupFromThePrimaryWorkflow(t *testing.T) {
 	*now = now.Add(first.RequeueAfter + time.Second)
 	step()
 	answer(t, w, primary, map[string]any{"phase": "Failed"})
-	step()
-	step()
-	answer(t, w, legacy, map[string]any{"phase": "Failed"})
 	second := step()
 	if second.RequeueAfter <= first.RequeueAfter {
 		t.Errorf("no backoff: %v then %v", first.RequeueAfter, second.RequeueAfter)

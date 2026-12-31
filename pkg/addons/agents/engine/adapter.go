@@ -74,7 +74,7 @@ type Options struct {
 	// (apps/backend): the zero value is the workspace's own Instances.
 	Backends appsbackend.Backends
 	// TitleModel builds the chat model queried to name an untitled session
-	// after its first turn; nil uses adk.NewChatModel.
+	// after its first turn; nil uses assistant/model.New.
 	TitleModel assistanttitle.ModelFunc
 	// SigningKey signs per-turn, per-addon HMAC turnTokens for resolve-turn.
 	SigningKey []byte

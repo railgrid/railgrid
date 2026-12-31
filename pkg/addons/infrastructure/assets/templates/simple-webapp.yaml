@@ -4,11 +4,11 @@ metadata:
   name: simple-webapp
 spec:
   displayName: "Simple web app"
-  description: "A single-container web app on a public URL — Deployment + Service + HTTPRoute. No backend tier and no database of its own: relational data (Postgres) or a cache comes from a separate database / redis-cache instance, connected via the connections input. Development-capable: can back an App Studio project with a hot-reload dev server."
+  description: "A single-container web app on a public URL — Deployment + Service + HTTPRoute. No backend tier and no database of its own: relational data (Postgres) or a cache comes from a separate database / redis-cache instance, connected via the connections input. Development-capable: can back an Apps project with a hot-reload dev server."
   category: Workloads
   version: 0.3.0
   # exposure: what the platform tells callers about reaching an instance.
-  # Every instance is published; App Studio's preview depends on it.
+  # Every instance is published; project previews depend on it.
   exposure: public
   # One web process; relational data or a cache only through a connection to
   # a separate database or redis-cache Instance.
@@ -134,7 +134,7 @@ spec:
         type: string
         enum: ["public", "private"]
         default: public
-        description: "Who can reach the app URL. public: anyone with the link. private: platform sign-in required; access is granted by kcp RBAC on this instance's access subresource (App Studio's share dialog, or a ClusterRole/ClusterRoleBinding pair). Flipping the value is an in-place update — no redeploy, no data loss."
+        description: "Who can reach the app URL. public: anyone with the link. private: platform sign-in required; access is granted by kcp RBAC on this instance's access subresource (the project's share dialog, or a ClusterRole/ClusterRoleBinding pair). Flipping the value is an in-place update — no redeploy, no data loss."
       image:
         type: string
         description: "Container image serving HTTP. Required in production mode; ignored (and may be omitted) when railgridMode is development — dev mode runs the platform dev image against the project workspace."
@@ -206,9 +206,9 @@ spec:
       - rule: "(has(self.railgridMode) && self.railgridMode == 'development') || has(self.image)"
         message: "image is required in production mode"
 
-  # ── Development mode (docs/app-studio-template-sandboxes.md) ──────────
+  # ── Development mode ──────────────────────────────────────────────────
   # Single component claiming the whole project workspace (workspacePath "."),
-  # so an App Studio project's files land at the dev container's /workspace
+  # so an Apps project's files land at the dev container's /workspace
   # root. The start command reuses the proven vite shim from the application
   # template's frontend tier: it forces server.host + server.allowedHosts so
   # the dev server accepts the proxied preview Host header, then dynamically
@@ -220,7 +220,7 @@ spec:
   # refused with "has no source revision" until the next sync. The scaffold's
   # own .gitignore lists it; the sandbox is not a git checkout anyway.
   development:
-    # CI is scaffold-owned. App Studio observes/dispatches this exact workflow
+    # CI is scaffold-owned. The Apps add-on observes/dispatches this exact workflow
     # path and never injects or rewrites build configuration.
     build:
       workflowPath: .github/workflows/build.yaml

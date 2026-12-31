@@ -29,7 +29,7 @@ limitations under the License.
 // same pod, and a changed one rolls it. When it takes in an add-on it is to
 // host also depends on the add-ons' init Jobs (Hosted add-ons, below).
 //
-// The console frames the applications those Gateways serve (an App Studio
+// The console frames the applications those Gateways serve (a project
 // preview), so each RuntimeCluster's spec.gateway.appBaseDomain becomes a
 // --portal-frame-source, https://*.<appBaseDomain>[:publicPort], next to
 // spec.hub.portalFrameSources.

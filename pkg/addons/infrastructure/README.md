@@ -286,7 +286,7 @@ CoreDNS in the kro kind cluster answers with the host.
 `ghcr.io/railgrid/railgrid-addon-dev:<release>`; the infrastructure add-on's
 `RAILGRID_DEV_IMAGE_ADDON` overrides it, and the dev loop loads one built
 from the checkout, `make addon-dev-kind-load`) with the same wiring once
-`secretFiles.kubeconfig` is set (App Studio asks for the project's
+`secretFiles.kubeconfig` is set (the Apps add-on asks for the project's
 development add-on, an AddonRequest `<project>-dev`, when the project is
 created, and sets it); without one it builds and stays up for commands.
 Before it starts the add-on, the start command builds its pages
@@ -362,7 +362,7 @@ Every Template says, in data and not in prose, what an Instance of it (and a
 project built on it) has: `spec.provides`, three lists of names from closed
 vocabularies (`apis/v1alpha1/types_template.go`, each value documented
 there). It is a statement about the graph, like `spec.exposure`; the graph
-still has to carry what it says. Because every value is an enum, App Studio
+still has to carry what it says. Because every value is an enum, the Apps add-on
 can show the declaration to its planning model and in the New-project catalog
 without passing on anything a Template author wrote.
 
@@ -429,7 +429,7 @@ one for `Cache`, a CronJob for `ScheduledJob`, an HTTPRoute for `Website`, ...).
 | `searxng` | None | PackagedService | Website |
 | `universal-coding-sandbox` | Files | Sandbox | None |
 
-App Studio's tests fail when two Templates a project can be created from or
+The Apps add-on's tests fail when two Templates a project can be created from or
 switched to have identical facts (`TestSeedTemplatesAreDistinguishableByFacts`):
 a new Template must say what sets it apart.
 
@@ -484,7 +484,7 @@ the database flavours (inputs and validation, the development component and
 its reload rules, verbs, Service, TLS route, status, and the workload but for
 the database URL) differs from `addon.yaml`'s, or when `addon-backend` and
 `addon-database` differ beyond scaffold, declared compute, names and prose.
-App Studio knows an add-on Template by its schema declaring
+The Apps add-on knows an add-on Template by its schema declaring
 `railgridAddonServingSecret`, as the Instance controller does, not by its
 name; `spec.provides.compute` lists `AddonServer` exactly then.
 
@@ -587,10 +587,10 @@ one-use, and the gate learns who signed in from the hub over its own
 connection. The gate holds no credential. Codes live in the hub's memory, so a
 hub with more than one replica needs them shared.
 
-A browser that is not a person's (App Studio's shared browser looking at a
+A browser that is not a person's (the shared preview browser looking at a
 private preview, the thumbnail of a project card) cannot sign in. Its caller
 calls the `access` verb instead: kcp let it (a member, or an add-on that
-claims `instances/access`, as App Studio does), so the add-on asks the hub,
+claims `instances/access`, as the Apps add-on does), so the add-on asks the hub,
 as itself, for a one-use handoff (`/services/authentication/apps/handoff`,
 which only this add-on's workspace may call). The browser opening it holds a
 short hub cookie for that one app, which step 2 honours in place of the
@@ -688,7 +688,7 @@ two schema changes.
 Left in the v1 provider until there is something to run them against:
 
 - The operator mode, the `InfrastructureProvider` kind, and the Helm chart.
-- The App Studio coding-sandbox flow, and publishing the dev agent and
+- The coding-sandbox flow, and publishing the dev agent and
   universal images from a release (`make docker-build-dev-agent
   docker-build-universal-dev` build them; nothing pushes them yet).
 - Metering, the dashboard tile, and cross-provider callers of the verbs (the

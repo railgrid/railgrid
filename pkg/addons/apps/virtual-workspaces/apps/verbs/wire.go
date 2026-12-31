@@ -43,7 +43,7 @@ type ResourceRef struct {
 }
 
 // Error is a verb's failure, as the caller sees it: the status it is
-// answered with, and a code and message (App Studio's reason and message).
+// answered with, and a code and message (reason and message).
 type Error struct {
 	Status    int    `json:"-"`
 	Code      string `json:"code"`
@@ -56,7 +56,7 @@ type Error struct {
 
 // Details are an Error's typed particulars.
 type Details struct {
-	// Conflict is a refused write of a working copy: App Studio's
+	// Conflict is a refused write of a working copy:
 	// conflict {code, changedFiles}, which tells a stale editor tab from a
 	// file that already exists.
 	Conflict *Conflict `json:"conflict,omitempty"`

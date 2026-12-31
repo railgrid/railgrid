@@ -17,14 +17,12 @@ limitations under the License.
 // +k8s:deepcopy-gen=package,register
 // +groupName=apps.ai.railgrid.ai
 
-// Package v1alpha1 is the API of the apps add-on: App Studio, an AI
-// workspace for building an application, from a template, in a repository,
-// with a development sandbox, previews and releases.
+// Package v1alpha1 is the API of the apps add-on: an AI workspace for
+// building an application, from a template, in a repository, with a
+// development sandbox, previews and releases.
 //
 //	Project   one application: its template, repository, environments and
 //	          the infrastructure Instances behind them, and its identity
-//	Session   one conversation with the project's assistant, private to the
-//	          person who started it
 //	Studio    the workspace's shared services (search, a preview browser)
 //	          and the model a project's assistant uses unless told otherwise
 //

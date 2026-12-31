@@ -37,7 +37,7 @@ import (
 	"github.com/railgrid/railgrid/pkg/addons/apps/workspace"
 )
 
-// projectView is a project as App Studio shows it: the Project, joined with
+// projectView is a project as the console shows it: the Project, joined with
 // its Repository and commit history and its working copy's source revision.
 // It is a verb, not a read of the Project, because the join is what no one
 // object carries.

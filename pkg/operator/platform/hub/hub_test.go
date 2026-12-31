@@ -1058,7 +1058,7 @@ func addonOn(addonName, platformName, clusterName string) *operatorv1alpha1.Plat
 }
 
 // The console frames the applications an add-on's RuntimeCluster serves (an
-// App Studio preview): each Gateway's app domain is a frame source, before
+// project preview): each Gateway's app domain is a frame source, before
 // the administrator's, without anyone listing it.
 func TestRuntimeClusterAppDomainsAreFrameSources(t *testing.T) {
 	p := newPlatform(operatorKCP())

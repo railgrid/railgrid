@@ -4,7 +4,7 @@
 // and for a development add-on the usual cause is a server that has not
 // started (it publishes the add-on when it starts).
 
-// PROJECTS_PATH is App Studio's project list, below the workspace scope.
+// PROJECTS_PATH is the Apps add-on's project list, below the workspace scope.
 export const PROJECTS_PATH = '/addons/agents/projects'
 
 export interface MissingAddonRow {
@@ -20,7 +20,7 @@ export interface MissingAddonNotice {
   state: MissingAddonState
   title: string
   message: string
-  // projectsLink says the notice should point at App Studio's projects,
+  // projectsLink says the notice should point at the project list,
   // where a development add-on's project shows why its server is down.
   projectsLink: boolean
 }

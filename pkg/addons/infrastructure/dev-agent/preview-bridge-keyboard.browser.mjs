@@ -14,7 +14,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-// Synthetic origin-bound iframe fixture; the parent is not the App Studio portal.
+// Synthetic origin-bound iframe fixture; the parent is not the console portal.
 // Set PLAYWRIGHT_MODULE and CHROMIUM_EXECUTABLE to run against local Chromium.
 import assert from 'node:assert/strict'
 import http from 'node:http'

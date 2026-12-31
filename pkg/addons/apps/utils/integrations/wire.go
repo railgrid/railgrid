@@ -16,7 +16,7 @@ limitations under the License.
 
 package integrations
 
-// The verbs' requests and answers, App Studio's.
+// The verbs' requests and answers.
 
 import (
 	"bytes"
@@ -88,7 +88,7 @@ func ViewOf(l Located, phase string) View {
 }
 
 // Candidate is an object a project could integrate with, and the actions it
-// could be granted on it (App Studio's available integration).
+// could be granted on it (an available integration).
 type Candidate struct {
 	Environment string                                         `json:"environment"`
 	Alias       string                                         `json:"alias"`

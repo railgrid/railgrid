@@ -39,7 +39,7 @@ package authentication
 // binding a member wrote. The code goes only to the host the Instance is
 // served on.
 //
-// A browser that is not a person's, the App Studio's shared browser taking a
+// A browser that is not a person's, the shared preview browser taking a
 // look at a private preview, is signed in through a handoff: the add-on that
 // runs the Instance (HandoffIssuer) asks PathAppHandoff for a one-use URL on
 // behalf of a caller kcp let call its instances/access verb, and the browser

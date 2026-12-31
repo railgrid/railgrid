@@ -590,7 +590,7 @@ func TestInitializeRepositorySourceQueuesTheWholeTreeAndIsIdempotent(t *testing.
 }
 
 // peerReplica returns a second FileStore over root sharing store's working-copy
-// ledger. That is exactly what a second App Studio replica is since §9 Cut D.3:
+// ledger. That is exactly what a second replica is:
 // its own view of the tree, one control-plane ledger. These tests used to spell
 // it "reopened" and rely on the ledger being JSON the next process re-read.
 func peerReplica(store *FileStore, root string) *FileStore {

@@ -18,7 +18,7 @@ import (
 	runtimekro "github.com/railgrid/railgrid/pkg/addons/infrastructure/utils/kro"
 )
 
-// TestSeedTemplatesMountActionsCredential pins, for both templates App Studio
+// TestSeedTemplatesMountActionsCredential pins, for both templates the Apps add-on
 // builds projects on, where the application's actions token comes from: the
 // Secret the actions-credential verb writes, by the name it writes, mounted
 // whole (no subPath, so a refresh reaches the running app) at the path

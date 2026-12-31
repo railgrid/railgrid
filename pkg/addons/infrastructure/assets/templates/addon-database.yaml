@@ -80,7 +80,7 @@ spec:
       project: its promotion asks for the production add-on as the workspace
       admin who promotes, runs the built image pinned by digest as the
       "<project>-prod" Instance and gives it that kubeconfig. Do not provision
-      an App Studio project's production Instance by hand.
+      an Apps project's production Instance by hand.
 
       INPUTS: name (required); image (the add-on's image, built by the
       scaffold's workflow as ghcr.io/<owner>/<repo>/addon:sha-<commit>);
@@ -111,7 +111,7 @@ spec:
       migration instead: once promoted, change the schema with a new
       migration. Commands run through exec do
       NOT see RAILGRID_ADDON_DATABASE_URL (the executor never inherits the
-      server's environment); the add-on's own server does. App Studio gives
+      server's environment); the add-on's own server does. The Apps add-on gives
       an add-on project its own development add-on (an AddonRequest
       "<project>-dev") and sets secretFiles.kubeconfig to its kubeconfig.
       Commands run through exec may take up to 10 minutes.

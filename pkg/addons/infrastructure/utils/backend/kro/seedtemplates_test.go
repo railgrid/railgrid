@@ -341,7 +341,7 @@ func TestSeedTemplateBuildWorkflowDeclarations(t *testing.T) {
 }
 
 // TestSeedTemplatesSimpleWebappIsDevelopmentCapable pins the simple-webapp
-// contract App Studio depends on: a single dev component ("app") claiming the
+// contract the Apps add-on depends on: a single dev component ("app") claiming the
 // workspace root, the synthesized dev overlay in the RGD, public exposure via
 // HTTPRoute, and the status fields the preview (status.url) and data plane
 // (controlSecretRef, components) resolve through.
@@ -355,7 +355,7 @@ func TestSeedTemplatesSimpleWebappIsDevelopmentCapable(t *testing.T) {
 		t.Fatalf("instance kind = %q, want %q", got, want)
 	}
 	if tmpl.Spec.Development == nil {
-		t.Fatal("simple-webapp declares no spec.development — it cannot back an App Studio project")
+		t.Fatal("simple-webapp declares no spec.development — it cannot back an Apps project")
 	}
 	comp, ok := tmpl.Spec.Development.Components["app"]
 	if !ok {

@@ -45,7 +45,7 @@ import (
 //     add-on's workspace by a membership row of their own; an organization
 //     admin, who is admin of every workspace without one, is not an author
 //     of every add-on, and approves like anyone else;
-//   - a development add-on (asked for for an App Studio sandbox,
+//   - a development add-on (asked for for a project sandbox,
 //     AddonRequestStageLabel) runs for its authors alone, and cannot be
 //     approved: it is rebuilt all the time;
 //   - anyone else who may see the workspace's binding, once an admin of the

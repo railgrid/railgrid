@@ -21,9 +21,9 @@ import (
 )
 
 // RepositoryCheckout is a durable request to read a managed Repository's text
-// tree into a provider-owned source bundle — the CommitBundle flow in reverse
-// (docs/app-studio-template-sandboxes.md §5). Consumers (App Studio workspace
-// hydration, repo import) receive the files through the checkout MCP tool;
+// tree into a provider-owned source bundle — the CommitBundle flow in reverse.
+// Consumers (Apps project workspace hydration, repo import) receive the files
+// through the checkout MCP tool;
 // contents stay in the provider's bundle store so a repository tree never
 // bloats kcp/etcd.
 //

@@ -1,4 +1,4 @@
-// Reasoning effort, as v1's App Studio model settings offered it
+// Reasoning effort, as the legacy v1 model settings offered it
 // (ReasoningEffortControl.vue, reasoning.ts). The API takes any lowercase
 // word; what a model accepts is the model's, and there is no catalog here to
 // ask, so the levels the providers name are offered and a saved value outside

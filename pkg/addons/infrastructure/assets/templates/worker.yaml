@@ -4,7 +4,7 @@ metadata:
   name: worker
 spec:
   displayName: "Background worker"
-  description: "A long-running background process — Deployment only, no Service, no URL. Queue consumers, bots, pollers. No database of its own: relational data (Postgres) or a cache comes from a separate database / redis-cache instance via the connections input. Development-capable: can back an App Studio project with a hot-reload dev process."
+  description: "A long-running background process — Deployment only, no Service, no URL. Queue consumers, bots, pollers. No database of its own: relational data (Postgres) or a cache comes from a separate database / redis-cache instance via the connections input. Development-capable: can back an Apps project with a hot-reload dev process."
   category: Workloads
   version: 0.2.0
   # exposure: what the platform tells callers about reaching an instance.
@@ -137,7 +137,7 @@ spec:
       - rule: "(has(self.railgridMode) && self.railgridMode == 'development') || has(self.image)"
         message: "image is required in production mode"
 
-  # ── Development mode (docs/app-studio-template-sandboxes.md) ──────────
+  # ── Development mode ──────────────────────────────────────────────────
   # Single component claiming the whole project workspace. The component
   # declares no port — a worker serves no traffic; the dev overlay still
   # injects the control port for sync/logs/restart.

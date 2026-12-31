@@ -49,7 +49,7 @@ const (
 	// devImageTokenPrefix is the reserved token family template authors put in
 	// spec.development.components[].devImage — ${railgrid.devImage.<toolchain>},
 	// resolved from RAILGRID_DEV_IMAGE_<TOOLCHAIN>. Platform-managed: tenants
-	// never pick dev images (docs/app-studio-template-sandboxes.md §1).
+	// never pick dev images.
 	devImageTokenPrefix = "${railgrid.devImage."
 
 	// devAgentImageToken is the injector image carrying the static

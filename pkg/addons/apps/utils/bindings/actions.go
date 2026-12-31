@@ -21,7 +21,7 @@ package bindings
 // infrastructure's development overlay turns these Template inputs into the
 // application's environment (RAILGRID_ACTIONS_BASE_URL, RAILGRID_PROJECT,
 // RAILGRID_PROJECT_UID, RAILGRID_ACTIONS_ENVIRONMENT,
-// RAILGRID_ACTIONS_INSTANCE), App Studio's names, which its server-side
+// RAILGRID_ACTIONS_INSTANCE), whose names the server-side
 // Actions SDK reads, and the CA bundle the application trusts kcp's
 // certificate with (NODE_EXTRA_CA_CERTS). None of them is a credential, and
 // none authorizes anything: kcp decides every call on the project's role.

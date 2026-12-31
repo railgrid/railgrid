@@ -28,7 +28,7 @@ import (
 // on repositories/commit and may get the Repository — and a result a
 // consumer can follow: the commit's name
 // and UID. It does NOT wait for the commit to land; the CR is the thing to
-// watch, and a consumer that needs the outcome watches it (App Studio's
+// watch, and a consumer that needs the outcome watches it (the Apps add-on's
 // project reconciler does exactly that).
 const Commit = "commit"
 

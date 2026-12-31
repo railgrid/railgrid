@@ -1,5 +1,5 @@
 /**
- * Server-side client for a Railgrid App Studio project's approved integration
+ * Server-side client for a Railgrid Apps project's approved integration
  * actions, through the apps add-on's `integration-actions` verb.
  */
 

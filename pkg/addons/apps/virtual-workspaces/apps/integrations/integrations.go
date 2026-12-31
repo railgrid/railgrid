@@ -15,7 +15,7 @@ limitations under the License.
 */
 
 // Package integrations serves a project's integrations with the objects of
-// other add-ons (utils/integrations): App Studio's integrations and
+// other add-ons (utils/integrations): the integrations and
 // integration-actions verbs, on projects.
 //
 //	GET    integrations          the integrations, with status; what the project

@@ -415,7 +415,7 @@ func authInstanceUIDValue(inst *unstructured.Unstructured) (string, bool, error)
 }
 
 // stampAuthInstanceUID converges the trusted Instance UID into values before
-// the runtime graph is synchronized. App Studio never supplies this value;
+// the runtime graph is synchronized. The Apps add-on never supplies this value;
 // its merge preserves the provider-computed field observed from this object.
 func (c *Controller) stampAuthInstanceUID(ctx context.Context, tenantClient client.Client, inst *unstructured.Unstructured) (bool, error) {
 	want, configured, err := authInstanceUIDValue(inst)

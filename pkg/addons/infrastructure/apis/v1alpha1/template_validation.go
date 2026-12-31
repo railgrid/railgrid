@@ -148,7 +148,7 @@ func (s *TemplateSpec) ValidateDevelopment() error {
 }
 
 // ValidateRailgridAuth checks the explicitly declared Railgrid Auth
-// integration contract. It describes the shape App Studio can configure and
+// integration contract. It describes the shape the Apps add-on can configure and
 // the API component it can develop; it does not prove that application code
 // enforces authorization for protected data.
 func (s *TemplateSpec) ValidateRailgridAuth() error {

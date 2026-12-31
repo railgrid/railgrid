@@ -63,7 +63,7 @@ var (
 const edgeStatsGroup = "edgestats.e2e.railgrid.ai"
 
 // edgeStatsAddon is an organization's add-on that uses the edges add-on, as
-// one App Studio builds to track a workspace's edges: Widgets, with a verb,
+// one the Apps add-on builds to track a workspace's edges: Widgets, with a verb,
 // namespaces, that lists the namespaces of the edge cluster its input names,
 // through the edges add-on's k8s verb, as the add-on.
 func edgeStatsAddon(use sdkaddon.Use) sdkaddon.Addon {

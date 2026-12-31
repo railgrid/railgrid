@@ -28,7 +28,7 @@ func TestNormalizeWorkflowFileName(t *testing.T) {
 		"":                                    "build.yaml",
 		"   ":                                 "build.yaml",
 		"build.yaml":                          "build.yaml",
-		" railgrid-app-studio-build.yml ":     "railgrid-app-studio-build.yml",
+		" custom-build.yml ":                  "custom-build.yml",
 		".github/workflows/build.yaml":        "build.yaml",
 		".github/workflows/ci.yml":            "ci.yml",
 		"/.github/workflows/ci.yml":           "ci.yml",

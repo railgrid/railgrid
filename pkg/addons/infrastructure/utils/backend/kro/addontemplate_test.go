@@ -198,7 +198,7 @@ func TestAddonTemplateValues(t *testing.T) {
 		t.Fatal("an Instance naming no kubeconfig Secret was admitted")
 	}
 	// A project's development sandbox exists before its add-on does, and
-	// App Studio hands it the access input every development binding gets.
+	// the Apps add-on hands it the access input every development binding gets.
 	dev := map[string]any{"name": "greetings-dev", "railgridMode": "development", "access": "private"}
 	if _, errs := contract.ValidateAndDefault(context.Background(), dev); len(errs) != 0 {
 		t.Fatalf("a development Instance without a kubeconfig was refused: %v", errs)

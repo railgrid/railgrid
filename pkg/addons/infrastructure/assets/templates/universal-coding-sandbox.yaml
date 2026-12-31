@@ -82,7 +82,7 @@ spec:
     # the setup-only graph so the existing /sync and /exec contracts work.
     providerActions: false
     # Test fixtures may shorten these values; production seeds retain a cache
-    # for up to 12 hours. App Studio may evict an unclaimed cache for tenant
+    # for up to 12 hours. The Apps add-on may evict an unclaimed cache for tenant
     # quota pressure, but infrastructure must not delete a successful cache
     # after the old 30-minute idle window.
     maxLifetimeSeconds: 43200

@@ -399,7 +399,7 @@ watch(contextGeneration, () => {
             <details class="muted">
               <summary>Token permissions</summary>
               <p>For a fine-grained token, select the resource owner and repositories. Grant <strong>Contents: read and write</strong> for code changes, <strong>Administration: read and write</strong> for repository management, and <strong>Workflows: read and write</strong> to edit GitHub Actions workflows.</p>
-              <p>For a classic token, grant <code>repo</code>. Add <code>workflow</code> for GitHub Actions and App Studio builds or <code>delete_repo</code> to delete repositories. Viewing packages requires a classic token with <code>read:packages</code>.</p>
+              <p>For a classic token, grant <code>repo</code>. Add <code>workflow</code> for GitHub Actions and project builds or <code>delete_repo</code> to delete repositories. Viewing packages requires a classic token with <code>read:packages</code>.</p>
               <p>Check your organization’s token policy for approval and SSO requirements. <a href="https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/managing-your-personal-access-tokens" target="_blank" rel="noopener noreferrer">GitHub token setup guide (opens in a new tab)</a></p>
             </details>
           </div>

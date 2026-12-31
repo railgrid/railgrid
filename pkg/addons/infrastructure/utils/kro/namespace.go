@@ -64,7 +64,7 @@ func TenantNamespace(tenantPath string) string { return tenantNamespaceName(tena
 // or they land in an empty namespace no pod can see.
 //
 // An empty sourceNamespace defaults to "default": instances created without an
-// explicit namespace (e.g. App Studio's promoted Application/SimpleWebApp) carry
+// explicit namespace (e.g. a promoted Application/SimpleWebApp) carry
 // namespace "" on the instance object, yet their children materialize into
 // "<sourceCluster>-default" (children default to the "default" namespace). Bare
 // concatenation would produce "<sourceCluster>-", which is both an invalid

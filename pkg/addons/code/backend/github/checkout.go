@@ -36,7 +36,7 @@ import (
 )
 
 // Default checkout bounds when the caller passes zero values. They mirror the
-// App Studio workspace bounds the checked-out tree ultimately lands in.
+// project workspace bounds the checked-out tree ultimately lands in.
 const (
 	defaultCheckoutMaxFiles                = 500
 	defaultCheckoutMaxFileBytes            = 2 << 20  // 2 MiB per text file

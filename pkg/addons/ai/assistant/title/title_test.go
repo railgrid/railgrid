@@ -22,34 +22,24 @@ import (
 	"strings"
 	"testing"
 
-	einomodel "github.com/cloudwego/eino/components/model"
-	"github.com/cloudwego/eino/schema"
-
 	"github.com/railgrid/railgrid/pkg/addons/ai/assistant"
+	llm "github.com/railgrid/railgrid/pkg/addons/ai/assistant/model"
 	assistantmemory "github.com/railgrid/railgrid/pkg/addons/ai/assistant/store/memory"
 	"github.com/railgrid/railgrid/pkg/addons/ai/resolve"
 )
 
-type stubChatModel struct {
-	reply *schema.Message
+type stubTitleClient struct {
+	reply llm.Response
 	err   error
-	got   []*schema.Message
+	got   llm.Request
 }
 
-func (m *stubChatModel) Generate(_ context.Context, input []*schema.Message, _ ...einomodel.Option) (*schema.Message, error) {
-	m.got = input
+func (m *stubTitleClient) Stream(_ context.Context, req llm.Request, _ func(llm.Delta)) (llm.Response, error) {
+	m.got = req
 	if m.err != nil {
-		return nil, m.err
+		return llm.Response{}, m.err
 	}
 	return m.reply, nil
-}
-
-func (m *stubChatModel) Stream(context.Context, []*schema.Message, ...einomodel.Option) (*schema.StreamReader[*schema.Message], error) {
-	return nil, errors.New("not implemented")
-}
-
-func (m *stubChatModel) WithTools([]*schema.ToolInfo) (einomodel.BaseChatModel, error) {
-	return m, nil
 }
 
 func TestStripPageContextAndFirstLine(t *testing.T) {
@@ -118,8 +108,8 @@ func TestFirstUserMessageAndAsk(t *testing.T) {
 		t.Fatalf("FirstUserMessage = %q", gotMsg)
 	}
 
-	stub := &stubChatModel{reply: schema.AssistantMessage("Title: \"Investigate Prod Redis Latency.\"", nil)}
-	gotTitle, err := Ask(ctx, func(context.Context, resolve.Settings) (einomodel.BaseChatModel, error) {
+	stub := &stubTitleClient{reply: llm.Response{Content: "Title: \"Investigate Prod Redis Latency.\""}}
+	gotTitle, err := Ask(ctx, func(context.Context, resolve.Settings) (Client, error) {
 		return stub, nil
 	}, resolve.Settings{ModelID: "gpt-6-luna"}, gotMsg)
 	if err != nil {
@@ -128,21 +118,24 @@ func TestFirstUserMessageAndAsk(t *testing.T) {
 	if gotTitle != "Investigate Prod Redis Latency" {
 		t.Fatalf("Ask title = %q", gotTitle)
 	}
-	if len(stub.got) != 2 || stub.got[1].Content != "Check prod Redis latency" {
-		t.Fatalf("unexpected model input: %+v", stub.got)
+	if len(stub.got.System) != 1 || stub.got.System[0] != SystemPrompt {
+		t.Fatalf("unexpected system prompt: %+v", stub.got.System)
+	}
+	if len(stub.got.Messages) != 1 || stub.got.Messages[0].Content != "Check prod Redis latency" {
+		t.Fatalf("unexpected model input: %+v", stub.got.Messages)
 	}
 
 	// Rejects non-title answers with ErrInvalidTitle.
-	bad := &stubChatModel{reply: schema.AssistantMessage("Sure!", nil)}
-	if _, err := Ask(ctx, func(context.Context, resolve.Settings) (einomodel.BaseChatModel, error) {
+	bad := &stubTitleClient{reply: llm.Response{Content: "Sure!"}}
+	if _, err := Ask(ctx, func(context.Context, resolve.Settings) (Client, error) {
 		return bad, nil
 	}, resolve.Settings{ModelID: "gpt-6-luna"}, gotMsg); !errors.Is(err, ErrInvalidTitle) {
 		t.Fatalf("expected ErrInvalidTitle for invalid 1-word answer, got %v", err)
 	}
-	nilReply := &stubChatModel{reply: nil}
-	if _, err := Ask(ctx, func(context.Context, resolve.Settings) (einomodel.BaseChatModel, error) {
-		return nilReply, nil
+	emptyReply := &stubTitleClient{reply: llm.Response{}}
+	if _, err := Ask(ctx, func(context.Context, resolve.Settings) (Client, error) {
+		return emptyReply, nil
 	}, resolve.Settings{ModelID: "gpt-6-luna"}, gotMsg); !errors.Is(err, ErrInvalidTitle) {
-		t.Fatalf("expected ErrInvalidTitle for nil reply, got %v", err)
+		t.Fatalf("expected ErrInvalidTitle for empty reply, got %v", err)
 	}
 }

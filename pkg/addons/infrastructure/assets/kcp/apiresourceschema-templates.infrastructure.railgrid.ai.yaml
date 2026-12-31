@@ -1,7 +1,7 @@
 apiVersion: apis.kcp.io/v1alpha1
 kind: APIResourceSchema
 metadata:
-  name: v261212-5e9c4ea25.templates.infrastructure.railgrid.ai
+  name: v261231-13f9853f5.templates.infrastructure.railgrid.ai
 spec:
   group: infrastructure.railgrid.ai
   names:
@@ -154,13 +154,11 @@ spec:
                 railgridMode: development (the platform-reserved instance spec field the
                 Template controller injects); templates without one are
                 production-only.
-
-                See docs/app-studio-template-sandboxes.md for the end-to-end design.
               properties:
                 build:
                   description: |-
                     Build optionally declares the repository-owned GitHub Actions workflow
-                    that builds this template's production images. App Studio observes and
+                    that builds this template's production images. The Apps add-on observes and
                     dispatches this workflow; it never authors or rewrites it. Absence means
                     the template declares no CI workflow.
                   properties:
@@ -196,7 +194,7 @@ spec:
                           image feeds when the project is launched (e.g. "frontendImage" for the
                           frontend component, "image" for a single-component template). It is the
                           link between a development component and the production image field that
-                          runs it: App Studio builds one OCI image per component (build context =
+                          runs it: the Apps add-on builds one OCI image per component (build context =
                           WorkspacePath) and, on launch, sets each named input to that component's
                           built digest before provisioning the instance with railgridMode:
                           production. Empty means the component produces no launchable image (e.g.
@@ -345,9 +343,8 @@ spec:
                     Scaffold optionally names starter code for a fresh project built on
                     this template. Its layout MUST match the components' workspacePaths and
                     it SHOULD ship CI workflows that build each component's production
-                    image, with the owned workflow declared by Build (see
-                    docs/app-studio-template-sandboxes.md §4.1a). Consumed by App Studio at
-                    project bootstrap; opaque to the infrastructure provider.
+                    image, with the owned workflow declared by Build. Consumed by the Apps
+                    add-on at project bootstrap; opaque to the infrastructure provider.
                   properties:
                     ref:
                       description: |-
@@ -595,8 +592,6 @@ spec:
                 instance (e.g. sandboxrunners/<name>/log) so consumers reach a workload's
                 data plane without holding a credential to the runtime cluster themselves.
                 Empty means the template's instances expose no data plane.
-
-                See docs/app-studio-runtime-decoupling.md for the end-to-end design.
               properties:
                 components:
                   additionalProperties:

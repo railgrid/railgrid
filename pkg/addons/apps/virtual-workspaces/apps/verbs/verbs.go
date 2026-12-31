@@ -18,7 +18,7 @@ limitations under the License.
 // table of verbs by resource and HTTP method, the workspace a verb acts in as
 // the add-on, and the wire.
 //
-// The wire is App Studio's, carried over: a verb answers the HTTP methods it
+// A verb answers the HTTP methods defined here
 // answered there (a verb that reads and writes one thing keeps one verb, and
 // one grant, with a handler per method), the parameters it took from the
 // query string stay there, and a body is {"input": <the request it took>}. It

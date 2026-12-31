@@ -105,7 +105,7 @@ type InstanceSpec struct {
 	//
 	// It is a typed reference because the alternative is a naming
 	// convention: this provider used to look for "<instance>-registry" and
-	// App Studio used to mint exactly that name, which coupled the two
+	// the Apps add-on used to mint exactly that name, which coupled the two
 	// providers by a string neither of them validated
 	// (docs/provider-contract-review.md M8). A producer now says which
 	// Secret it wrote, and an unset ref means "this instance pulls from a

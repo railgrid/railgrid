@@ -17,7 +17,7 @@ limitations under the License.
 package integrations
 
 // Approving and revoking the actions of an integration. A request is the
-// integration's whole declaration, App Studio's allowedActions: what it
+// integration's whole declaration, allowedActions: what it
 // lists is what the binding has afterwards. An action the binding had and
 // the request leaves out is gone, record and all; one it marks revoked keeps
 // its record and leaves the role.

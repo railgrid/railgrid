@@ -536,7 +536,7 @@ KCP_MAPPINGS := $(abspath $(KCP_DATA_DIR))/hub-mappings.yaml
 # The add-ons the dev hub runs for every organization (see "The edges add-on").
 CORE_ADDONS ?= edges,code,infrastructure,ai,agents
 # The dev runtime cluster's apps (DEV_APPS_*), which the console frames: an
-# App Studio project's preview.
+# project's preview.
 PORTAL_FRAME_SOURCE ?= https://*.apps.127.0.0.1.sslip.io:10443
 
 HUB_FLAGS_BASE := \

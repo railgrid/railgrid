@@ -15,7 +15,7 @@ limitations under the License.
 */
 
 // Package railgridauth validates the declared Infrastructure template wiring
-// used by App Studio's Railgrid Auth integration.
+// used by the Apps add-on's Railgrid Auth integration.
 package railgridauth
 
 import (

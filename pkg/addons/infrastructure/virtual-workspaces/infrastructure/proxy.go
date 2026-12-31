@@ -49,7 +49,6 @@ type Runtime interface {
 }
 
 // controlTokenHeader is the header the sandbox runner's control sidecar checks.
-// Kept identical to App Studio's today so the runner image is unchanged.
 const controlTokenHeader = "X-Sandbox-Control-Token"
 
 // serveProxy reverse-proxies the request to the resolved runtime Service via

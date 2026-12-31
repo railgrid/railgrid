@@ -512,7 +512,7 @@ func TestSeedTemplatesOwnIngressPodsHaveAPolicy(t *testing.T) {
 	}
 }
 
-// App Studio promotes an add-on project like any project: each promotion
+// The Apps add-on promotes an add-on project like any project: each promotion
 // sets a fresh railgridRedeployRevision, which must roll the server's pods
 // (even on the same image) and is how the Instance reports the rollout it
 // observed. Every add-on Template declares it and stamps it on the pods.

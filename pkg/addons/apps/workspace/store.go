@@ -14,7 +14,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-// Package workspace stores App Studio project files in an add-on-owned
+// Package workspace stores Apps project files in an add-on-owned
 // checkout/workspace directory.
 package workspace
 
