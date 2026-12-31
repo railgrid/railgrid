@@ -143,10 +143,12 @@ func (r *Reconciler) seed(ctx context.Context, c client.Client, cluster string, 
 		if err != nil {
 			return seedResult{seed: &next}, fmt.Errorf("reading template %q: %w", template, err)
 		}
+		subpathOpts := subpathOptionsForProject(p)
 		if adopted {
 			// An imported tree rarely has the Template's build workflow, and
-			// without it nothing builds an image: that one file is added.
-			workflow, err := seed.BuildWorkflow(ctx, r.Files, scope, t, r.Fetch)
+			// without it nothing builds an image: that one file is added
+			// (disambiguated for subpath monorepo Projects).
+			workflow, err := seed.BuildWorkflowSubpath(ctx, r.Files, scope, t, r.Fetch, subpathOpts)
 			if err != nil {
 				return seedResult{seed: &next, condition: seedCondition(metav1.ConditionFalse, seedFailedReason, "Build workflow not added: "+err.Error())}, err
 			}
@@ -154,7 +156,7 @@ func (r *Reconciler) seed(ctx context.Context, c client.Client, cluster string, 
 				messages = append(messages, "Added the template's build workflow "+workflow)
 			}
 		} else {
-			seeded, err := seed.Scaffold(ctx, r.Files, scope, t, r.Fetch)
+			seeded, err := seed.ScaffoldSubpath(ctx, r.Files, scope, t, r.Fetch, subpathOpts)
 			if err != nil {
 				return seedResult{seed: &next, condition: seedCondition(metav1.ConditionFalse, seedFailedReason, "Scaffold unavailable: "+err.Error())}, err
 			}
@@ -206,4 +208,29 @@ func (r *Reconciler) importRepository(ctx context.Context, c client.Client, clus
 		return seed.Imported{}, fmt.Errorf("recording the import: %w", err)
 	}
 	return seed.Import(ctx, r.Files, scope, expected, out)
+}
+
+// subpathOptionsForProject builds seed.SubpathOptions from p's repository
+// binding, preserving root "." defaults when path is unset.
+func subpathOptionsForProject(p *appsv1alpha1.Project) seed.SubpathOptions {
+	if p == nil || p.Spec.Repository == nil {
+		return seed.SubpathOptions{}
+	}
+	repoName := strings.TrimSpace(p.Spec.Repository.Name)
+	if repoName == "" {
+		repoName = strings.TrimSpace(p.Spec.Repository.RepositoryRef)
+	}
+	normPath, err := appsworkspace.NormalizeRepoPath(p.Spec.Repository.Path)
+	if err != nil || normPath == "" {
+		normPath = "."
+	}
+	return seed.SubpathOptions{
+		ProjectName:   p.Name,
+		Repository:    repoName,
+		Branch:        strings.TrimSpace(p.Spec.Repository.Branch),
+		Path:          normPath,
+		IncludePaths:  p.Spec.Repository.IncludePaths,
+		WorkflowFile:  strings.TrimSpace(p.Spec.Repository.WorkflowFile),
+		PackagePrefix: strings.TrimSpace(p.Spec.Repository.PackagePrefix),
+	}
 }
