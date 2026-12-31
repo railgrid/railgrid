@@ -119,7 +119,17 @@ func ScaffoldSubpath(ctx context.Context, files *workspace.FileStore, scope work
 	if fetch == nil {
 		fetch = scaffold.Fetch
 	}
-	existing, err := files.ListFiles(ctx, scope, workspace.ListOptions{})
+	listOpts := workspace.ListOptions{Limit: workspace.MaxListLimit}
+	if opts.IsSubpath() {
+		sub := normalizePath(opts.Path)
+		prefix := sub + "/"
+		wf := opts.EffectiveWorkflowFile(t.BuildWorkflowPath)
+		listOpts.Filter = func(rel string) bool {
+			clean := path.Clean(strings.TrimPrefix(rel, "./"))
+			return clean == sub || strings.HasPrefix(clean, prefix) || clean == wf
+		}
+	}
+	existing, err := files.ListFiles(ctx, scope, listOpts)
 	if err != nil {
 		return 0, fmt.Errorf("listing workspace before scaffold seed: %w", err)
 	}
@@ -165,7 +175,7 @@ func ScaffoldSubpath(ctx context.Context, files *workspace.FileStore, scope work
 	// The fetch may take long enough for someone to write the working copy.
 	// Look again; past this point the transaction's create-only changes and
 	// the versioned .gitignore replacement fence the rest.
-	current, err := files.ListFiles(ctx, scope, workspace.ListOptions{})
+	current, err := files.ListFiles(ctx, scope, listOpts)
 	if err != nil {
 		return 0, fmt.Errorf("listing workspace after scaffold fetch: %w", err)
 	}
@@ -243,19 +253,11 @@ func BuildWorkflowSubpath(ctx context.Context, files *workspace.FileStore, scope
 	src := path.Clean(strings.TrimPrefix(t.BuildWorkflowPath, "/"))
 	want := opts.EffectiveWorkflowFile(t.BuildWorkflowPath)
 	present := func() (bool, error) {
-		list, err := files.ListFiles(ctx, scope, workspace.ListOptions{})
+		exists, err := files.FileExists(ctx, scope, want)
 		if err != nil {
-			return false, fmt.Errorf("listing workspace: %w", err)
+			return false, fmt.Errorf("checking %s: %w", want, err)
 		}
-		if list.Truncated {
-			return false, fmt.Errorf("listing workspace before build workflow seed was truncated at %d files", list.Limit)
-		}
-		for _, f := range list.Files {
-			if path.Clean(f.Path) == want {
-				return true, nil
-			}
-		}
-		return false, nil
+		return exists, nil
 	}
 	if found, err := present(); err != nil || found {
 		return "", err

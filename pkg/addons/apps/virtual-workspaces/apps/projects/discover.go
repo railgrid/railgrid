@@ -17,8 +17,14 @@ limitations under the License.
 package projects
 
 import (
+	"bytes"
+	"context"
+	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"net/http"
+	"os"
+	"os/exec"
 	"path"
 	"regexp"
 	"sort"
@@ -27,9 +33,12 @@ import (
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/client-go/rest"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	appsv1alpha1 "github.com/railgrid/railgrid/pkg/addons/apps/apis/v1alpha1"
+	"github.com/railgrid/railgrid/pkg/addons/apps/controllers/sourceworkspace"
 	"github.com/railgrid/railgrid/pkg/addons/apps/utils/bindings"
 	"github.com/railgrid/railgrid/pkg/addons/apps/utils/codecommit"
 	"github.com/railgrid/railgrid/pkg/addons/apps/virtual-workspaces/apps/verbs"
@@ -112,7 +121,18 @@ func (s *Server) discoverMonorepo(w http.ResponseWriter, r *http.Request, call v
 			}
 		}
 	}
-	// Fallback to the code add-on checkout verb so discovery works before any Project exists.
+	// For cold discovery (no SourceWorkspace checkout yet), use a lightweight
+	// partial clone (--filter=blob:none --no-checkout) via code's
+	// mint-clone-token so >500-file monorepos discover every app without
+	// hitting code checkout's 500-file ceiling.
+	if !loaded && call.Workspace.Config != nil {
+		if paths, files, pErr := discoverViaPartialClone(ctx, c, call.Workspace.Config, call.Cluster, repo, branch); pErr == nil {
+			allPaths = paths
+			contents = files
+			loaded = true
+		}
+	}
+	// Fallback to the code add-on checkout verb when git/clone-token is unavailable.
 	if !loaded {
 		out, err := s.checkoutRepository(ctx, call, repoRef, branch)
 		if err != nil {
@@ -130,6 +150,119 @@ func (s *Server) discoverMonorepo(w http.ResponseWriter, r *http.Request, call v
 		}
 	}
 	verbs.WriteResult(w, r, call, discoverMonorepoTree(allPaths, contents, repoRef, normalizeBranchForCompare(branch, defaultBranch), existing))
+}
+
+var discoverConnectionGVK = schema.GroupVersionKind{Group: "code.railgrid.ai", Version: "v1alpha1", Kind: "Connection"}
+
+// discoverViaPartialClone performs a lightweight temporary partial clone with
+// no working-tree checkout, lists all paths with `git ls-tree`, and reads only
+// discovery manifest blobs so >500-file monorepos discover cleanly.
+func discoverViaPartialClone(ctx context.Context, c client.Reader, cfg *rest.Config, cluster string, repo *unstructured.Unstructured, branch string) ([]string, map[string]string, error) {
+	connName, _, _ := unstructured.NestedString(repo.Object, "spec", "connectionRef")
+	connName = strings.TrimSpace(connName)
+	var conn *unstructured.Unstructured
+	if connName != "" {
+		conn = &unstructured.Unstructured{}
+		conn.SetGroupVersionKind(discoverConnectionGVK)
+		if err := c.Get(ctx, client.ObjectKey{Name: connName}, conn); err != nil {
+			conn = nil
+		}
+	}
+	owner, _, _ := unstructured.NestedString(repo.Object, "spec", "owner")
+	if strings.TrimSpace(owner) == "" && conn != nil {
+		owner, _, _ = unstructured.NestedString(conn.Object, "spec", "owner")
+	}
+	name, _, _ := unstructured.NestedString(repo.Object, "spec", "name")
+	slug := strings.TrimSpace(owner) + "/" + strings.TrimSpace(name)
+	if strings.TrimSpace(owner) == "" || strings.TrimSpace(name) == "" {
+		return nil, nil, fmt.Errorf("repository slug incomplete")
+	}
+	connUID := ""
+	if conn != nil {
+		connUID = string(conn.GetUID())
+	}
+	codeClient := &sourceworkspace.HTTPCodeClient{
+		Configs: func(context.Context, string) (*rest.Config, error) { return cfg, nil },
+	}
+	creds, err := codeClient.MintCloneToken(ctx, sourceworkspace.RepoIdentity{
+		Cluster:       cluster,
+		RepositoryRef: repo.GetName(),
+		RepositoryUID: string(repo.GetUID()),
+		ConnectionUID: connUID,
+		Slug:          slug,
+	})
+	if err != nil {
+		return nil, nil, err
+	}
+	remote := strings.TrimSpace(creds.RemoteURL)
+	if !strings.HasPrefix(remote, "https://") && !strings.HasPrefix(remote, "http://") {
+		return nil, nil, fmt.Errorf("unsupported clone URL scheme")
+	}
+	tmpDir, err := os.MkdirTemp("", "railgrid-discover-*")
+	if err != nil {
+		return nil, nil, err
+	}
+	defer func() { _ = os.RemoveAll(tmpDir) }()
+
+	runGit := func(dir string, args ...string) (string, error) {
+		var gitArgs []string
+		if creds.Token != "" {
+			username := strings.TrimSpace(creds.Username)
+			if username == "" {
+				username = "x-access-token"
+			}
+			encoded := base64.StdEncoding.EncodeToString([]byte(username + ":" + creds.Token))
+			gitArgs = append(gitArgs, "-c", "http.extraHeader=Authorization: Basic "+encoded)
+		}
+		gitArgs = append(gitArgs, args...)
+		cmd := exec.CommandContext(ctx, "git", gitArgs...)
+		if dir != "" {
+			cmd.Dir = dir
+		}
+		cmd.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0")
+		var stdout, stderr bytes.Buffer
+		cmd.Stdout = &stdout
+		cmd.Stderr = &stderr
+		if err := cmd.Run(); err != nil {
+			msg := strings.TrimSpace(stderr.String())
+			if creds.Token != "" {
+				msg = strings.ReplaceAll(msg, creds.Token, "[REDACTED]")
+			}
+			return "", fmt.Errorf("git %s: %w: %s", args[0], err, msg)
+		}
+		return stdout.String(), nil
+	}
+
+	cloneArgs := []string{"clone", "--depth=1", "--filter=blob:none", "--no-checkout", "--single-branch"}
+	if br := strings.TrimSpace(branch); br != "" {
+		cloneArgs = append(cloneArgs, "--branch", br)
+	}
+	cloneArgs = append(cloneArgs, remote, tmpDir)
+	if _, err := runGit("", cloneArgs...); err != nil {
+		return nil, nil, err
+	}
+	treeOut, err := runGit(tmpDir, "ls-tree", "-r", "--name-only", "-z", "HEAD")
+	if err != nil {
+		return nil, nil, err
+	}
+	var allPaths []string
+	var manifestPaths []string
+	for _, p := range strings.Split(treeOut, "\x00") {
+		if p == "" {
+			continue
+		}
+		allPaths = append(allPaths, p)
+		if isDiscoveryManifestPath(p) {
+			manifestPaths = append(manifestPaths, p)
+		}
+	}
+	contents := make(map[string]string, len(manifestPaths))
+	for _, p := range manifestPaths {
+		if data, err := runGit(tmpDir, "show", "HEAD:"+p); err == nil {
+			contents[p] = data
+		}
+	}
+	return allPaths, contents, nil
 }
 
 // discoverMonorepoRequest is POST studios/{studio}/discover-monorepo input.

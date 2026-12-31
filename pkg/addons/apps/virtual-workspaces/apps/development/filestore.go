@@ -181,9 +181,20 @@ func (t fileStoreTree) SourceRevision(ctx context.Context, scope Scope) (uint64,
 	return revision, treeError(err)
 }
 
+// FilteredSourceTree is optionally implemented by a SourceTree so monorepo
+// syncs filter out unrelated sibling-app files before counting toward the
+// 5,000-file snapshot limit.
+type FilteredSourceTree interface {
+	ReadFiltered(ctx context.Context, scope Scope, maxTextBytes int64, filter func(relPath string) bool) (Tree, error)
+}
+
 func (t fileStoreTree) Read(ctx context.Context, scope Scope, maxTextBytes int64) (Tree, error) {
+	return t.ReadFiltered(ctx, scope, maxTextBytes, nil)
+}
+
+func (t fileStoreTree) ReadFiltered(ctx context.Context, scope Scope, maxTextBytes int64, filter func(relPath string) bool) (Tree, error) {
 	var out Tree
-	err := t.store.WithReadSnapshot(ctx, storeScope(scope), workspace.ListOptions{Limit: workspace.MaxListLimit}, func(snap workspace.ReadSnapshot) error {
+	err := t.store.WithReadSnapshot(ctx, storeScope(scope), workspace.ListOptions{Limit: workspace.MaxListLimit, Filter: filter}, func(snap workspace.ReadSnapshot) error {
 		out = Tree{SourceRevision: snap.SourceRevision, Truncated: snap.Files.Truncated}
 		for _, info := range snap.Files.Files {
 			// ReadFileWithoutVersion clamps MaxBytes to workspace.MaxReadMaxBytes

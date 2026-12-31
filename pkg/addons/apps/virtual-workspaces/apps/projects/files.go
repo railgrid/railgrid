@@ -127,23 +127,24 @@ func (s *Server) listFiles(w http.ResponseWriter, r *http.Request, call verbs.Ca
 			return
 		}
 	}
-	list, err := files.ListFiles(ctx, scope, workspace.ListOptions{})
-	if err != nil {
-		verbs.WriteError(w, r, call, err)
-		return
-	}
 	listScope := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("scope")))
 	if listScope != "workspace" {
 		listScope = "closure"
 	}
 	closure := projectClosureOf(p)
+	listOpts := workspace.ListOptions{Limit: workspace.MaxListLimit}
+	if listScope != "workspace" && closure.Path != "." {
+		listOpts.Filter = closure.InClosure
+	}
+	list, err := files.ListFiles(ctx, scope, listOpts)
+	if err != nil {
+		verbs.WriteError(w, r, call, err)
+		return
+	}
 	siblings, _ := listSiblingProjects(ctx, call.Workspace.Client, p)
 	entries := make([]fileEntryView, 0, len(list.Files))
 	for _, f := range list.Files {
 		own, owner := classifyOwnership(closure, siblings, f.Path)
-		if listScope != "workspace" && closure.Path != "." && !closure.InClosure(f.Path) {
-			continue
-		}
 		entries = append(entries, fileEntryView{
 			Path:         f.Path,
 			Size:         f.Size,

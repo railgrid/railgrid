@@ -320,7 +320,7 @@ func normalizeTreeFiles(files []File) (map[string]File, error) {
 }
 
 func (s *FileStore) currentTree(ctx context.Context, scope Scope, dir string) (map[string]currentTreeFile, error) {
-	list, err := s.allFiles(ctx, dir, maxWorkspaceTreeFiles+1)
+	list, err := s.allFiles(ctx, dir, maxWorkspaceTreeFiles+1, nil)
 	if err != nil {
 		return nil, err
 	}

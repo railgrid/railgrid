@@ -164,7 +164,7 @@ func (s *FileStore) HasSourceTree(ctx context.Context, scope Scope) (bool, error
 	if !info.IsDir() {
 		return false, fmt.Errorf("workspace source is not a directory")
 	}
-	entries, err := s.allFiles(ctx, dir, 1)
+	entries, err := s.allFiles(ctx, dir, 1, nil)
 	if err != nil {
 		return false, err
 	}

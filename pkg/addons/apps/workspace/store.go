@@ -41,7 +41,7 @@ import (
 const (
 	MaxProjectPathBytes     = 1024
 	DefaultListLimit        = 200
-	MaxListLimit            = 500
+	MaxListLimit            = 5000
 	DefaultReadMaxBytes     = 64 << 10
 	MaxReadMaxBytes         = 256 << 10
 	MaxWriteBytes           = MaxReadMaxBytes
@@ -147,6 +147,10 @@ type FileList struct {
 // ListOptions configures workspace file listing.
 type ListOptions struct {
 	Limit int
+	// Filter optionally limits which repo-relative paths are included and
+	// counted toward Limit so unrelated monorepo subpaths never crowd out a
+	// Project's closure.
+	Filter func(relPath string) bool
 }
 
 // ReadOptions configures a bounded file read.
@@ -453,7 +457,7 @@ func (s *FileStore) ListFiles(ctx context.Context, scope Scope, opts ListOptions
 		return FileList{}, err
 	}
 	limit := boundedPositive(opts.Limit, DefaultListLimit, MaxListLimit)
-	files, err := s.allFiles(ctx, dir, limit+1)
+	files, err := s.allFiles(ctx, dir, limit+1, opts.Filter)
 	if err != nil {
 		return FileList{}, err
 	}
@@ -667,9 +671,12 @@ func (c contextReader) Read(p []byte) (int, error) {
 	return c.r.Read(p)
 }
 
-func (s *FileStore) allFiles(ctx context.Context, dir string, maxFiles int) ([]FileInfo, error) {
+func (s *FileStore) allFiles(ctx context.Context, dir string, maxFiles int, filter func(relPath string) bool) ([]FileInfo, error) {
 	files := []FileInfo{}
 	err := s.walkFiles(ctx, dir, func(file FileInfo) error {
+		if filter != nil && !filter(file.Path) {
+			return nil
+		}
 		files = append(files, file)
 		if maxFiles > 0 && len(files) >= maxFiles {
 			return errStopWalk

@@ -533,7 +533,11 @@ func (s *Server) collectProjectTemplateEvidence(ctx context.Context, call verbs.
 	}
 	ledCtx := withLedger(ctx, call.Workspace.Client)
 	scope := scopeOf(ctx, call, p)
-	listed, err := s.opts.Files.ListFiles(ledCtx, scope, workspace.ListOptions{})
+	listOpts := workspace.ListOptions{Limit: workspace.MaxListLimit}
+	if closure := projectClosureOf(p); closure.Path != "." {
+		listOpts.Filter = closure.InClosure
+	}
+	listed, err := s.opts.Files.ListFiles(ledCtx, scope, listOpts)
 	if err != nil {
 		klog.FromContext(ctx).V(2).Info("Could not list project files for template assessment", "project", p.Name, "err", err.Error())
 		return evidence

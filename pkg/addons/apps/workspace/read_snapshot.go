@@ -116,7 +116,7 @@ func (s *FileStore) WithReadSnapshot(
 		}
 	}
 	limit := boundedPositive(opts.Limit, DefaultListLimit, MaxListLimit)
-	files, err := s.allFiles(ctx, dir, limit+1)
+	files, err := s.allFiles(ctx, dir, limit+1, opts.Filter)
 	if err != nil {
 		return err
 	}

@@ -263,7 +263,7 @@ func (s *server) sync(ctx context.Context, reader client.Reader, rt sandbox, sco
 		ready                 bool
 	)
 	for attempt := 0; attempt < 3; attempt++ {
-		snap, err = s.readSnapshot(ctx, scope)
+		snap, err = s.readSnapshot(ctx, scope, closureCfg)
 		if err != nil {
 			return nil, 0, err
 		}
@@ -511,13 +511,13 @@ func (s *server) revisionMoved(ctx context.Context, scope Scope, revision uint64
 
 // readSnapshot reads the working copy's text files, and the paths and sizes
 // of its binaries, at one revision.
-func (s *server) readSnapshot(ctx context.Context, scope Scope) (snapshot, error) {
+func (s *server) readSnapshot(ctx context.Context, scope Scope, closureCfg ClosureConfig) (snapshot, error) {
 	for attempt := 0; attempt < 3; attempt++ {
 		before, err := s.opts.SourceTree.SourceRevision(ctx, scope)
 		if err != nil {
 			return snapshot{}, err
 		}
-		snap, err := s.readSnapshotOnce(ctx, scope, before)
+		snap, err := s.readSnapshotOnce(ctx, scope, before, closureCfg)
 		if errors.Is(err, ErrRevisionChanged) {
 			continue
 		}
@@ -533,8 +533,23 @@ func (s *server) readSnapshot(ctx context.Context, scope Scope) (snapshot, error
 	return snapshot{}, ErrRevisionChanged
 }
 
-func (s *server) readSnapshotOnce(ctx context.Context, scope Scope, revision uint64) (snapshot, error) {
-	tree, err := s.opts.SourceTree.Read(ctx, scope, maxTextBytes)
+func (s *server) readSnapshotOnce(ctx context.Context, scope Scope, revision uint64, closureCfg ClosureConfig) (snapshot, error) {
+	var (
+		tree Tree
+		err  error
+	)
+	if isMonorepoClosure(closureCfg) {
+		if ft, ok := s.opts.SourceTree.(FilteredSourceTree); ok {
+			wsClosure := toWorkspaceClosure(closureCfg)
+			tree, err = ft.ReadFiltered(ctx, scope, maxTextBytes, func(relPath string) bool {
+				return workspace.MatchesClosure(relPath, wsClosure) || isRootWorkspaceManifest(relPath)
+			})
+		} else {
+			tree, err = s.opts.SourceTree.Read(ctx, scope, maxTextBytes)
+		}
+	} else {
+		tree, err = s.opts.SourceTree.Read(ctx, scope, maxTextBytes)
+	}
 	if err != nil {
 		return snapshot{}, err
 	}

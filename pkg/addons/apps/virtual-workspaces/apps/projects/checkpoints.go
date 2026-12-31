@@ -25,7 +25,6 @@ package projects
 import (
 	"context"
 	"net/http"
-	"path"
 	"strings"
 
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -33,7 +32,6 @@ import (
 	appsv1alpha1 "github.com/railgrid/railgrid/pkg/addons/apps/apis/v1alpha1"
 	"github.com/railgrid/railgrid/pkg/addons/apps/virtual-workspaces/apps/release"
 	"github.com/railgrid/railgrid/pkg/addons/apps/virtual-workspaces/apps/verbs"
-	"github.com/railgrid/railgrid/pkg/addons/apps/workspace"
 )
 
 // The checkpoints, by key.
@@ -222,14 +220,9 @@ func (s *Server) buildWorkflowCheckpoint(ctx context.Context, call verbs.Call, p
 		return cp
 	}
 	want := opts.EffectiveWorkflowFile(info.BuildWorkflowPath)
-	files, err := s.opts.Files.ListFiles(withLedger(ctx, call.Workspace.Client), scopeOf(ctx, call, p), workspace.ListOptions{})
-	if err != nil || files.Truncated {
+	exists, err := s.opts.Files.FileExists(withLedger(ctx, call.Workspace.Client), scopeOf(ctx, call, p), want)
+	if err != nil || exists {
 		return cp
-	}
-	for _, f := range files.Files {
-		if path.Clean(strings.TrimPrefix(f.Path, "./")) == want {
-			return cp
-		}
 	}
 	hint := ""
 	if info.ScaffoldRepo != "" {
