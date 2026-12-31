@@ -27,7 +27,7 @@ func TestCommitObjectKeepsAuthoritativeRepositoryLabel(t *testing.T) {
 		ObjectMeta: metav1.ObjectMeta{
 			Name: "demo-app",
 			Labels: map[string]string{
-				codev1alpha1.LabelRepository:        "stale-repo",
+				codev1alpha1.LabelRepository:  "stale-repo",
 				"apps.ai.railgrid.ai/project": "demo-project",
 			},
 		},
