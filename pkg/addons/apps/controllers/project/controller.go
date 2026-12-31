@@ -309,7 +309,9 @@ func projectsOfRepository(name multicluster.ClusterName, cl cluster.Cluster) han
 }
 
 // projectsOfSourceWorkspace fans out SourceWorkspace events to every Project
-// attached to that SourceWorkspace.
+// attached to that SourceWorkspace, or whose EffectiveSourceWorkspaceName (or
+// UnattachedSourceWorkspaceName when repo-less) matches obj (waking Projects
+// waiting in SourceWorkspacePending during migration).
 func projectsOfSourceWorkspace(name multicluster.ClusterName, cl cluster.Cluster) handler.TypedEventHandler[client.Object, mcreconcile.Request] {
 	return mchandler.EnqueueRequestsFromMapFunc(func(ctx context.Context, obj client.Object) []reconcile.Request {
 		var projects appsv1alpha1.ProjectList
@@ -317,9 +319,27 @@ func projectsOfSourceWorkspace(name multicluster.ClusterName, cl cluster.Cluster
 			klog.FromContext(ctx).Error(err, "listing Projects for SourceWorkspace", "sourceWorkspace", obj.GetName())
 			return nil
 		}
+		sws, _ := obj.(*appsv1alpha1.SourceWorkspace)
+		var repo *unstructured.Unstructured
+		if sws != nil && strings.TrimSpace(sws.Spec.RepositoryRef) != "" {
+			got := &unstructured.Unstructured{}
+			got.SetGroupVersionKind(bindings.RepositoryGVK)
+			if err := cl.GetClient().Get(ctx, types.NamespacedName{Name: strings.TrimSpace(sws.Spec.RepositoryRef)}, got); err == nil {
+				repo = got
+			}
+		}
 		var out []reconcile.Request
-		for _, p := range projects.Items {
+		for i := range projects.Items {
+			p := &projects.Items[i]
 			if strings.TrimSpace(p.Spec.SourceWorkspaceRef) == obj.GetName() {
+				out = append(out, reconcile.Request{NamespacedName: types.NamespacedName{Name: p.Name}})
+				continue
+			}
+			var effRepo *unstructured.Unstructured
+			if repo != nil && p.Spec.Repository != nil && strings.TrimSpace(p.Spec.Repository.RepositoryRef) == repo.GetName() {
+				effRepo = repo
+			}
+			if bindings.EffectiveSourceWorkspaceName(p, effRepo) == obj.GetName() {
 				out = append(out, reconcile.Request{NamespacedName: types.NamespacedName{Name: p.Name}})
 			}
 		}
@@ -575,13 +595,17 @@ func (r *Reconciler) Reconcile(ctx context.Context, req mcreconcile.Request) (ct
 	var seeded seedResult
 	swsScopeReady := true
 	swRefForSeed := strings.TrimSpace(p.Spec.SourceWorkspaceRef)
-	if r.SourceWorkspaceOwnsPublishing && swRefForSeed != "" {
-		swsScopeReady = false
-		if scope.SourceWorkspaceUID != "" {
-			var sw appsv1alpha1.SourceWorkspace
-			if gerr := c.Get(ctx, types.NamespacedName{Name: swRefForSeed}, &sw); gerr == nil {
-				swsScopeReady = sw.Status.Phase == appsv1alpha1.SourceWorkspacePhaseReady ||
-					sw.Status.Phase == appsv1alpha1.SourceWorkspacePhaseUnattached
+	if r.SourceWorkspaceOwnsPublishing {
+		if swsRes.condition != nil && swsRes.condition.Reason == "SourceWorkspacePending" {
+			swsScopeReady = false
+		} else if swRefForSeed != "" {
+			swsScopeReady = false
+			if scope.SourceWorkspaceUID != "" {
+				var sw appsv1alpha1.SourceWorkspace
+				if gerr := c.Get(ctx, types.NamespacedName{Name: swRefForSeed}, &sw); gerr == nil {
+					swsScopeReady = sw.Status.Phase == appsv1alpha1.SourceWorkspacePhaseReady ||
+						sw.Status.Phase == appsv1alpha1.SourceWorkspacePhaseUnattached
+				}
 			}
 		}
 	}
@@ -636,11 +660,32 @@ func (r *Reconciler) Reconcile(ctx context.Context, req mcreconcile.Request) (ct
 			sourceWorkspacePublished(&sw) &&
 			(len(p.Status.Workspace.UncommittedPaths) > 0 || len(p.Status.Workspace.SourceDeletions) > 0 || len(p.Status.Workspace.SourcePathAttributions) > 0 || p.Status.Workspace.PendingCommit != nil) {
 			_ = r.updateStatus(ctx, c, &p, func(status *appsv1alpha1.ProjectStatus) {
-				if status.Workspace != nil {
-					status.Workspace.UncommittedPaths = nil
+				if status.Workspace == nil {
+					return
+				}
+				// Re-check against fresh status.Workspace.SourceRevision inside
+				// the mutate callback to avoid TOCTOU-wiping newer mutations.
+				if sw.Status.SourceRevision < status.Workspace.SourceRevision {
+					return
+				}
+				status.Workspace.UncommittedPaths = nil
+				status.Workspace.SourcePathAttributions = nil
+				status.Workspace.PendingCommit = nil
+				hasDevTemplate := p.Spec.Template != nil && strings.TrimSpace(p.Spec.Template.Name) != ""
+				if hasDevTemplate {
+					var checkpointRev int64
+					if status.Workspace.LastPreviewCheckpoint != nil {
+						checkpointRev = status.Workspace.LastPreviewCheckpoint.SourceRevision
+					}
+					var keep []appsv1alpha1.ProjectSourceDeletion
+					for _, del := range status.Workspace.SourceDeletions {
+						if del.SourceRevision > checkpointRev {
+							keep = append(keep, del)
+						}
+					}
+					status.Workspace.SourceDeletions = keep
+				} else {
 					status.Workspace.SourceDeletions = nil
-					status.Workspace.SourcePathAttributions = nil
-					status.Workspace.PendingCommit = nil
 				}
 			})
 		}

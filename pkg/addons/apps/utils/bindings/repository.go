@@ -127,6 +127,8 @@ func FindPathOverlap(projects []appsv1alpha1.Project, candidate *appsv1alpha1.Pr
 	}
 	// Deterministic winner tie-break so two concurrently created overlapping
 	// Projects never deadlock each other in PathOverlap forever.
+	targetSWS := appsv1alpha1.SourceWorkspaceName(candRepo, candBranch)
+	candAttached := strings.TrimSpace(candidate.Spec.SourceWorkspaceRef) == targetSWS
 	for i := range projects {
 		other := &projects[i]
 		if other.Name == candidate.Name || other.DeletionTimestamp != nil || other.Spec.Repository == nil {
@@ -138,8 +140,7 @@ func FindPathOverlap(projects []appsv1alpha1.Project, candidate *appsv1alpha1.Pr
 		if ResolveRepositoryBranch(other, repo) != candBranch {
 			continue
 		}
-		candAttached := strings.TrimSpace(candidate.Spec.SourceWorkspaceRef) != ""
-		otherAttached := strings.TrimSpace(other.Spec.SourceWorkspaceRef) != ""
+		otherAttached := strings.TrimSpace(other.Spec.SourceWorkspaceRef) == targetSWS
 		// Never let an unattached newcomer block an already-attached Project.
 		if candAttached && !otherAttached {
 			continue
@@ -155,9 +156,9 @@ func FindPathOverlap(projects []appsv1alpha1.Project, candidate *appsv1alpha1.Pr
 		if !overlap {
 			continue
 		}
-		// When neither is attached yet, break ties deterministically by
-		// (CreationTimestamp, Name): the earlier Project wins and proceeds.
-		if !candAttached && !otherAttached && projectPrecedes(candidate, other) {
+		// Break ties deterministically when both are unattached OR both are
+		// already attached (CreationTimestamp, Name): the earlier Project wins.
+		if candAttached == otherAttached && projectPrecedes(candidate, other) {
 			continue
 		}
 		return other.Name, otherPath, nil
@@ -199,24 +200,6 @@ func ProjectsForRepository(projects []appsv1alpha1.Project, repoRef string) []ap
 	return out
 }
 
-// ProjectsForSourceWorkspace returns all non-deleting Projects referencing swsName.
-func ProjectsForSourceWorkspace(projects []appsv1alpha1.Project, swsName string) []appsv1alpha1.Project {
-	name := strings.TrimSpace(swsName)
-	if name == "" {
-		return nil
-	}
-	var out []appsv1alpha1.Project
-	for _, p := range projects {
-		if p.DeletionTimestamp != nil {
-			continue
-		}
-		if strings.TrimSpace(p.Spec.SourceWorkspaceRef) == name {
-			out = append(out, p)
-		}
-	}
-	return out
-}
-
 // HasOtherRepositoryUsers reports whether any non-deleting Project other than
 // excludeName references repoRef.
 func HasOtherRepositoryUsers(projects []appsv1alpha1.Project, repoRef, excludeName string) bool {
@@ -235,16 +218,10 @@ func HasOtherRepositoryUsers(projects []appsv1alpha1.Project, repoRef, excludeNa
 	return false
 }
 
-// HasOtherSourceWorkspaceUsers reports whether any non-deleting Project other
-// than excludeName references swsName (either via Spec.SourceWorkspaceRef or
-// via EffectiveSourceWorkspaceName for newborn Projects whose ref isn't patched
-// yet).
-func HasOtherSourceWorkspaceUsers(projects []appsv1alpha1.Project, swsName, excludeName string) bool {
-	return HasOtherSourceWorkspaceUsersWithRepo(projects, nil, swsName, excludeName)
-}
-
-// HasOtherSourceWorkspaceUsersWithRepo is like HasOtherSourceWorkspaceUsers
-// but also resolves default branches using repo when available.
+// HasOtherSourceWorkspaceUsersWithRepo reports whether any non-deleting Project
+// other than excludeName references swsName (either via Spec.SourceWorkspaceRef
+// or via EffectiveSourceWorkspaceName for newborn Projects whose ref isn't
+// patched yet), resolving default branches using repo when available.
 func HasOtherSourceWorkspaceUsersWithRepo(projects []appsv1alpha1.Project, repo *unstructured.Unstructured, swsName, excludeName string) bool {
 	name := strings.TrimSpace(swsName)
 	if name == "" {
@@ -269,8 +246,30 @@ func HasOtherSourceWorkspaceUsersWithRepo(projects []appsv1alpha1.Project, repo 
 	return false
 }
 
+// SourceWorkspaceMatchesProject reports whether sws legitimately belongs to p
+// (matching EffectiveSourceWorkspaceName, or matching p's RepositoryRef +
+// resolved branch, or UnattachedSourceWorkspaceName when repo-less). This
+// prevents a mutated spec.sourceWorkspaceRef patch from hijacking another
+// repository's SourceWorkspace checkout.
+func SourceWorkspaceMatchesProject(p *appsv1alpha1.Project, repo *unstructured.Unstructured, sws *appsv1alpha1.SourceWorkspace) bool {
+	if p == nil || sws == nil {
+		return false
+	}
+	if p.Spec.Repository == nil || strings.TrimSpace(p.Spec.Repository.RepositoryRef) == "" {
+		return strings.TrimSpace(sws.Spec.RepositoryRef) == "" &&
+			sws.Name == appsv1alpha1.UnattachedSourceWorkspaceName(p.Name)
+	}
+	repoRef := strings.TrimSpace(p.Spec.Repository.RepositoryRef)
+	branch := ResolveRepositoryBranch(p, repo)
+	if sws.Name == appsv1alpha1.SourceWorkspaceName(repoRef, branch) {
+		return strings.TrimSpace(sws.Spec.RepositoryRef) == "" || strings.TrimSpace(sws.Spec.RepositoryRef) == repoRef
+	}
+	return strings.TrimSpace(sws.Spec.RepositoryRef) == repoRef &&
+		strings.TrimSpace(sws.Spec.Branch) == branch
+}
+
 // ResolveProjectScope builds a workspace.Scope for p, populating
-// SourceWorkspaceName and SourceWorkspaceUID when p references an existing
+// SourceWorkspaceName and SourceWorkspaceUID when p references a matching
 // SourceWorkspace CR so FileStore and GitFileStore share one working tree.
 func ResolveProjectScope(ctx context.Context, r client.Reader, cluster string, p *appsv1alpha1.Project) appsworkspace.Scope {
 	scope := appsworkspace.Scope{
@@ -286,9 +285,21 @@ func ResolveProjectScope(ctx context.Context, r client.Reader, cluster string, p
 		return scope
 	}
 	sws := &appsv1alpha1.SourceWorkspace{}
-	if err := r.Get(ctx, client.ObjectKey{Name: swsName}, sws); err == nil && sws.UID != "" {
-		scope.SourceWorkspaceName = sws.Name
-		scope.SourceWorkspaceUID = string(sws.UID)
+	if err := r.Get(ctx, client.ObjectKey{Name: swsName}, sws); err != nil || sws.UID == "" {
+		return scope
 	}
+	var repo *unstructured.Unstructured
+	if p.Spec.Repository != nil && strings.TrimSpace(p.Spec.Repository.RepositoryRef) != "" {
+		got := &unstructured.Unstructured{}
+		got.SetGroupVersionKind(RepositoryGVK)
+		if err := r.Get(ctx, client.ObjectKey{Name: strings.TrimSpace(p.Spec.Repository.RepositoryRef)}, got); err == nil {
+			repo = got
+		}
+	}
+	if !SourceWorkspaceMatchesProject(p, repo, sws) {
+		return scope
+	}
+	scope.SourceWorkspaceName = sws.Name
+	scope.SourceWorkspaceUID = string(sws.UID)
 	return scope
 }

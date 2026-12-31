@@ -61,6 +61,11 @@ type ReplaceTreeOptions struct {
 	// Hydration sets it; a restore to an older commit does not, since that
 	// tree really does differ from the branch and has to be committed.
 	Committed bool
+	// OwnedPath optionally restricts the current-tree scan and deletion pass
+	// to a monorepo subpath (e.g. "apps/web"). Empty or "." scans the full
+	// workspace root. Scoping avoids hitting maxWorkspaceTreeFiles across
+	// unrelated sibling apps in large monorepos.
+	OwnedPath string
 }
 
 // ReplaceTreeResult describes the paths changed by an exact tree replacement.
@@ -116,7 +121,14 @@ func (s *FileStore) ReplaceTree(ctx context.Context, scope Scope, opts ReplaceTr
 		return ReplaceTreeResult{}, fmt.Errorf("%w: expected %d, current %d", ErrSourceRevisionConflict, *opts.ExpectedSourceRevision, currentRevision)
 	}
 
-	current, err := s.currentTree(ctx, scope, dir)
+	ownedPath := ""
+	if strings.TrimSpace(opts.OwnedPath) != "" {
+		ownedPath, err = NormalizeRepoPath(opts.OwnedPath)
+		if err != nil {
+			return ReplaceTreeResult{}, err
+		}
+	}
+	current, err := s.currentTree(ctx, scope, dir, ownedPath)
 	if err != nil {
 		return ReplaceTreeResult{}, err
 	}
@@ -158,7 +170,7 @@ func (s *FileStore) ReplaceTree(ctx context.Context, scope Scope, opts ReplaceTr
 	if err := stageTreeEntries(entries, stageDir, ctx); err != nil {
 		return ReplaceTreeResult{}, err
 	}
-	if err := s.verifyTreeBaseline(ctx, scope, dir, current); err != nil {
+	if err := s.verifyTreeBaseline(ctx, scope, dir, ownedPath, current); err != nil {
 		return ReplaceTreeResult{}, err
 	}
 
@@ -319,8 +331,14 @@ func normalizeTreeFiles(files []File) (map[string]File, error) {
 	return result, nil
 }
 
-func (s *FileStore) currentTree(ctx context.Context, scope Scope, dir string) (map[string]currentTreeFile, error) {
-	list, err := s.allFiles(ctx, dir, maxWorkspaceTreeFiles+1, nil)
+func (s *FileStore) currentTree(ctx context.Context, scope Scope, dir, ownedPath string) (map[string]currentTreeFile, error) {
+	var filter func(string) bool
+	if ownedPath != "" && ownedPath != "." {
+		filter = func(relPath string) bool {
+			return relPath == ownedPath || strings.HasPrefix(relPath, ownedPath+"/")
+		}
+	}
+	list, err := s.allFiles(ctx, dir, maxWorkspaceTreeFiles+1, filter)
 	if err != nil {
 		return nil, err
 	}
@@ -423,8 +441,8 @@ func stageTreeEntries(entries []treeEntry, stageDir string, ctx context.Context)
 	return nil
 }
 
-func (s *FileStore) verifyTreeBaseline(ctx context.Context, scope Scope, dir string, current map[string]currentTreeFile) error {
-	observed, err := s.currentTree(ctx, scope, dir)
+func (s *FileStore) verifyTreeBaseline(ctx context.Context, scope Scope, dir, ownedPath string, current map[string]currentTreeFile) error {
+	observed, err := s.currentTree(ctx, scope, dir, ownedPath)
 	if err != nil {
 		return err
 	}

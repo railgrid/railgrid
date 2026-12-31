@@ -99,12 +99,12 @@ func TestReconcileEmptyRemoteInitialPublish(t *testing.T) {
 	r := &Reconciler{Git: gitStore, Code: code, clusters: &fakeClusters{client: c}, Now: func() time.Time { return now }}
 	req := mcreconcile.Request{ClusterName: testCluster, Request: reconcile.Request{NamespacedName: types.NamespacedName{Name: "sws-empty-pub"}}}
 
-	// Create unattached dir first (simulating empty repo checkout).
+	// True cold empty remote: do NOT pre-initialize .git before r.Reconcile (P0 #1).
 	scope := appsworkspace.SourceWorkspaceScope{Cluster: testCluster, Name: "sws-empty-pub", UID: "sws-uid-ep"}
-	if _, err := gitStore.EnsureCheckout(t.Context(), scope, appsworkspace.CheckoutOptions{Branch: "main"}); err != nil {
+	dir, _ := gitStore.CheckoutDir(scope)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	dir, _ := gitStore.CheckoutDir(scope)
 	if err := os.WriteFile(filepath.Join(dir, "README.md"), []byte("# Initial\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}

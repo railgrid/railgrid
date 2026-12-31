@@ -44,10 +44,6 @@ const (
 	// SourceWorkspace publish modes.
 	SourcePublishModeDirect      = "direct"
 	SourcePublishModePullRequest = "pullRequest"
-
-	// SourceWorkspaceSyncRequestAnnotation asks the SourceWorkspace controller
-	// to fetch/rebase/publish immediately.
-	SourceWorkspaceSyncRequestAnnotation = "apps.ai.railgrid.ai/sync-requested"
 )
 
 // SourceWorkspace is the shared git-backed working copy for one
@@ -163,6 +159,14 @@ type SourceWorkspaceStatus struct {
 	// +kubebuilder:validation:MaxItems=4096
 	// +kubebuilder:validation:items:MaxLength=1024
 	LastChangedPaths []string `json:"lastChangedPaths,omitempty"`
+
+	// SourceDeletions records recent repo-relative file deletions with the
+	// SourceRevision that removed them so sibling Projects sharing
+	// includePaths receive untracked deletions in ReadClosureDelta.
+	// +optional
+	// +listType=atomic
+	// +kubebuilder:validation:MaxItems=1024
+	SourceDeletions []ProjectSourceDeletion `json:"sourceDeletions,omitempty"`
 
 	// ConflictPaths lists repo-relative paths currently in sync conflict with
 	// upstream. Non-empty while SyncConflict is True; auto-publish pauses until

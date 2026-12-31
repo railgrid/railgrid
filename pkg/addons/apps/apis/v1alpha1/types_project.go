@@ -430,6 +430,7 @@ type ProjectRepositoryBinding struct {
 	// "<repo>/<project>/<component>" otherwise).
 	// +optional
 	// +kubebuilder:validation:MaxLength=253
+	// +kubebuilder:validation:Pattern="^[a-z0-9]+([._/-][a-z0-9]+)*$"
 	PackagePrefix string `json:"packagePrefix,omitempty"`
 
 	// PublishMode selects how this Project's SourceWorkspace publishes

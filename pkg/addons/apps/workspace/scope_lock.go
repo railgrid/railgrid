@@ -17,6 +17,7 @@ limitations under the License.
 package workspace
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path"
@@ -93,26 +94,55 @@ func lockSourceWorkspaceScope(root string, scope SourceWorkspaceScope) func() {
 	}
 	key := sharedScopeKey(root, scope)
 	releaseMem := acquireInProcessScopeLock(key)
+	lockFile := acquireCrossProcessFlock(root, scope)
+	return func() {
+		releaseCrossProcessFlock(lockFile)
+		releaseMem()
+	}
+}
 
-	var lockFile *os.File
-	if metaDir, err := sourceWorkspaceMetaDir(root, scope); err == nil {
-		if err := os.MkdirAll(metaDir, 0o700); err == nil {
-			lockPath := filepath.Join(metaDir, scopeLockFileName)
-			if f, err := os.OpenFile(lockPath, os.O_CREATE|os.O_RDWR, 0o600); err == nil {
-				if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX); err == nil {
-					lockFile = f
-				} else {
-					_ = f.Close()
-				}
+// acquireCrossProcessFlock opens the scope lockfile, retries syscall.Flock on
+// EINTR, and verifies os.SameFile(fd, lockPath) so a concurrent delete/recreate
+// cannot leave a caller holding an unlinked inode.
+func acquireCrossProcessFlock(root string, scope SourceWorkspaceScope) *os.File {
+	metaDir, err := sourceWorkspaceMetaDir(root, scope)
+	if err != nil {
+		return nil
+	}
+	lockPath := filepath.Join(metaDir, scopeLockFileName)
+	for range 8 {
+		if err := os.MkdirAll(metaDir, 0o700); err != nil {
+			return nil
+		}
+		f, err := os.OpenFile(lockPath, os.O_CREATE|os.O_RDWR, 0o600)
+		if err != nil {
+			return nil
+		}
+		for {
+			err = syscall.Flock(int(f.Fd()), syscall.LOCK_EX)
+			if !errors.Is(err, syscall.EINTR) {
+				break
 			}
 		}
-	}
-	return func() {
-		if lockFile != nil {
-			_ = syscall.Flock(int(lockFile.Fd()), syscall.LOCK_UN)
-			_ = lockFile.Close()
+		if err != nil {
+			_ = f.Close()
+			return nil
 		}
-		releaseMem()
+		fdInfo, fErr := f.Stat()
+		pathInfo, pErr := os.Stat(lockPath)
+		if fErr == nil && pErr == nil && os.SameFile(fdInfo, pathInfo) {
+			return f
+		}
+		_ = syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
+		_ = f.Close()
+	}
+	return nil
+}
+
+func releaseCrossProcessFlock(lockFile *os.File) {
+	if lockFile != nil {
+		_ = syscall.Flock(int(lockFile.Fd()), syscall.LOCK_UN)
+		_ = lockFile.Close()
 	}
 }
 
@@ -120,9 +150,12 @@ func lockSourceWorkspaceScope(root string, scope SourceWorkspaceScope) func() {
 // a SourceWorkspace) before FileStore.mutationMu so FileStore and GitFileStore
 // never mutate or inspect the same checkout concurrently.
 func (s *FileStore) lockMutation(scope Scope) func() {
+	if s == nil {
+		return func() {}
+	}
 	swName := strings.TrimSpace(scope.SourceWorkspaceName)
 	swUID := strings.TrimSpace(scope.SourceWorkspaceUID)
-	if s == nil || swName == "" || swUID == "" {
+	if swName == "" || swUID == "" {
 		s.mutationMu.Lock()
 		return s.mutationMu.Unlock
 	}
@@ -166,7 +199,7 @@ func IsRootWorkspaceManifest(p string) bool {
 	case "pnpm-workspace.yaml", "pnpm-lock.yaml",
 		"package.json", "package-lock.json", "npm-shrinkwrap.json", "yarn.lock", "bun.lockb", "bun.lock",
 		"go.mod", "go.sum", "go.work", "go.work.sum",
-		"pyproject.toml", "uv.lock", "requirements.txt", "Pipfile", "Pipfile.lock",
+		"pyproject.toml", "uv.lock", "poetry.lock", "requirements.txt", "Pipfile", "Pipfile.lock",
 		"Cargo.toml", "Cargo.lock",
 		"Gemfile", "Gemfile.lock":
 		return true

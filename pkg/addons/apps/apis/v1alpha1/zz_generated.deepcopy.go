@@ -2246,6 +2246,11 @@ func (in *SourceWorkspaceStatus) DeepCopyInto(out *SourceWorkspaceStatus) {
 		*out = make([]string, len(*in))
 		copy(*out, *in)
 	}
+	if in.SourceDeletions != nil {
+		in, out := &in.SourceDeletions, &out.SourceDeletions
+		*out = make([]ProjectSourceDeletion, len(*in))
+		copy(*out, *in)
+	}
 	if in.ConflictPaths != nil {
 		in, out := &in.ConflictPaths, &out.ConflictPaths
 		*out = make([]string, len(*in))

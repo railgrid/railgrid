@@ -86,12 +86,6 @@ type Store interface {
 	String() string
 }
 
-// Deleter is optionally implemented by stores that support deleting a staged
-// snapshot immediately after it has been published.
-type Deleter interface {
-	Delete(ctx context.Context, cluster, scope, ref string) error
-}
-
 var refPattern = regexp.MustCompile(`^[a-f0-9]{64}$`)
 
 // ValidRef reports whether ref is a well-formed reference.

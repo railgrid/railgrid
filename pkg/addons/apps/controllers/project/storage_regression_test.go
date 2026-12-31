@@ -60,7 +60,7 @@ func TestReconcileBuildUsesHistoryReader(t *testing.T) {
 	sws := &appsv1alpha1.SourceWorkspace{
 		ObjectMeta: metav1.ObjectMeta{Name: swsName, UID: "sws-uid-h"},
 		Spec:       appsv1alpha1.SourceWorkspaceSpec{RepositoryRef: "mono", Branch: "main"},
-		Status:     appsv1alpha1.SourceWorkspaceStatus{Phase: appsv1alpha1.SourceWorkspacePhaseReady, HeadCommitSHA: "abcdef1234567"},
+		Status:     appsv1alpha1.SourceWorkspaceStatus{Phase: appsv1alpha1.SourceWorkspacePhaseReady, HeadCommitSHA: "abcdef1234567", UpstreamCommitSHA: "abcdef1234567"},
 	}
 	p := &appsv1alpha1.Project{
 		ObjectMeta: metav1.ObjectMeta{Name: "web", UID: "uid-web"},

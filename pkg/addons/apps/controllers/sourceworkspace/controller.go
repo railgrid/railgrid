@@ -320,7 +320,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req mcreconcile.Request) (ct
 		if r.Git != nil {
 			st, err := r.Git.EnsureCheckout(ctx, scope, appsworkspace.CheckoutOptions{Branch: branch})
 			if err != nil {
-				return ctrl.Result{RequeueAfter: retryRequeueDelay}, r.updateStatus(ctx, c, &sws, func(s *appsv1alpha1.SourceWorkspaceStatus) {
+				return requeueOrErr(retryRequeueDelay, r.updateStatus(ctx, c, &sws, func(s *appsv1alpha1.SourceWorkspaceStatus) {
 					s.AttachedProjects = attached
 					s.Phase = appsv1alpha1.SourceWorkspacePhaseError
 					s.LastSyncError = err.Error()
@@ -328,7 +328,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req mcreconcile.Request) (ct
 					s.ObservedGeneration = sws.Generation
 					s.UpdatedAt = &now
 					setCondition(s, appsv1alpha1.SourceWorkspaceConditionReady, metav1.ConditionFalse, "CheckoutFailed", err.Error(), sws.Generation)
-				})
+				}))
 			}
 			headSHA = st.HeadCommitSHA
 			dirty = st.DirtyPaths
@@ -412,7 +412,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req mcreconcile.Request) (ct
 		gotConn.SetGroupVersionKind(connectionGVK)
 		if err := c.Get(ctx, types.NamespacedName{Name: connRef}, gotConn); err != nil {
 			if !apierrors.IsNotFound(err) {
-				return ctrl.Result{RequeueAfter: retryRequeueDelay}, r.recordSyncError(ctx, c, &sws, attached, sws.Status.HeadCommitSHA, sws.Status.UpstreamCommitSHA, now, fmt.Errorf("read Connection %q: %w", connRef, err))
+				return requeueOrErr(retryRequeueDelay, r.recordSyncError(ctx, c, &sws, attached, sws.Status.HeadCommitSHA, sws.Status.UpstreamCommitSHA, now, fmt.Errorf("read Connection %q: %w", connRef, err)))
 			}
 		} else {
 			conn = gotConn
@@ -424,7 +424,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req mcreconcile.Request) (ct
 	creds, err := code.MintCloneToken(ctx, id)
 	if err != nil {
 		log.Info("Failed to mint clone token; retrying", "err", err)
-		return ctrl.Result{RequeueAfter: retryRequeueDelay}, r.updateStatus(ctx, c, &sws, func(s *appsv1alpha1.SourceWorkspaceStatus) {
+		return requeueOrErr(retryRequeueDelay, r.updateStatus(ctx, c, &sws, func(s *appsv1alpha1.SourceWorkspaceStatus) {
 			s.AttachedProjects = attached
 			s.Phase = appsv1alpha1.SourceWorkspacePhaseError
 			s.LastSyncError = err.Error()
@@ -432,7 +432,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req mcreconcile.Request) (ct
 			s.ObservedGeneration = sws.Generation
 			s.UpdatedAt = &now
 			setCondition(s, appsv1alpha1.SourceWorkspaceConditionReady, metav1.ConditionFalse, "CloneTokenUnavailable", err.Error(), sws.Generation)
-		})
+		}))
 	}
 
 	co, err := r.Git.EnsureCheckout(ctx, scope, appsworkspace.CheckoutOptions{
@@ -441,7 +441,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req mcreconcile.Request) (ct
 	})
 	if err != nil {
 		log.Info("Failed to ensure checkout; retrying", "err", err)
-		return ctrl.Result{RequeueAfter: retryRequeueDelay}, r.updateStatus(ctx, c, &sws, func(s *appsv1alpha1.SourceWorkspaceStatus) {
+		return requeueOrErr(retryRequeueDelay, r.updateStatus(ctx, c, &sws, func(s *appsv1alpha1.SourceWorkspaceStatus) {
 			s.AttachedProjects = attached
 			s.Phase = appsv1alpha1.SourceWorkspacePhaseError
 			s.LastSyncError = err.Error()
@@ -449,14 +449,14 @@ func (r *Reconciler) Reconcile(ctx context.Context, req mcreconcile.Request) (ct
 			s.ObservedGeneration = sws.Generation
 			s.UpdatedAt = &now
 			setCondition(s, appsv1alpha1.SourceWorkspaceConditionReady, metav1.ConditionFalse, "CheckoutFailed", err.Error(), sws.Generation)
-		})
+		}))
 	}
 
 	// Fetch and auto-rebase when clean; detect SyncConflict without overwriting.
 	syncRes, err := r.Git.SyncRemote(ctx, scope, creds, branch)
 	if err != nil {
 		log.Info("Remote sync failed; retrying", "err", err)
-		return ctrl.Result{RequeueAfter: retryRequeueDelay}, r.updateStatus(ctx, c, &sws, func(s *appsv1alpha1.SourceWorkspaceStatus) {
+		return requeueOrErr(retryRequeueDelay, r.updateStatus(ctx, c, &sws, func(s *appsv1alpha1.SourceWorkspaceStatus) {
 			s.AttachedProjects = attached
 			s.Phase = appsv1alpha1.SourceWorkspacePhaseError
 			s.HeadCommitSHA = co.HeadCommitSHA
@@ -466,11 +466,11 @@ func (r *Reconciler) Reconcile(ctx context.Context, req mcreconcile.Request) (ct
 			s.UpdatedAt = &now
 			setCondition(s, appsv1alpha1.SourceWorkspaceConditionReady, metav1.ConditionFalse, "SyncFailed", err.Error(), sws.Generation)
 			setCondition(s, appsv1alpha1.SourceWorkspaceConditionSynced, metav1.ConditionFalse, "SyncFailed", err.Error(), sws.Generation)
-		})
+		}))
 	}
 	if syncRes.Conflict {
 		msg := truncateUTF8Bytes(fmt.Sprintf("Sync conflict on %d path(s): %s", len(syncRes.ConflictPaths), strings.Join(syncRes.ConflictPaths, ", ")), 512)
-		return ctrl.Result{RequeueAfter: conflictRequeueDelay}, r.updateStatus(ctx, c, &sws, func(s *appsv1alpha1.SourceWorkspaceStatus) {
+		return requeueOrErr(conflictRequeueDelay, r.updateStatus(ctx, c, &sws, func(s *appsv1alpha1.SourceWorkspaceStatus) {
 			s.AttachedProjects = attached
 			s.Phase = appsv1alpha1.SourceWorkspacePhaseConflict
 			s.HeadCommitSHA = syncRes.HeadCommitSHA
@@ -483,12 +483,12 @@ func (r *Reconciler) Reconcile(ctx context.Context, req mcreconcile.Request) (ct
 			setCondition(s, appsv1alpha1.SourceWorkspaceConditionReady, metav1.ConditionFalse, "SyncConflict", msg, sws.Generation)
 			setCondition(s, appsv1alpha1.SourceWorkspaceConditionSynced, metav1.ConditionFalse, "SyncConflict", msg, sws.Generation)
 			setCondition(s, appsv1alpha1.SourceWorkspaceConditionSyncConflict, metav1.ConditionTrue, "SyncConflict", msg, sws.Generation)
-		})
+		}))
 	}
 
 	st, err := r.Git.Status(ctx, scope)
 	if err != nil {
-		return ctrl.Result{RequeueAfter: retryRequeueDelay}, err
+		return ctrl.Result{}, err
 	}
 
 	prRef, prURL := sws.Status.PullRequestRef, sanitizeHTTPURL(sws.Status.PullRequestURL)
@@ -509,7 +509,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req mcreconcile.Request) (ct
 	needPublish := len(st.DirtyPaths) > 0
 	if !needPublish && headSHA != "" {
 		if publishMode == appsv1alpha1.SourcePublishModePullRequest {
-			needPublish = headSHA != publishedSHA
+			needPublish = headSHA != publishedSHA || (publishedSHA != "" && prURL == "")
 		} else {
 			needPublish = upstreamSHA == "" || headSHA != upstreamSHA
 		}
@@ -524,7 +524,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req mcreconcile.Request) (ct
 			remoteHead, herr := code.BranchHead(ctx, id, targetBranch)
 			if herr != nil {
 				log.Info("Failed to read PR branch head; retrying", "branch", targetBranch, "err", herr)
-				return ctrl.Result{RequeueAfter: retryRequeueDelay}, r.recordSyncError(ctx, c, &sws, attached, headSHA, upstreamSHA, now, herr)
+				return requeueOrErr(retryRequeueDelay, r.recordSyncError(ctx, c, &sws, attached, headSHA, upstreamSHA, now, herr))
 			}
 			expectedHead = remoteHead
 			if remoteHead != "" {
@@ -533,90 +533,126 @@ func (r *Reconciler) Reconcile(ctx context.Context, req mcreconcile.Request) (ct
 				// rejecting a non-fast-forward commit parented on baseBranch.
 				commitBase = remoteHead
 			}
-		}
-		pub, err := r.Git.CommitLocal(ctx, scope, appsworkspace.PublishOptions{
-			Message:      commitSubject(st.DirtyPaths),
-			Branch:       branch,
-			ExpectedHead: commitBase,
-			PublishMode:  publishMode,
-			BaseBranch:   sws.Spec.BaseBranch,
-		})
-		if err != nil {
-			return ctrl.Result{RequeueAfter: retryRequeueDelay}, err
-		}
-		if len(pub.Bundle) > 0 {
-			skipPublish := false
-			if publishMode == appsv1alpha1.SourcePublishModePullRequest && expectedHead != "" && expectedHead == pub.CommitSHA {
-				headSHA = pub.CommitSHA
-				publishedSHA = pub.CommitSHA
-				skipPublish = true
+			// After a fresh clone/restart with no local edits, never overwrite
+			// an already-published PR branch back to base upstreamSHA.
+			if len(st.DirtyPaths) == 0 && headSHA == upstreamSHA && publishedSHA != "" && remoteHead == publishedSHA {
+				headSHA = publishedSHA
 				if prURL == "" {
 					base := strings.TrimSpace(sws.Spec.BaseBranch)
 					if base == "" {
 						base = branch
 					}
-					pr, prErr := code.FindOrCreatePullRequest(ctx, id, targetBranch, base, pub.CommitSHA, "Railgrid sync: "+sws.Name, "Automated changes published from SourceWorkspace `"+sws.Name+"`.")
+					pr, prErr := code.FindOrCreatePullRequest(ctx, id, targetBranch, base, publishedSHA, "Railgrid sync: "+sws.Name, "Automated changes published from SourceWorkspace `"+sws.Name+"`.")
 					if prErr != nil {
 						log.Info("PullRequest creation failed; retrying", "err", prErr)
-						return ctrl.Result{RequeueAfter: retryRequeueDelay}, r.recordSyncError(ctx, c, &sws, attached, headSHA, upstreamSHA, now, prErr)
+						return requeueOrErr(retryRequeueDelay, r.recordSyncError(ctx, c, &sws, attached, headSHA, upstreamSHA, now, prErr))
 					}
 					prRef = fmt.Sprintf("#%d", pr.Number)
 					prURL = sanitizeHTTPURL(pr.URL)
 				}
+				goto updateReady
 			}
-			if !skipPublish {
-				msg := strings.TrimSpace(pub.Message)
-				if msg == "" {
-					msg = commitSubject(st.DirtyPaths)
+		}
+		pub, err := r.Git.CommitLocal(ctx, scope, appsworkspace.PublishOptions{
+			Message:      commitSubject(st.DirtyPaths),
+			Branch:       branch,
+			TargetBranch: targetBranch,
+			ExpectedHead: commitBase,
+			PublishMode:  publishMode,
+			BaseBranch:   sws.Spec.BaseBranch,
+			Credentials:  &creds,
+		})
+		if err != nil {
+			return requeueOrErr(retryRequeueDelay, r.recordSyncError(ctx, c, &sws, attached, headSHA, upstreamSHA, now, err))
+		}
+		skipPublish := false
+		// Check PR-creation recovery BEFORE checking len(pub.Bundle) > 0 so a
+		// transient FindOrCreatePullRequest failure retries cleanly even when
+		// CommitLocal emits no new bundle (expectedHead == pub.CommitSHA).
+		if publishMode == appsv1alpha1.SourcePublishModePullRequest && expectedHead != "" && expectedHead == pub.CommitSHA {
+			headSHA = pub.CommitSHA
+			publishedSHA = pub.CommitSHA
+			skipPublish = true
+			if prURL == "" {
+				base := strings.TrimSpace(sws.Spec.BaseBranch)
+				if base == "" {
+					base = branch
 				}
-				bundleRef, err := code.StageSnapshot(ctx, id, SnapshotPayload{
-					BaseCommit: pub.BaseCommitSHA,
-					Commit:     pub.CommitSHA,
-					Tree:       pub.TreeSHA,
-					Message:    msg,
-					Bundle:     pub.Bundle,
+				pr, prErr := code.FindOrCreatePullRequest(ctx, id, targetBranch, base, pub.CommitSHA, "Railgrid sync: "+sws.Name, "Automated changes published from SourceWorkspace `"+sws.Name+"`.")
+				if prErr != nil {
+					log.Info("PullRequest creation failed; retrying", "err", prErr)
+					return requeueOrErr(retryRequeueDelay, r.recordSyncError(ctx, c, &sws, attached, headSHA, upstreamSHA, now, prErr))
+				}
+				prRef = fmt.Sprintf("#%d", pr.Number)
+				prURL = sanitizeHTTPURL(pr.URL)
+			}
+		}
+		if len(pub.Bundle) > 0 && !skipPublish {
+			msg := strings.TrimSpace(pub.Message)
+			if msg == "" {
+				msg = commitSubject(st.DirtyPaths)
+			}
+			bundleRef, err := code.StageSnapshot(ctx, id, SnapshotPayload{
+				BaseCommit: pub.BaseCommitSHA,
+				Commit:     pub.CommitSHA,
+				Tree:       pub.TreeSHA,
+				Message:    msg,
+				Bundle:     pub.Bundle,
+			})
+			if err != nil {
+				return requeueOrErr(retryRequeueDelay, r.recordSyncError(ctx, c, &sws, attached, headSHA, upstreamSHA, now, err))
+			}
+			err = code.PublishSnapshot(ctx, id, bundleRef, targetBranch, expectedHead)
+			if errors.Is(err, ErrPushForbidden) {
+				msg := fmt.Sprintf("Push forbidden: %s", err.Error())
+				return ctrl.Result{}, r.updateStatus(ctx, c, &sws, func(s *appsv1alpha1.SourceWorkspaceStatus) {
+					s.AttachedProjects = attached
+					s.Phase = appsv1alpha1.SourceWorkspacePhaseError
+					s.HeadCommitSHA = pub.CommitSHA
+					s.UpstreamCommitSHA = upstreamSHA
+					s.LastSyncError = msg
+					s.LastSyncTime = &now
+					s.ObservedGeneration = sws.Generation
+					s.UpdatedAt = &now
+					setCondition(s, appsv1alpha1.SourceWorkspaceConditionReady, metav1.ConditionFalse, "PushForbidden", msg, sws.Generation)
+					setCondition(s, appsv1alpha1.SourceWorkspaceConditionSynced, metav1.ConditionFalse, "PushForbidden", msg, sws.Generation)
 				})
-				if err != nil {
-					return ctrl.Result{RequeueAfter: retryRequeueDelay}, r.recordSyncError(ctx, c, &sws, attached, headSHA, upstreamSHA, now, err)
+			}
+			if errors.Is(err, ErrPushRejected) {
+				msg := fmt.Sprintf("Push rejected (%s); if the target branch is protected, set publishMode: pullRequest", err.Error())
+				return requeueOrErr(conflictRequeueDelay, r.updateStatus(ctx, c, &sws, func(s *appsv1alpha1.SourceWorkspaceStatus) {
+					s.AttachedProjects = attached
+					s.Phase = appsv1alpha1.SourceWorkspacePhaseConflict
+					s.HeadCommitSHA = pub.CommitSHA
+					s.UpstreamCommitSHA = upstreamSHA
+					s.LastSyncError = msg
+					s.LastSyncTime = &now
+					s.ObservedGeneration = sws.Generation
+					s.UpdatedAt = &now
+					setCondition(s, appsv1alpha1.SourceWorkspaceConditionReady, metav1.ConditionFalse, "PushRejected", msg, sws.Generation)
+					setCondition(s, appsv1alpha1.SourceWorkspaceConditionSynced, metav1.ConditionFalse, "PushRejected", msg, sws.Generation)
+					setCondition(s, appsv1alpha1.SourceWorkspaceConditionSyncConflict, metav1.ConditionTrue, "PushRejected", msg, sws.Generation)
+				}))
+			}
+			if err != nil {
+				return requeueOrErr(retryRequeueDelay, r.recordSyncError(ctx, c, &sws, attached, pub.CommitSHA, upstreamSHA, now, err))
+			}
+			headSHA = pub.CommitSHA
+			publishedSHA = pub.CommitSHA
+			if publishMode == appsv1alpha1.SourcePublishModePullRequest {
+				base := strings.TrimSpace(sws.Spec.BaseBranch)
+				if base == "" {
+					base = branch
 				}
-				err = code.PublishSnapshot(ctx, id, bundleRef, targetBranch, expectedHead)
-				if errors.Is(err, ErrPushRejected) {
-					// Remote advanced concurrently; mark SyncConflict / requeue to re-fetch.
-					msg := "Upstream branch advanced during publish; retrying sync"
-					return ctrl.Result{RequeueAfter: 5 * time.Second}, r.updateStatus(ctx, c, &sws, func(s *appsv1alpha1.SourceWorkspaceStatus) {
-						s.AttachedProjects = attached
-						s.Phase = appsv1alpha1.SourceWorkspacePhaseConflict
-						s.HeadCommitSHA = pub.CommitSHA
-						s.UpstreamCommitSHA = upstreamSHA
-						s.LastSyncError = msg
-						s.LastSyncTime = &now
-						s.ObservedGeneration = sws.Generation
-						s.UpdatedAt = &now
-						setCondition(s, appsv1alpha1.SourceWorkspaceConditionReady, metav1.ConditionFalse, "PushRejected", msg, sws.Generation)
-						setCondition(s, appsv1alpha1.SourceWorkspaceConditionSynced, metav1.ConditionFalse, "PushRejected", msg, sws.Generation)
-						setCondition(s, appsv1alpha1.SourceWorkspaceConditionSyncConflict, metav1.ConditionTrue, "PushRejected", msg, sws.Generation)
-					})
+				pr, prErr := code.FindOrCreatePullRequest(ctx, id, targetBranch, base, pub.CommitSHA, "Railgrid sync: "+sws.Name, "Automated changes published from SourceWorkspace `"+sws.Name+"`.")
+				if prErr != nil {
+					log.Info("PullRequest creation failed; retrying", "err", prErr)
+					return requeueOrErr(retryRequeueDelay, r.recordSyncError(ctx, c, &sws, attached, headSHA, upstreamSHA, now, prErr))
 				}
-				if err != nil {
-					return ctrl.Result{RequeueAfter: retryRequeueDelay}, r.recordSyncError(ctx, c, &sws, attached, pub.CommitSHA, upstreamSHA, now, err)
-				}
-				headSHA = pub.CommitSHA
-				publishedSHA = pub.CommitSHA
-				if publishMode == appsv1alpha1.SourcePublishModePullRequest {
-					base := strings.TrimSpace(sws.Spec.BaseBranch)
-					if base == "" {
-						base = branch
-					}
-					pr, prErr := code.FindOrCreatePullRequest(ctx, id, targetBranch, base, pub.CommitSHA, "Railgrid sync: "+sws.Name, "Automated changes published from SourceWorkspace `"+sws.Name+"`.")
-					if prErr != nil {
-						log.Info("PullRequest creation failed; retrying", "err", prErr)
-						return ctrl.Result{RequeueAfter: retryRequeueDelay}, r.recordSyncError(ctx, c, &sws, attached, headSHA, upstreamSHA, now, prErr)
-					}
-					prRef = fmt.Sprintf("#%d", pr.Number)
-					prURL = sanitizeHTTPURL(pr.URL)
-				} else {
-					upstreamSHA = pub.CommitSHA
-				}
+				prRef = fmt.Sprintf("#%d", pr.Number)
+				prURL = sanitizeHTTPURL(pr.URL)
+			} else {
+				upstreamSHA = pub.CommitSHA
 			}
 		}
 		// Refresh dirty list after commit.
@@ -624,6 +660,8 @@ func (r *Reconciler) Reconcile(ctx context.Context, req mcreconcile.Request) (ct
 			st = refreshed
 		}
 	}
+
+updateReady:
 
 	var newRev int64
 	err = r.updateStatus(ctx, c, &sws, func(s *appsv1alpha1.SourceWorkspaceStatus) {
@@ -660,6 +698,13 @@ func (r *Reconciler) Reconcile(ctx context.Context, req mcreconcile.Request) (ct
 		}, uint64(newRev))
 	}
 	return ctrl.Result{}, err
+}
+
+func requeueOrErr(after time.Duration, statusErr error) (ctrl.Result, error) {
+	if statusErr != nil {
+		return ctrl.Result{}, statusErr
+	}
+	return ctrl.Result{RequeueAfter: after}, nil
 }
 
 func (r *Reconciler) recordSyncError(ctx context.Context, c client.Client, sws *appsv1alpha1.SourceWorkspace, attached []string, headSHA, upstreamSHA string, now metav1.Time, err error) error {

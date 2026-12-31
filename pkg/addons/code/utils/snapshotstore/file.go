@@ -77,13 +77,22 @@ func (s *FileStore) Stage(ctx context.Context, cluster, scope string, data []byt
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return "", err
 	}
-	count, size, err := s.tenantUsage(s.tenantDir(cluster), time.Now())
+	now := time.Now()
+	count, size, err := s.tenantUsage(s.tenantDir(cluster), now)
 	if err != nil {
 		return "", err
 	}
 	path := filepath.Join(dir, ref+".json")
-	if _, err := os.Stat(path); err == nil {
-		return ref, nil
+	if info, err := os.Stat(path); err == nil {
+		// Only reuse an existing snapshot if it has at least ttlSkew left
+		// before expiring; otherwise rewrite it to refresh its mtime.
+		if now.Sub(info.ModTime()) <= TTL-ttlSkew {
+			return ref, nil
+		}
+		if info.Mode().IsRegular() {
+			count--
+			size -= info.Size()
+		}
 	} else if !os.IsNotExist(err) {
 		return "", err
 	}
@@ -207,25 +216,6 @@ func readLive(path, ref string, now time.Time) ([]byte, error) {
 		return nil, err
 	}
 	return data, nil
-}
-
-// Delete removes the staged snapshot at cluster/scope/ref if present.
-func (s *FileStore) Delete(ctx context.Context, cluster, scope, ref string) error {
-	if err := validate(cluster, scope); err != nil {
-		return err
-	}
-	if !ValidRef(ref) {
-		return ErrInvalidRef
-	}
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if err := os.Remove(filepath.Join(s.scopeDir(cluster, scope), ref+".json")); err != nil && !os.IsNotExist(err) {
-		return err
-	}
-	return nil
 }
 
 // Sweep removes every snapshot that expired before now.

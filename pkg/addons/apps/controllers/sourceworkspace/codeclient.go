@@ -48,8 +48,9 @@ const (
 	actionFindPullRequest   = "find-pull-request"
 	actionCreatePullRequest = "create-pull-request"
 
-	actionTimeout     = 180 * time.Second
-	maxResponseBytes  = 1 << 20
+	actionTimeout        = 180 * time.Second
+	maxResponseBytes     = 1 << 20
+	maxCachedHTTPClients = 64
 )
 
 // ErrPushRejected indicates upstream rejected a CAS push (remote advanced).
@@ -104,18 +105,24 @@ type HTTPCodeClient struct {
 	Configs ConfigsProvider
 
 	mu      sync.Mutex
-	clients map[string]*http.Client
+	clients map[string]cachedHTTPClient
+}
+
+type cachedHTTPClient struct {
+	client *http.Client
+	auth   string
 }
 
 func (c *HTTPCodeClient) httpClientFor(cluster, host string, cfg *rest.Config) (*http.Client, error) {
 	key := cluster + "\x00" + host
+	auth := cfg.BearerToken + "\x00" + cfg.Username + "\x00" + cfg.Password
 	c.mu.Lock()
 	if c.clients == nil {
-		c.clients = map[string]*http.Client{}
+		c.clients = map[string]cachedHTTPClient{}
 	}
-	if cl, ok := c.clients[key]; ok {
+	if entry, ok := c.clients[key]; ok && entry.auth == auth {
 		c.mu.Unlock()
-		return cl, nil
+		return entry.client, nil
 	}
 	c.mu.Unlock()
 
@@ -124,11 +131,18 @@ func (c *HTTPCodeClient) httpClientFor(cluster, host string, cfg *rest.Config) (
 		return nil, err
 	}
 	c.mu.Lock()
-	if existing, ok := c.clients[key]; ok {
+	if entry, ok := c.clients[key]; ok && entry.auth == auth {
 		c.mu.Unlock()
-		return existing, nil
+		return entry.client, nil
 	}
-	c.clients[key] = cl
+	if len(c.clients) >= maxCachedHTTPClients {
+		// Bound memory by evicting the oldest/arbitrary entry when full.
+		for k := range c.clients {
+			delete(c.clients, k)
+			break
+		}
+	}
+	c.clients[key] = cachedHTTPClient{client: cl, auth: auth}
 	c.mu.Unlock()
 	return cl, nil
 }

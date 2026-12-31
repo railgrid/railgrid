@@ -187,37 +187,45 @@ func (r *Reconciler) reconcileBuildInCluster(ctx context.Context, c client.Clien
 	return result, pruneBuildRequests(ctx, c, p, "")
 }
 
-// resolveCurrentCommitForClosure resolves the newest commit touching closure
-// via git history when SourceWorkspace git history is available, falling back
-// to RepositoryCommit CRs only when git history is unavailable or unborn.
+// resolveCurrentCommitForClosure resolves the newest remote-published commit
+// touching closure via git history when SourceWorkspace git history is
+// available, falling back to RepositoryCommit CRs when unavailable, unpushed,
+// or outside the shallow clone window.
 func (r *Reconciler) resolveCurrentCommitForClosure(ctx context.Context, c client.Client, cluster string, p *appsv1alpha1.Project, repository, branch string, closure appsworkspace.ClosureSpec) (string, error) {
 	if r.History != nil && strings.TrimSpace(p.Spec.SourceWorkspaceRef) != "" {
 		scope := bindings.ResolveProjectScope(ctx, c, cluster, p)
 		if scope.SourceWorkspaceName != "" && scope.SourceWorkspaceUID != "" {
-			swScope := appsworkspace.SourceWorkspaceScope{
-				Cluster: scope.Cluster,
-				Name:    scope.SourceWorkspaceName,
-				UID:     scope.SourceWorkspaceUID,
-			}
-			head, herr := r.History.HeadCommit(ctx, swScope)
-			if herr == nil && head != "" {
-				var closurePaths []string
-				if closure.Path != "" && closure.Path != "." {
-					closurePaths = append(closurePaths, closure.Path)
-					closurePaths = append(closurePaths, closure.IncludePaths...)
-					if wf := strings.TrimSpace(closure.WorkflowFile); wf != "" {
-						closurePaths = append(closurePaths, wf)
-					}
+			var sw appsv1alpha1.SourceWorkspace
+			if gerr := c.Get(ctx, types.NamespacedName{Name: scope.SourceWorkspaceName}, &sw); gerr == nil {
+				// Query the remote-published tip (PublishedCommitSHA in PR mode,
+				// UpstreamCommitSHA in direct mode) instead of local HEAD so we
+				// never poll CI for an unpushed local-only commit.
+				ref := strings.TrimSpace(sw.Status.UpstreamCommitSHA)
+				if strings.TrimSpace(sw.Spec.PublishMode) == appsv1alpha1.SourcePublishModePullRequest {
+					ref = strings.TrimSpace(sw.Status.PublishedCommitSHA)
 				}
-				commits, lerr := r.History.Log(ctx, swScope, appsworkspace.LogOptions{
-					ClosurePaths: closurePaths,
-					Limit:        1,
-				})
-				if lerr == nil {
-					if len(commits) == 0 {
-						return "", nil
+				if ref != "" {
+					swScope := appsworkspace.SourceWorkspaceScope{
+						Cluster: scope.Cluster,
+						Name:    scope.SourceWorkspaceName,
+						UID:     scope.SourceWorkspaceUID,
 					}
-					return commits[0].SHA, nil
+					var closurePaths []string
+					if closure.Path != "" && closure.Path != "." {
+						closurePaths = append(closurePaths, closure.Path)
+						closurePaths = append(closurePaths, closure.IncludePaths...)
+						if wf := strings.TrimSpace(closure.WorkflowFile); wf != "" {
+							closurePaths = append(closurePaths, wf)
+						}
+					}
+					commits, lerr := r.History.Log(ctx, swScope, appsworkspace.LogOptions{
+						ClosurePaths: closurePaths,
+						Limit:        1,
+						Ref:          ref,
+					})
+					if lerr == nil && len(commits) > 0 {
+						return commits[0].SHA, nil
+					}
 				}
 			}
 		}
