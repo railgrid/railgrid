@@ -1,0 +1,473 @@
+//go:build linux
+
+/*
+Copyright 2026 The Railgrid Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+)
+
+func TestMatchGlobAndReloadExecutions(t *testing.T) {
+	for _, tc := range []struct {
+		pattern string
+		target  string
+		want    bool
+	}{
+		{"packages/ui/**", "packages/ui/src/Button.tsx", true},
+		{"packages/ui/**", "packages/ui/index.ts", true},
+		{"packages/ui/**", "packages/ui-kit/index.ts", false},
+		{"**/*.lock", "uv.lock", true},
+		{"**/*.lock", "apps/web/uv.lock", true},
+		{"apps/web/package.json", "apps/web/package.json", true},
+		{"apps/web/package.json", "apps/api/package.json", false},
+		{"packages/**/**/foo.ts", "packages/a/b/foo.ts", true},
+	} {
+		if got := matchGlob(tc.pattern, tc.target); got != tc.want {
+			t.Errorf("matchGlob(%q, %q) = %v, want %v", tc.pattern, tc.target, got, tc.want)
+		}
+	}
+
+	rules := []reloadRule{
+		{Paths: []string{"package.json", "pnpm-lock.yaml"}, Command: "npm install"},
+		{Paths: []string{"migrations/*.sql"}, Command: "make migrate"},
+	}
+	rtCfg := sandboxRuntimeConfig{
+		AppDir:         "apps/web",
+		InstallCommand: "pnpm install --frozen-lockfile",
+		WatchPaths:     []string{"packages/ui/**"},
+	}
+	items := matchReloadExecutions(rules, rtCfg, []string{"pnpm-lock.yaml", "apps/web/migrations/001.sql"})
+	want := []reloadExecution{
+		{Command: "pnpm install --frozen-lockfile", Dir: "."},
+		{Command: "make migrate", Dir: "apps/web"},
+	}
+	if !slices.Equal(items, want) {
+		t.Fatalf("matchReloadExecutions = %+v, want %+v", items, want)
+	}
+
+	// Without an override, a root lockfile runs the template rule at "." and
+	// an app-local manifest runs it at appDir.
+	items = matchReloadExecutions(rules, sandboxRuntimeConfig{AppDir: "apps/web"}, []string{"pnpm-lock.yaml"})
+	if !slices.Equal(items, []reloadExecution{{Command: "npm install", Dir: "."}}) {
+		t.Fatalf("root lockfile rule = %+v", items)
+	}
+	items = matchReloadExecutions(rules, sandboxRuntimeConfig{AppDir: "apps/web"}, []string{"apps/web/package.json"})
+	if !slices.Equal(items, []reloadExecution{{Command: "npm install", Dir: "apps/web"}}) {
+		t.Fatalf("app manifest rule = %+v", items)
+	}
+}
+
+func TestNormalizeRuntimeConfigRejectsEscape(t *testing.T) {
+	if _, err := normalizeRuntimeConfig(sandboxRuntimeConfig{AppDir: "../etc"}); err == nil {
+		t.Fatal("expected error for escaping appDir")
+	}
+	if _, err := normalizeRuntimeConfig(sandboxRuntimeConfig{AppDir: "/abs"}); err == nil {
+		t.Fatal("expected error for absolute appDir")
+	}
+	if _, err := normalizeRuntimeConfig(sandboxRuntimeConfig{AppDir: ".git/hooks"}); err == nil {
+		t.Fatal("expected error for reserved appDir")
+	}
+	if _, err := normalizeRuntimeConfig(sandboxRuntimeConfig{WatchPaths: []string{"packages/../secret"}}); err == nil {
+		t.Fatal("expected error for escaping watchPath")
+	}
+	norm, err := normalizeRuntimeConfig(sandboxRuntimeConfig{AppDir: "apps/web/", WatchPaths: []string{"packages/ui/**", "packages/ui/**"}})
+	if err != nil {
+		t.Fatalf("normalizeRuntimeConfig: %v", err)
+	}
+	if norm.AppDir != "apps/web" || !slices.Equal(norm.WatchPaths, []string{"packages/ui/**"}) {
+		t.Fatalf("unexpected normalized config: %+v", norm)
+	}
+}
+
+type recordingRuntime struct {
+	mu           sync.Mutex
+	configs      []sandboxRuntimeConfig
+	reloads      [][]reloadExecution
+	restarts     int
+	configured   bool
+	running      bool
+	appliedCfg   sandboxRuntimeConfig
+	mutateOnLoad func()
+}
+
+func (r *recordingRuntime) ApplyConfig(_ context.Context, cfg sandboxRuntimeConfig) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.configs = append(r.configs, cfg)
+	r.appliedCfg = cfg
+	return nil
+}
+func (r *recordingRuntime) Restart(context.Context) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.restarts++
+	r.running = true
+	return nil
+}
+func (r *recordingRuntime) ExitContainer(context.Context) error { return nil }
+func (r *recordingRuntime) Reload(ctx context.Context, cmds []string) error {
+	return r.ReloadItems(ctx, reloadExecutionsFromCommands(cmds, "."))
+}
+func (r *recordingRuntime) ReloadItems(_ context.Context, items []reloadExecution) error {
+	r.mu.Lock()
+	r.reloads = append(r.reloads, slices.Clone(items))
+	fn := r.mutateOnLoad
+	r.mu.Unlock()
+	if fn != nil {
+		fn()
+	}
+	return nil
+}
+func (r *recordingRuntime) SetEnv(context.Context, map[string]string) ([]string, error) {
+	return nil, nil
+}
+func (r *recordingRuntime) Logs(context.Context) (string, error) { return "", nil }
+func (r *recordingRuntime) Status(context.Context) (processStatusResponse, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return processStatusResponse{
+		Configured:   r.configured,
+		Running:      r.running,
+		AppDir:       r.appliedCfg.normalizedAppDir(),
+		ConfigDigest: r.appliedCfg.digest(),
+	}, nil
+}
+
+func TestHandleSyncDeltaAndResyncRequired(t *testing.T) {
+	workdir := t.TempDir()
+	stateDir := t.TempDir()
+	rt := &recordingRuntime{configured: true, running: true}
+	cfg := &agentConfig{
+		WorkDir:              workdir,
+		StateDir:             stateDir,
+		AllowInsecureControl: true,
+		ReloadStrategy:       "process",
+		ReloadRules:          []reloadRule{{Paths: []string{"pnpm-lock.yaml", "package.json"}, Command: "npm install"}},
+	}
+	srv := newCoordinatorServer(cfg, rt, &sync.Mutex{})
+
+	post := func(req syncRequest) *httptest.ResponseRecorder {
+		body, _ := json.Marshal(req)
+		httpReq := httptest.NewRequest(http.MethodPost, "/sync", bytes.NewReader(body))
+		w := httptest.NewRecorder()
+		srv.ServeHTTP(w, httpReq)
+		return w
+	}
+
+	// 1. Delta with no baseline -> 409 resyncRequired: true.
+	baseFiles := []syncFile{
+		{Path: "pnpm-lock.yaml", Content: "lockfileVersion: 9\n"},
+		{Path: "packages/ui/Button.tsx", Content: "export const Button = 1;\n"},
+		{Path: "apps/web/index.ts", Content: "import './b';\n"},
+		{Path: "apps/web/old.ts", Content: "old\n"},
+	}
+	baseDigest, err := digestSyncFiles(baseFiles)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := post(syncRequest{
+		Mode:           syncModeDelta,
+		BaseRevision:   1,
+		SourceRevision: 2,
+		SourceDigest:   baseDigest,
+		Files:          []syncFile{{Path: "apps/web/index.ts", Content: "v2\n"}},
+		Restart:        "auto",
+	})
+	if w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), `"resyncRequired":true`) {
+		t.Fatalf("expected 409 resyncRequired, got %d: %s", w.Code, w.Body.String())
+	}
+
+	// 2. Full sync seeds baseline + runtimeConfig.
+	rtCfg := &sandboxRuntimeConfig{
+		AppDir:         "apps/web",
+		InstallCommand: "pnpm install --frozen-lockfile",
+		WatchPaths:     []string{"packages/ui/**"},
+	}
+	w = post(syncRequest{
+		Mode:           syncModeFull,
+		SourceRevision: 1,
+		SourceDigest:   baseDigest,
+		Files:          baseFiles,
+		RuntimeConfig:  rtCfg,
+		Restart:        "auto",
+	})
+	if w.Code != http.StatusOK {
+		t.Fatalf("full sync failed: %d: %s", w.Code, w.Body.String())
+	}
+	// Verify runtimeConfig persisted in coordinator-only stateDir (not workdir).
+	if _, err := os.Stat(filepath.Join(stateDir, runtimeConfigFileName)); err != nil {
+		t.Fatalf("expected persisted runtime config in stateDir: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(workdir, runtimeConfigFileName)); !os.IsNotExist(err) {
+		t.Fatalf("runtime config must never be written into workspace")
+	}
+
+	// Verify /status advertises syncModes, appDir, configDigest.
+	statusRec := httptest.NewRecorder()
+	srv.ServeHTTP(statusRec, httptest.NewRequest(http.MethodGet, "/status", nil))
+	var statusResp processStatusResponse
+	if err := json.Unmarshal(statusRec.Body.Bytes(), &statusResp); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(statusResp.SyncModes, []string{"full", "delta"}) || statusResp.AppDir != "apps/web" || statusResp.ConfigDigest == "" {
+		t.Fatalf("unexpected /status: %+v", statusResp)
+	}
+
+	// 3. Delta sync changes root lockfile + shared package + deletes old.ts.
+	targetFiles := []syncFile{
+		{Path: "pnpm-lock.yaml", Content: "lockfileVersion: 9\n# updated\n"},
+		{Path: "packages/ui/Button.tsx", Content: "export const Button = 2;\n"},
+		{Path: "apps/web/index.ts", Content: "import './b';\n"},
+	}
+	targetDigest, err := digestSyncFiles(targetFiles)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rt.mu.Lock()
+	rt.reloads = nil
+	rt.restarts = 0
+	rt.mu.Unlock()
+	w = post(syncRequest{
+		Mode:           syncModeDelta,
+		BaseRevision:   1,
+		BaseDigest:     baseDigest,
+		SourceRevision: 2,
+		SourceDigest:   targetDigest,
+		Files: []syncFile{
+			{Path: "pnpm-lock.yaml", Content: "lockfileVersion: 9\n# updated\n"},
+			{Path: "packages/ui/Button.tsx", Content: "export const Button = 2;\n"},
+		},
+		DeletePaths: []string{"apps/web/old.ts"},
+		Restart:     "auto",
+	})
+	if w.Code != http.StatusOK {
+		t.Fatalf("delta sync failed: %d: %s", w.Code, w.Body.String())
+	}
+	if _, err := os.Stat(filepath.Join(workdir, "apps/web/old.ts")); !os.IsNotExist(err) {
+		t.Fatalf("expected old.ts deleted")
+	}
+	rt.mu.Lock()
+	gotReloads := slices.Clone(rt.reloads)
+	gotRestarts := rt.restarts
+	rt.mu.Unlock()
+	wantReload := []reloadExecution{{Command: "pnpm install --frozen-lockfile", Dir: "."}}
+	if len(gotReloads) != 1 || !slices.Equal(gotReloads[0], wantReload) || gotRestarts != 1 {
+		t.Fatalf("reloads=%+v restarts=%d, want %+v and 1", gotReloads, gotRestarts, wantReload)
+	}
+
+	// 4. Repeating the same delta is idempotent (200 OK).
+	w = post(syncRequest{
+		Mode:           syncModeDelta,
+		BaseRevision:   1,
+		BaseDigest:     baseDigest,
+		SourceRevision: 2,
+		SourceDigest:   targetDigest,
+		Files: []syncFile{
+			{Path: "pnpm-lock.yaml", Content: "lockfileVersion: 9\n# updated\n"},
+			{Path: "packages/ui/Button.tsx", Content: "export const Button = 2;\n"},
+		},
+		DeletePaths: []string{"apps/web/old.ts"},
+		Restart:     "auto",
+	})
+	if w.Code != http.StatusOK {
+		t.Fatalf("idempotent delta retry failed: %d: %s", w.Code, w.Body.String())
+	}
+
+	// 5. Delta with wrong target digest -> 409 resyncRequired and disk untouched.
+	w = post(syncRequest{
+		Mode:           syncModeDelta,
+		BaseRevision:   2,
+		SourceRevision: 3,
+		SourceDigest:   strings.Repeat("0", 64),
+		Files:          []syncFile{{Path: "apps/web/index.ts", Content: "should not land\n"}},
+		Restart:        "auto",
+	})
+	if w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), `"resyncRequired":true`) {
+		t.Fatalf("expected 409 resyncRequired on bad digest, got %d: %s", w.Code, w.Body.String())
+	}
+	gotIndex, _ := os.ReadFile(filepath.Join(workdir, "apps/web/index.ts"))
+	if string(gotIndex) != "import './b';\n" {
+		t.Fatalf("disk mutated despite failed delta preflight: %q", string(gotIndex))
+	}
+
+	// 6. WatchPaths-only delta triggers restart even without reload rules firing.
+	v3Files := []syncFile{
+		{Path: "pnpm-lock.yaml", Content: "lockfileVersion: 9\n# updated\n"},
+		{Path: "packages/ui/Button.tsx", Content: "export const Button = 3;\n"},
+		{Path: "apps/web/index.ts", Content: "import './b';\n"},
+	}
+	v3Digest, _ := digestSyncFiles(v3Files)
+	rt.mu.Lock()
+	rt.reloads = nil
+	rt.restarts = 0
+	rt.mu.Unlock()
+	w = post(syncRequest{
+		Mode:           syncModeDelta,
+		BaseRevision:   2,
+		SourceRevision: 3,
+		SourceDigest:   v3Digest,
+		Files:          []syncFile{{Path: "packages/ui/Button.tsx", Content: "export const Button = 3;\n"}},
+		Restart:        "auto",
+	})
+	if w.Code != http.StatusOK {
+		t.Fatalf("watchPath delta failed: %d: %s", w.Code, w.Body.String())
+	}
+	rt.mu.Lock()
+	if len(rt.reloads) != 0 || rt.restarts != 1 {
+		t.Fatalf("expected restart without reload for watchPath edit, got reloads=%+v restarts=%d", rt.reloads, rt.restarts)
+	}
+	rt.mu.Unlock()
+}
+
+func TestExecDefaultsToAppDirAndAllowsRepoRelativeWorkdir(t *testing.T) {
+	workdir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(workdir, "apps/web"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(workdir, "packages/ui"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	files := []syncFile{
+		{Path: "apps/web/hello.txt", Content: "web\n"},
+		{Path: "packages/ui/ui.txt", Content: "ui\n"},
+	}
+	digest, err := digestSyncFiles(files)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range files {
+		if err := os.WriteFile(filepath.Join(workdir, f.Path), []byte(f.Content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeExecTestManifest(t, workdir, workspaceManifest{
+		SourceRevision: 1,
+		SourceDigest:   digest,
+		Files:          []string{"apps/web/hello.txt", "packages/ui/ui.txt"},
+	})
+
+	// Empty WorkDir defaults to DefaultWorkDir (apps/web).
+	res, err := runPersistentExec(context.Background(), workdir, persistentExecRequest{
+		Argv:           []string{"/bin/sh", "-c", "pwd"},
+		DefaultWorkDir: "apps/web",
+		SourceRevision: 1,
+		SourceDigest:   digest,
+	})
+	if err != nil {
+		t.Fatalf("exec default appDir failed: %v", err)
+	}
+	if got := strings.TrimSpace(res.Stdout); got != filepath.Join(workdir, "apps/web") {
+		t.Fatalf("default exec pwd = %q, want %q", got, filepath.Join(workdir, "apps/web"))
+	}
+
+	// Explicit "." runs at workspace root.
+	res, err = runPersistentExec(context.Background(), workdir, persistentExecRequest{
+		Argv:           []string{"/bin/sh", "-c", "pwd"},
+		WorkDir:        ".",
+		DefaultWorkDir: "apps/web",
+		SourceRevision: 1,
+		SourceDigest:   digest,
+	})
+	if err != nil {
+		t.Fatalf("exec root failed: %v", err)
+	}
+	if got := strings.TrimSpace(res.Stdout); got != workdir {
+		t.Fatalf("root exec pwd = %q, want %q", got, workdir)
+	}
+
+	// Explicit repo-relative sibling package workdir succeeds.
+	res, err = runPersistentExec(context.Background(), workdir, persistentExecRequest{
+		Argv:           []string{"/bin/sh", "-c", "pwd"},
+		WorkDir:        "packages/ui",
+		DefaultWorkDir: "apps/web",
+		SourceRevision: 1,
+		SourceDigest:   digest,
+	})
+	if err != nil {
+		t.Fatalf("exec packages/ui failed: %v", err)
+	}
+	if got := strings.TrimSpace(res.Stdout); got != filepath.Join(workdir, "packages/ui") {
+		t.Fatalf("packages/ui exec pwd = %q, want %q", got, filepath.Join(workdir, "packages/ui"))
+	}
+
+	// Path escape is rejected.
+	if _, err := runPersistentExec(context.Background(), workdir, persistentExecRequest{
+		Argv:           []string{"/bin/sh", "-c", "pwd"},
+		WorkDir:        "../outside",
+		DefaultWorkDir: "apps/web",
+		SourceRevision: 1,
+		SourceDigest:   digest,
+	}); err == nil {
+		t.Fatal("expected escaping workDir to be rejected")
+	}
+
+	// External /exec callers cannot spoof defaultWorkDir.
+	coord, err := newExecCoordinator(workdir, t.TempDir(), "tok", &httpExecDispatcher{}, &sync.Mutex{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	spoofReq, _ := json.Marshal(map[string]any{
+		"action":         "start",
+		"sessionID":      strings.Repeat("a", 32),
+		"requestID":      "r1",
+		"callerKey":      "c1",
+		"fingerprint":    strings.Repeat("b", 64),
+		"argv":           []string{"pwd"},
+		"defaultWorkDir": "apps/web",
+		"sourceRevision": 1,
+		"sourceDigest":   digest,
+	})
+	httpReq := httptest.NewRequest(http.MethodPost, "/exec", bytes.NewReader(spoofReq))
+	httpReq.Header.Set(controlTokenHeader, "tok")
+	w := httptest.NewRecorder()
+	coord.ServeHTTP(w, httpReq)
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 rejecting spoofed defaultWorkDir, got %d: %s", w.Code, w.Body.String())
+	}
+}
+
+func TestSupervisorStartAndReloadDirs(t *testing.T) {
+	workdir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(workdir, "apps/web"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	logs := newRingLog(100)
+	sup := newSupervisor(context.Background(), &agentConfig{WorkDir: workdir, StartCommand: "pwd"}, logs)
+	sup.applyRuntimeConfig(sandboxRuntimeConfig{AppDir: "apps/web"})
+
+	if err := sup.runReloadExecutions(context.Background(), []reloadExecution{
+		{Command: "pwd", Dir: "."},
+		{Command: "pwd", Dir: "apps/web"},
+	}); err != nil {
+		t.Fatalf("runReloadExecutions: %v", err)
+	}
+	gotLogs := strings.Join(logs.lines(), "\n")
+	if !strings.Contains(gotLogs, workdir) || !strings.Contains(gotLogs, filepath.Join(workdir, "apps/web")) {
+		t.Fatalf("expected both root and appDir reload pwd in logs, got:\n%s", gotLogs)
+	}
+}

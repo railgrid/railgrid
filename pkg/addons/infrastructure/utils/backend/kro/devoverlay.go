@@ -1131,8 +1131,12 @@ func appendDevRuntimeEnv(container map[string]any, comp infrav1alpha1.TemplateDe
 	// user/application environment entries, including secretKeyRef values and
 	// envFrom on the app container.
 	reserved := map[string]bool{
-		"RAILGRID_DEV_CONTROL_TOKEN": true,
-		"NODE_EXTRA_CA_CERTS":        true,
+		"RAILGRID_DEV_CONTROL_TOKEN":   true,
+		"RAILGRID_DEV_APP_DIR":         true,
+		"RAILGRID_DEV_INSTALL_COMMAND": true,
+		"RAILGRID_DEV_WATCH_PATHS":     true,
+		"RAILGRID_DEV_START_AT_ROOT":   true,
+		"NODE_EXTRA_CA_CERTS":          true,
 	}
 	for _, raw := range env {
 		entry, _ := raw.(map[string]any)

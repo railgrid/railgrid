@@ -53,14 +53,15 @@ const (
 	// maxTextBytes is the largest text file a sync carries, matching the
 	// workspace and commit ceilings (2 MiB).
 	maxTextBytes = workspace.MaxTextFileBytes
-	// maxFiles is the most files a working copy holds.
-	maxFiles = 500
+	// maxFiles is the most files a working copy snapshot or sync carries.
+	// Raised from 500 to support real Tier 2 monorepo closures (app + shared packages).
+	maxFiles = 5000
 	// binaryFileMaxBytes bounds one binary file.
 	binaryFileMaxBytes = 25 << 20
 	// bundleMaxBytes and bundleMaxFiles bound the decoded bytes and the files
 	// of one sync, as the development agent does.
 	bundleMaxBytes = 48 << 20
-	bundleMaxFiles = 500
+	bundleMaxFiles = 5000
 	// encodingBase64 marks a binary file on the wire.
 	encodingBase64 = "base64"
 )
@@ -96,9 +97,23 @@ type syncRequest struct {
 	// An agent requires exactly one digest field alongside the revision:
 	// sourceDigest for a full working copy (pruning removed managed files),
 	// explicitSourceDigest when files were skipped so they are preserved.
-	SourceDigest         string `json:"sourceDigest,omitempty"`
-	ExplicitSourceDigest string `json:"explicitSourceDigest,omitempty"`
-	Restart              string `json:"restart,omitempty"`
+	SourceDigest         string             `json:"sourceDigest,omitempty"`
+	ExplicitSourceDigest string             `json:"explicitSourceDigest,omitempty"`
+	Restart              string             `json:"restart,omitempty"`
+	Mode                 string             `json:"mode,omitempty"`
+	BaseRevision         uint64             `json:"baseRevision,omitempty"`
+	BaseDigest           string             `json:"baseDigest,omitempty"`
+	RuntimeConfig        *syncRuntimeConfig `json:"runtimeConfig,omitempty"`
+}
+
+// agentCapabilities records what a component's dev agent reports on /status.
+type agentCapabilities struct {
+	Base64         bool
+	Delta          bool
+	SourceRevision uint64
+	SourceDigest   string
+	AppDir         string
+	ConfigDigest   string
 }
 
 type skippedFile struct {
@@ -552,6 +567,74 @@ func revisionConflict(body []byte) bool {
 		strings.Contains(detail, "already applied with a different digest")
 }
 
+// resyncRequired reports whether a 409/400 response asks the sender to fall
+// back from an incremental delta sync to a full sync.
+func resyncRequired(status int, body []byte) bool {
+	if status == http.StatusBadRequest && strings.Contains(strings.ToLower(string(body)), "unsupported sync mode") {
+		return true
+	}
+	if status != http.StatusConflict {
+		return false
+	}
+	var parsed struct {
+		ResyncRequired bool `json:"resyncRequired"`
+	}
+	if json.Unmarshal(body, &parsed) == nil && parsed.ResyncRequired {
+		return true
+	}
+	detail := strings.ToLower(string(body))
+	return strings.Contains(detail, "resync required") || strings.Contains(detail, "baseline")
+}
+
+// postComponentSyncWithFallback sends a sync request (possibly mode:"delta")
+// and automatically falls back to mode:"full" once if the dev agent reports a
+// missing/mismatched delta baseline or does not support delta mode.
+func (s *server) postComponentSyncWithFallback(ctx context.Context, rt sandbox, offsets revisions, target ref, workspaceRevision uint64, request syncRequest, fullFallback *syncRequest) ([]byte, error) {
+	if request.Mode == syncModeDelta && fullFallback != nil {
+		request.SourceRevision = offsets.mapped(target.Component, workspaceRevision)
+		payload, err := json.Marshal(request)
+		if err != nil {
+			return nil, fmt.Errorf("encode %s delta sync payload: %w", target.Component, err)
+		}
+		body, status, err := rt.post(ctx, target, verbSync, payload, componentSyncTimeout)
+		if err != nil {
+			return nil, fmt.Errorf("component %s: %w", target.Component, err)
+		}
+		for resend := time.Now().Add(componentSyncTimeout); status == http.StatusGatewayTimeout && time.Now().Before(resend); {
+			select {
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			case <-time.After(syncResendPause):
+			}
+			if body, status, err = rt.post(ctx, target, verbSync, payload, componentSyncTimeout); err != nil {
+				return nil, fmt.Errorf("component %s: %w", target.Component, err)
+			}
+		}
+		if resyncRequired(status, body) {
+			klog.FromContext(ctx).Info("Delta sync requires full resync; retrying full sync", "instance", target.Name, "component", target.Component, "status", status)
+			fallback := *fullFallback
+			fallback.Mode = syncModeFull
+			return s.postComponentSync(ctx, rt, offsets, target, workspaceRevision, fallback)
+		}
+		if status == http.StatusConflict && revisionConflict(body) {
+			fallback := *fullFallback
+			fallback.Mode = syncModeFull
+			return s.postComponentSync(ctx, rt, offsets, target, workspaceRevision, fallback)
+		}
+		if err := validateSyncResponse(target.Component, status, body); err != nil {
+			return nil, err
+		}
+		var synced struct {
+			SourceRevision uint64 `json:"sourceRevision"`
+		}
+		if json.Unmarshal(body, &synced) == nil && synced.SourceRevision > request.SourceRevision {
+			offsets.adopt(target.Component, workspaceRevision, synced.SourceRevision)
+		}
+		return body, nil
+	}
+	return s.postComponentSync(ctx, rt, offsets, target, workspaceRevision, request)
+}
+
 // appliedRevision is the component's applied source revision, from its
 // status (the process verb); false when it is unreadable or has none.
 func appliedRevision(ctx context.Context, rt sandbox, target ref) (uint64, bool) {
@@ -813,6 +896,45 @@ func (s *server) binaryComponents(ctx context.Context, rt sandbox, scope Scope, 
 		s.noteBinariesSkipped(ctx, scope, r, len(routed[component]))
 	}
 	return out
+}
+
+// readAgentCapabilities queries /status for a component's supported sync
+// encodings/modes and current applied source revision/digest.
+func (s *server) readAgentCapabilities(ctx context.Context, rt sandbox, scope Scope, target ref) (agentCapabilities, bool) {
+	body, status, err := rt.get(ctx, target, verbProcess, 64<<10)
+	if err != nil || status < 200 || status >= 300 {
+		return agentCapabilities{}, false
+	}
+	var agent struct {
+		SyncEncodings  []string `json:"syncEncodings"`
+		SyncModes      []string `json:"syncModes"`
+		SourceRevision uint64   `json:"sourceRevision"`
+		SourceDigest   string   `json:"sourceDigest"`
+		AppDir         string   `json:"appDir"`
+		ConfigDigest   string   `json:"configDigest"`
+	}
+	if json.Unmarshal(body, &agent) != nil {
+		return agentCapabilities{}, false
+	}
+	caps := agentCapabilities{
+		SourceRevision: agent.SourceRevision,
+		SourceDigest:   agent.SourceDigest,
+		AppDir:         agent.AppDir,
+		ConfigDigest:   agent.ConfigDigest,
+	}
+	for _, encoding := range agent.SyncEncodings {
+		if strings.EqualFold(strings.TrimSpace(encoding), encodingBase64) {
+			caps.Base64 = true
+		}
+	}
+	for _, mode := range agent.SyncModes {
+		if strings.EqualFold(strings.TrimSpace(mode), syncModeDelta) {
+			caps.Delta = true
+		}
+	}
+	key := componentKey(scope.Cluster, target)
+	s.syncBinary.Add(key, caps.Base64, syncBinaryTTL)
+	return caps, true
 }
 
 // agentTakesBase64 reads the agent's status for syncEncodings and remembers a

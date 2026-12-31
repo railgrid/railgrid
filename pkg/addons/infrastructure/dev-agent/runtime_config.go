@@ -1,0 +1,486 @@
+//go:build linux
+
+/*
+Copyright 2026 The Railgrid Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package main
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"path"
+	"path/filepath"
+	"slices"
+	"strings"
+)
+
+const (
+	runtimeConfigFileName = "runtime-config.json"
+
+	syncModeFull  = "full"
+	syncModeDelta = "delta"
+
+	maxRuntimeCommandBytes = 4096
+	maxRuntimeWatchPaths   = 64
+	maxRuntimePathBytes    = 256
+)
+
+// sandboxRuntimeConfig is the per-project execution overlay applied on top of
+// the Template's defaults. It is stored strictly in coordinator-owned state
+// (RAILGRID_DEV_STATE_DIR) and never permits overriding devImage.
+type sandboxRuntimeConfig struct {
+	AppDir         string   `json:"appDir,omitempty"`
+	InstallCommand string   `json:"installCommand,omitempty"`
+	StartCommand   string   `json:"startCommand,omitempty"`
+	WatchPaths     []string `json:"watchPaths,omitempty"`
+	StartAtRoot    bool     `json:"startAtRoot,omitempty"`
+}
+
+// reloadExecution pairs a shell command with the repo-relative directory
+// inside RAILGRID_DEV_WORKDIR where it executes ("." means workspace root).
+type reloadExecution struct {
+	Command string `json:"command"`
+	Dir     string `json:"dir,omitempty"`
+}
+
+func (c sandboxRuntimeConfig) normalizedAppDir() string {
+	d := strings.TrimSpace(c.AppDir)
+	if d == "" || d == "." {
+		return "."
+	}
+	return path.Clean(d)
+}
+
+func (c sandboxRuntimeConfig) effectiveStartDir() string {
+	if c.StartAtRoot {
+		return "."
+	}
+	return c.normalizedAppDir()
+}
+
+func (c sandboxRuntimeConfig) digest() string {
+	norm := sandboxRuntimeConfig{
+		AppDir:         c.normalizedAppDir(),
+		InstallCommand: strings.TrimSpace(c.InstallCommand),
+		StartCommand:   strings.TrimSpace(c.StartCommand),
+		WatchPaths:     slices.Clone(c.WatchPaths),
+		StartAtRoot:    c.StartAtRoot,
+	}
+	slices.Sort(norm.WatchPaths)
+	raw, _ := json.Marshal(norm)
+	sum := sha256.Sum256(raw)
+	return hex.EncodeToString(sum[:])
+}
+
+func normalizeRuntimeConfig(in sandboxRuntimeConfig) (sandboxRuntimeConfig, error) {
+	out := sandboxRuntimeConfig{
+		AppDir:         ".",
+		InstallCommand: strings.TrimSpace(in.InstallCommand),
+		StartCommand:   strings.TrimSpace(in.StartCommand),
+		StartAtRoot:    in.StartAtRoot,
+	}
+	rawDir := strings.TrimSpace(in.AppDir)
+	if rawDir != "" && rawDir != "." {
+		if len(rawDir) > maxRuntimePathBytes || strings.ContainsRune(rawDir, '\x00') {
+			return sandboxRuntimeConfig{}, fmt.Errorf("appDir must be at most %d bytes and contain no NUL", maxRuntimePathBytes)
+		}
+		clean, err := cleanWorkspacePath(rawDir)
+		if err != nil {
+			return sandboxRuntimeConfig{}, fmt.Errorf("invalid appDir: %w", err)
+		}
+		if err := validateManagedWorkspacePath(clean); err != nil {
+			return sandboxRuntimeConfig{}, fmt.Errorf("invalid appDir: %w", err)
+		}
+		out.AppDir = clean
+	}
+	if len(out.InstallCommand) > maxRuntimeCommandBytes || strings.ContainsRune(out.InstallCommand, '\x00') {
+		return sandboxRuntimeConfig{}, fmt.Errorf("installCommand must be at most %d bytes and contain no NUL", maxRuntimeCommandBytes)
+	}
+	if len(out.StartCommand) > maxRuntimeCommandBytes || strings.ContainsRune(out.StartCommand, '\x00') {
+		return sandboxRuntimeConfig{}, fmt.Errorf("startCommand must be at most %d bytes and contain no NUL", maxRuntimeCommandBytes)
+	}
+	if len(in.WatchPaths) > maxRuntimeWatchPaths {
+		return sandboxRuntimeConfig{}, fmt.Errorf("watchPaths may contain at most %d entries", maxRuntimeWatchPaths)
+	}
+	seen := make(map[string]struct{}, len(in.WatchPaths))
+	for i, raw := range in.WatchPaths {
+		p := strings.ReplaceAll(strings.TrimSpace(raw), "\\", "/")
+		if p == "" {
+			continue
+		}
+		if len(p) > maxRuntimePathBytes || strings.ContainsRune(p, '\x00') {
+			return sandboxRuntimeConfig{}, fmt.Errorf("watchPaths[%d] must be at most %d bytes and contain no NUL", i, maxRuntimePathBytes)
+		}
+		if path.IsAbs(p) {
+			return sandboxRuntimeConfig{}, fmt.Errorf("watchPaths[%d]: absolute path %q is not allowed", i, raw)
+		}
+		for _, part := range strings.Split(p, "/") {
+			if part == ".." {
+				return sandboxRuntimeConfig{}, fmt.Errorf("watchPaths[%d]: path %q escapes workspace", i, raw)
+			}
+		}
+		clean := path.Clean(p)
+		if clean == ".." || strings.HasPrefix(clean, "../") {
+			return sandboxRuntimeConfig{}, fmt.Errorf("watchPaths[%d]: path %q escapes workspace", i, raw)
+		}
+		if _, dup := seen[clean]; dup {
+			continue
+		}
+		seen[clean] = struct{}{}
+		out.WatchPaths = append(out.WatchPaths, clean)
+	}
+	slices.Sort(out.WatchPaths)
+	return out, nil
+}
+
+func defaultRuntimeConfigFromEnv() (sandboxRuntimeConfig, error) {
+	raw := sandboxRuntimeConfig{
+		AppDir:         os.Getenv("RAILGRID_DEV_APP_DIR"),
+		InstallCommand: os.Getenv("RAILGRID_DEV_INSTALL_COMMAND"),
+		StartAtRoot:    strings.EqualFold(strings.TrimSpace(os.Getenv("RAILGRID_DEV_START_AT_ROOT")), "true"),
+	}
+	if wp := strings.TrimSpace(os.Getenv("RAILGRID_DEV_WATCH_PATHS")); wp != "" {
+		if strings.HasPrefix(wp, "[") {
+			var parsed []string
+			if err := json.Unmarshal([]byte(wp), &parsed); err != nil {
+				return sandboxRuntimeConfig{}, fmt.Errorf("RAILGRID_DEV_WATCH_PATHS is not a JSON string list: %w", err)
+			}
+			raw.WatchPaths = parsed
+		} else {
+			for _, item := range strings.Split(wp, ",") {
+				if trimmed := strings.TrimSpace(item); trimmed != "" {
+					raw.WatchPaths = append(raw.WatchPaths, trimmed)
+				}
+			}
+		}
+	}
+	return normalizeRuntimeConfig(raw)
+}
+
+func readCoordinatorRuntimeConfig(stateDir string) (sandboxRuntimeConfig, bool, error) {
+	if strings.TrimSpace(stateDir) == "" {
+		return sandboxRuntimeConfig{}, false, nil
+	}
+	raw, err := os.ReadFile(filepath.Join(stateDir, runtimeConfigFileName))
+	if errors.Is(err, fs.ErrNotExist) {
+		return sandboxRuntimeConfig{}, false, nil
+	}
+	if err != nil {
+		return sandboxRuntimeConfig{}, false, err
+	}
+	var cfg sandboxRuntimeConfig
+	if err := json.Unmarshal(raw, &cfg); err != nil {
+		return sandboxRuntimeConfig{}, false, err
+	}
+	norm, err := normalizeRuntimeConfig(cfg)
+	if err != nil {
+		return sandboxRuntimeConfig{}, false, err
+	}
+	return norm, true, nil
+}
+
+func writeCoordinatorRuntimeConfig(stateDir string, cfg sandboxRuntimeConfig) error {
+	if strings.TrimSpace(stateDir) == "" {
+		return nil
+	}
+	norm, err := normalizeRuntimeConfig(cfg)
+	if err != nil {
+		return err
+	}
+	raw, err := json.Marshal(norm)
+	if err != nil {
+		return err
+	}
+	target := filepath.Join(stateDir, runtimeConfigFileName)
+	tmp, err := os.CreateTemp(stateDir, "."+runtimeConfigFileName+".tmp-*")
+	if err != nil {
+		return err
+	}
+	tmpName := tmp.Name()
+	success := false
+	defer func() {
+		_ = tmp.Close()
+		if !success {
+			_ = os.Remove(tmpName)
+		}
+	}()
+	if err := tmp.Chmod(0o600); err != nil {
+		return err
+	}
+	if _, err := tmp.Write(raw); err != nil {
+		return err
+	}
+	if err := tmp.Sync(); err != nil {
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(tmpName, target); err != nil {
+		return err
+	}
+	success = true
+	return nil
+}
+
+// isRootWorkspaceManifestOrLockfile reports whether p is a dependency manifest
+// or lockfile sitting directly at the workspace root (no directory prefix).
+func isRootWorkspaceManifestOrLockfile(p string) bool {
+	p = path.Clean(strings.TrimSpace(p))
+	if strings.Contains(p, "/") {
+		return false
+	}
+	switch p {
+	case "pnpm-lock.yaml", "pnpm-workspace.yaml",
+		"package-lock.json", "npm-shrinkwrap.json", "yarn.lock", "bun.lockb", "bun.lock", "package.json",
+		"go.mod", "go.sum", "go.work", "go.work.sum",
+		"uv.lock", "pyproject.toml", "requirements.txt", "Pipfile", "Pipfile.lock",
+		"Cargo.lock", "Cargo.toml",
+		"Gemfile", "Gemfile.lock":
+		return true
+	default:
+		return false
+	}
+}
+
+func isLockfileOrManifest(p string) bool {
+	base := path.Base(path.Clean(strings.TrimSpace(p)))
+	return isRootWorkspaceManifestOrLockfile(base)
+}
+
+// matchGlob matches pattern against target (both slash-separated,
+// workspace-relative). It supports "**" spanning zero or more path segments.
+func matchGlob(pattern, target string) bool {
+	pattern = strings.TrimPrefix(path.Clean(strings.TrimSpace(pattern)), "./")
+	target = strings.TrimPrefix(path.Clean(strings.TrimSpace(target)), "./")
+	if pattern == "" || pattern == "." {
+		return target == "." || target == ""
+	}
+	if !strings.Contains(pattern, "**") {
+		ok, err := path.Match(pattern, target)
+		return err == nil && ok
+	}
+	patParts := strings.Split(pattern, "/")
+	tgtParts := strings.Split(target, "/")
+	return matchGlobSegments(patParts, tgtParts)
+}
+
+func matchGlobSegments(pat, tgt []string) bool {
+	for len(pat) > 0 {
+		if pat[0] == "**" {
+			// Collapse consecutive "**" segments.
+			for len(pat) > 0 && pat[0] == "**" {
+				pat = pat[1:]
+			}
+			if len(pat) == 0 {
+				return true
+			}
+			for i := 0; i <= len(tgt); i++ {
+				if matchGlobSegments(pat, tgt[i:]) {
+					return true
+				}
+			}
+			return false
+		}
+		if len(tgt) == 0 {
+			return false
+		}
+		ok, err := path.Match(pat[0], tgt[0])
+		if err != nil || !ok {
+			return false
+		}
+		pat = pat[1:]
+		tgt = tgt[1:]
+	}
+	return len(tgt) == 0
+}
+
+// matchReloadRulePattern reports whether pattern matches target in a repo-
+// relative workspace where the component lives at appDir.
+func matchReloadRulePattern(pattern, target, appDir string) bool {
+	pattern = strings.TrimPrefix(strings.TrimSpace(pattern), "./")
+	target = strings.TrimPrefix(path.Clean(strings.TrimSpace(target)), "./")
+	if matchGlob(pattern, target) {
+		return true
+	}
+	if !strings.Contains(pattern, "/") {
+		if matchGlob(pattern, path.Base(target)) {
+			return true
+		}
+	}
+	if appDir != "" && appDir != "." {
+		if matchGlob(path.Join(appDir, pattern), target) {
+			return true
+		}
+	}
+	return false
+}
+
+// matchAnyWatchPath reports whether any touched path matches any watchPath glob.
+func matchAnyWatchPath(watchPaths, touched []string) bool {
+	for _, wp := range watchPaths {
+		for _, p := range touched {
+			if matchGlob(wp, p) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// matchReloadExecutions resolves which reload commands must run for touched
+// paths and what repo-relative directory each should run in.
+//   - A root lockfile/manifest change triggers root (".").
+//   - An explicit runtimeCfg.InstallCommand runs at "." when any root
+//     lockfile/manifest changes (or at appDir when only appDir manifests change
+//     and no root manifest exists in touched).
+//   - Template reload rules matching root files run at "."; matches inside
+//     appDir run at appDir.
+func matchReloadExecutions(rules []reloadRule, runtimeCfg sandboxRuntimeConfig, touched []string) []reloadExecution {
+	appDir := runtimeCfg.normalizedAppDir()
+	var out []reloadExecution
+	seen := map[reloadExecution]bool{}
+	add := func(cmd, dir string) {
+		cmd = strings.TrimSpace(cmd)
+		if cmd == "" {
+			return
+		}
+		if dir == "" {
+			dir = "."
+		}
+		item := reloadExecution{Command: cmd, Dir: dir}
+		if seen[item] {
+			return
+		}
+		seen[item] = true
+		out = append(out, item)
+	}
+
+	rootManifestChanged := false
+	appManifestChanged := false
+	for _, p := range touched {
+		clean := path.Clean(strings.TrimSpace(p))
+		if isRootWorkspaceManifestOrLockfile(clean) {
+			rootManifestChanged = true
+		} else if appDir != "." && strings.HasPrefix(clean, appDir+"/") && isLockfileOrManifest(clean) {
+			appManifestChanged = true
+		}
+	}
+
+	installCmd := strings.TrimSpace(runtimeCfg.InstallCommand)
+	if installCmd != "" {
+		if rootManifestChanged {
+			add(installCmd, ".")
+		} else if appManifestChanged {
+			add(installCmd, appDir)
+		}
+	}
+
+	for _, rule := range rules {
+		matchedRoot := false
+		matchedOther := false
+		matchedNonManifest := false
+		for _, pattern := range rule.Paths {
+			for _, p := range touched {
+				clean := path.Clean(strings.TrimSpace(p))
+				if !matchReloadRulePattern(pattern, clean, appDir) {
+					continue
+				}
+				if isRootWorkspaceManifestOrLockfile(clean) {
+					matchedRoot = true
+				} else {
+					matchedOther = true
+					if !isLockfileOrManifest(clean) {
+						matchedNonManifest = true
+					}
+				}
+			}
+		}
+		if installCmd != "" && !matchedNonManifest && (matchedRoot || matchedOther) {
+			// An explicit installCommand replaces template rules that only
+			// matched dependency manifests/lockfiles.
+			continue
+		}
+		if matchedRoot {
+			add(rule.Command, ".")
+		} else if matchedOther {
+			add(rule.Command, appDir)
+		}
+	}
+	return out
+}
+
+func reloadExecutionsCommands(items []reloadExecution) []string {
+	if len(items) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(items))
+	seen := map[string]bool{}
+	for _, item := range items {
+		cmd := strings.TrimSpace(item.Command)
+		if cmd == "" || seen[cmd] {
+			continue
+		}
+		seen[cmd] = true
+		out = append(out, cmd)
+	}
+	return out
+}
+
+func mergeReloadExecutions(groups ...[]reloadExecution) []reloadExecution {
+	var out []reloadExecution
+	seen := map[reloadExecution]bool{}
+	for _, group := range groups {
+		for _, item := range group {
+			cmd := strings.TrimSpace(item.Command)
+			if cmd == "" {
+				continue
+			}
+			dir := item.Dir
+			if dir == "" {
+				dir = "."
+			}
+			norm := reloadExecution{Command: cmd, Dir: dir}
+			if seen[norm] {
+				continue
+			}
+			seen[norm] = true
+			out = append(out, norm)
+		}
+	}
+	return out
+}
+
+func reloadExecutionsFromCommands(commands []string, dir string) []reloadExecution {
+	if len(commands) == 0 {
+		return nil
+	}
+	if dir == "" {
+		dir = "."
+	}
+	out := make([]reloadExecution, 0, len(commands))
+	for _, cmd := range commands {
+		if trimmed := strings.TrimSpace(cmd); trimmed != "" {
+			out = append(out, reloadExecution{Command: trimmed, Dir: dir})
+		}
+	}
+	return out
+}

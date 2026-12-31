@@ -276,11 +276,17 @@ func runCoordinator(ctx context.Context, cfg *agentConfig) error {
 	mutationMu := &sync.Mutex{}
 	runtime := &httpRuntimeClient{baseURL: cfg.RuntimeURL, client: &http.Client{Timeout: runtimeOperationTimeout}}
 	control := newCoordinatorServer(cfg, runtime, mutationMu)
+	if persisted, found, loadErr := readCoordinatorRuntimeConfig(cfg.StateDir); loadErr != nil {
+		log.Printf("ignoring invalid coordinator runtime config: %v", loadErr)
+	} else if found {
+		control.setRuntimeConfigLocked(persisted)
+	}
 	execCoordinator, err := newExecCoordinator(cfg.WorkDir, cfg.StateDir, cfg.ControlToken,
 		&httpExecDispatcher{url: strings.TrimRight(cfg.ExecutorURL, "/") + "/internal/exec", client: &http.Client{}}, mutationMu)
 	if err != nil {
 		return err
 	}
+	execCoordinator.getRuntimeConfig = control.getRuntimeConfig
 	controlSrv := &http.Server{Addr: defaultControlAddr, Handler: control, ReadHeaderTimeout: 10 * time.Second}
 	execSrv := &http.Server{Addr: defaultExecAddr, Handler: execCoordinator, ReadHeaderTimeout: 10 * time.Second}
 	errCh := make(chan error, 2)
@@ -614,7 +620,7 @@ const (
 	syncRequestMaxBytes = 96 << 20
 	// syncMaxFiles, syncMaxFileBytes, and syncMaxTotalBytes bound one sync
 	// request in DECODED bytes, whatever the wire encoding.
-	syncMaxFiles      = 500
+	syncMaxFiles      = 5000
 	syncMaxFileBytes  = 25 << 20
 	syncMaxTotalBytes = 48 << 20
 
@@ -626,6 +632,10 @@ const (
 // agent decodes base64 entries (an older agent would write the base64 text
 // itself as the file content).
 var syncEncodings = []string{syncEncodingUTF8, syncEncodingBase64}
+
+// syncModes is advertised by GET /status so senders can tell whether this
+// agent supports incremental delta syncs.
+var syncModes = []string{syncModeFull, syncModeDelta}
 
 // errSyncTooLarge marks a sync request that exceeds a decoded-size or
 // file-count limit (HTTP 413).
@@ -650,16 +660,21 @@ type decodedSyncFile struct {
 }
 
 type syncRequest struct {
-	Files                []syncFile `json:"files"`
-	DeletePaths          []string   `json:"deletePaths"`
-	ExplicitSourceDigest string     `json:"explicitSourceDigest,omitempty"`
-	Restart              string     `json:"restart"`
-	SourceRevision       uint64     `json:"sourceRevision,omitempty"`
-	SourceDigest         string     `json:"sourceDigest,omitempty"`
+	Files                []syncFile            `json:"files"`
+	DeletePaths          []string              `json:"deletePaths"`
+	ExplicitSourceDigest string                `json:"explicitSourceDigest,omitempty"`
+	Restart              string                `json:"restart"`
+	SourceRevision       uint64                `json:"sourceRevision,omitempty"`
+	SourceDigest         string                `json:"sourceDigest,omitempty"`
+	Mode                 string                `json:"mode,omitempty"`
+	BaseRevision         uint64                `json:"baseRevision,omitempty"`
+	BaseDigest           string                `json:"baseDigest,omitempty"`
+	RuntimeConfig        *sandboxRuntimeConfig `json:"runtimeConfig,omitempty"`
 }
 
 type syncResponse struct {
 	Phase          string   `json:"phase"`
+	Mode           string   `json:"mode,omitempty"`
 	Changed        []string `json:"changed"`
 	Deleted        []string `json:"deleted,omitempty"`
 	ReloadRuns     []string `json:"reloadRuns,omitempty"`
@@ -667,6 +682,7 @@ type syncResponse struct {
 	ReloadError    string   `json:"reloadError,omitempty"`
 	SourceRevision uint64   `json:"sourceRevision,omitempty"`
 	SourceDigest   string   `json:"sourceDigest,omitempty"`
+	ResyncRequired bool     `json:"resyncRequired,omitempty"`
 }
 
 // workspaceManifest is synchronization metadata, not a security boundary.
@@ -698,26 +714,51 @@ type envResponse struct {
 }
 
 type agentServer struct {
-	mux         *http.ServeMux
-	config      *agentConfig
-	supervisor  *supervisor
-	logs        *ringLog
-	runtime     runtimeOperations
-	mutationMu  *sync.Mutex
-	checkpoints map[string]workspaceCheckpoint
+	mux           *http.ServeMux
+	config        *agentConfig
+	supervisor    *supervisor
+	logs          *ringLog
+	runtime       runtimeOperations
+	mutationMu    *sync.Mutex
+	configMu      sync.RWMutex
+	runtimeConfig sandboxRuntimeConfig
+	checkpoints   map[string]workspaceCheckpoint
+}
+
+func (s *agentServer) getRuntimeConfig() sandboxRuntimeConfig {
+	s.configMu.RLock()
+	defer s.configMu.RUnlock()
+	return s.runtimeConfig
+}
+
+func (s *agentServer) setRuntimeConfigLocked(cfg sandboxRuntimeConfig) {
+	s.configMu.Lock()
+	s.runtimeConfig = cfg
+	s.configMu.Unlock()
 }
 
 func newAgentServer(ctx context.Context, cfg *agentConfig) *agentServer {
 	logs := newRingLog(500)
-	s := &agentServer{config: cfg, logs: logs, mutationMu: &sync.Mutex{}, checkpoints: map[string]workspaceCheckpoint{}}
+	rtCfg, err := defaultRuntimeConfigFromEnv()
+	if err != nil {
+		log.Printf("ignoring invalid default runtime config: %v", err)
+		rtCfg = sandboxRuntimeConfig{AppDir: "."}
+	}
+	s := &agentServer{config: cfg, logs: logs, mutationMu: &sync.Mutex{}, runtimeConfig: rtCfg, checkpoints: map[string]workspaceCheckpoint{}}
 	s.supervisor = newSupervisor(ctx, cfg, logs)
+	s.supervisor.applyRuntimeConfig(rtCfg)
 	s.runtime = &localRuntime{supervisor: s.supervisor, logs: logs}
 	s.initMux()
 	return s
 }
 
 func newCoordinatorServer(cfg *agentConfig, runtime runtimeOperations, mutationMu *sync.Mutex) *agentServer {
-	s := &agentServer{config: cfg, runtime: runtime, mutationMu: mutationMu, checkpoints: map[string]workspaceCheckpoint{}}
+	rtCfg, err := defaultRuntimeConfigFromEnv()
+	if err != nil {
+		log.Printf("ignoring invalid default runtime config: %v", err)
+		rtCfg = sandboxRuntimeConfig{AppDir: "."}
+	}
+	s := &agentServer{config: cfg, runtime: runtime, mutationMu: mutationMu, runtimeConfig: rtCfg, checkpoints: map[string]workspaceCheckpoint{}}
 	s.initMux()
 	return s
 }
@@ -751,6 +792,15 @@ func (s *agentServer) handleReadyz(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 }
 
+func writeResyncRequired(w http.ResponseWriter, msg string) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusConflict)
+	_ = json.NewEncoder(w).Encode(map[string]any{
+		"error":          msg,
+		"resyncRequired": true,
+	})
+}
+
 func (s *agentServer) handleSync(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
@@ -771,6 +821,29 @@ func (s *agentServer) handleSync(w http.ResponseWriter, r *http.Request) {
 		}
 		http.Error(w, "invalid JSON body: "+err.Error(), http.StatusBadRequest)
 		return
+	}
+	mode := strings.ToLower(strings.TrimSpace(req.Mode))
+	switch mode {
+	case "", syncModeFull:
+		mode = syncModeFull
+	case syncModeDelta:
+	default:
+		http.Error(w, fmt.Sprintf("unsupported sync mode %q (want %q or %q)", req.Mode, syncModeFull, syncModeDelta), http.StatusBadRequest)
+		return
+	}
+	isDelta := mode == syncModeDelta
+	var (
+		hasRuntimeConfig bool
+		nextRuntimeCfg   sandboxRuntimeConfig
+	)
+	if req.RuntimeConfig != nil {
+		norm, err := normalizeRuntimeConfig(*req.RuntimeConfig)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		hasRuntimeConfig = true
+		nextRuntimeCfg = norm
 	}
 	files, err := decodeSyncFiles(req.Files, true)
 	if err != nil {
@@ -799,7 +872,13 @@ func (s *agentServer) handleSync(w http.ResponseWriter, r *http.Request) {
 		}
 		req.SourceDigest = req.ExplicitSourceDigest
 	}
-	authoritative := req.SourceRevision != 0 || strings.TrimSpace(req.SourceDigest) != ""
+	if isDelta {
+		if req.SourceRevision == 0 || req.BaseRevision == 0 || strings.TrimSpace(req.SourceDigest) == "" {
+			http.Error(w, "delta sync requires baseRevision, sourceRevision, and sourceDigest", http.StatusBadRequest)
+			return
+		}
+	}
+	authoritative := isDelta || req.SourceRevision != 0 || strings.TrimSpace(req.SourceDigest) != ""
 	if authoritative && (req.SourceRevision == 0 || strings.TrimSpace(req.SourceDigest) == "") {
 		http.Error(w, "sourceRevision and sourceDigest must be supplied together", http.StatusBadRequest)
 		return
@@ -814,6 +893,7 @@ func (s *agentServer) handleSync(w http.ResponseWriter, r *http.Request) {
 		previous, found = workspaceManifest{}, false
 	}
 	var incomingPaths map[string]struct{}
+	incomingByPath := make(map[string]decodedSyncFile, len(files))
 	cleanDeletePaths := make([]string, 0, len(req.DeletePaths))
 	for _, raw := range req.DeletePaths {
 		clean, err := cleanWorkspacePath(raw)
@@ -829,29 +909,129 @@ func (s *agentServer) handleSync(w http.ResponseWriter, r *http.Request) {
 		}
 		cleanDeletePaths = append(cleanDeletePaths, clean)
 	}
+	var targetPaths []string
+	effectiveCfg := s.getRuntimeConfig()
+	if hasRuntimeConfig {
+		effectiveCfg = nextRuntimeCfg
+	}
 	if authoritative {
 		incomingPaths, err = validateAuthoritativeSyncFiles(files)
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
 		}
-		gotDigest := digestDecodedSyncFiles(files)
-		if normalizeSourceDigest(req.SourceDigest) != gotDigest {
-			http.Error(w, "sourceDigest does not match the supplied workspace files", http.StatusConflict)
-			return
+		for _, f := range files {
+			incomingByPath[f.Path] = f
 		}
-		if found {
-			switch {
-			case req.SourceRevision < previous.SourceRevision:
-				http.Error(w, "workspace sync revision is older than the applied revision", http.StatusConflict)
-				return
-			case req.SourceRevision == previous.SourceRevision && normalizeSourceDigest(previous.SourceDigest) != gotDigest:
-				http.Error(w, "workspace sync revision was already applied with a different digest", http.StatusConflict)
-				return
-			case req.SourceRevision == previous.SourceRevision && len(cleanDeletePaths) == 0 && len(previous.PendingReloadCommands) == 0 && !previous.PendingRestart && verifyWorkspaceManifest(root, previous) == nil:
-				writeJSON(w, http.StatusOK, syncResponse{Phase: "Synced", SourceRevision: previous.SourceRevision, SourceDigest: previous.SourceDigest})
+		if isDelta {
+			targetDigest := normalizeSourceDigest(req.SourceDigest)
+			// Check idempotent retry first so a gateway 504 resend after a
+			// completed delta returns 200 OK instead of a baseline mismatch.
+			if found && req.SourceRevision == previous.SourceRevision && normalizeSourceDigest(previous.SourceDigest) == targetDigest &&
+				len(previous.PendingReloadCommands) == 0 && !previous.PendingRestart && verifyWorkspaceManifest(root, previous) == nil {
+				if hasRuntimeConfig {
+					if err := writeCoordinatorRuntimeConfig(s.config.StateDir, nextRuntimeCfg); err != nil {
+						http.Error(w, "persist runtime config: "+err.Error(), http.StatusInternalServerError)
+						return
+					}
+					s.setRuntimeConfigLocked(nextRuntimeCfg)
+					_ = applyRuntimeConfig(r.Context(), s.runtime, nextRuntimeCfg)
+				}
+				writeJSON(w, http.StatusOK, syncResponse{Phase: "Synced", Mode: mode, SourceRevision: previous.SourceRevision, SourceDigest: previous.SourceDigest})
 				return
 			}
+			if !found {
+				writeResyncRequired(w, "delta sync baseline is missing; full resync required")
+				return
+			}
+			if previous.SourceRevision != req.BaseRevision {
+				writeResyncRequired(w, fmt.Sprintf("delta sync baseRevision %d does not match applied revision %d; full resync required", req.BaseRevision, previous.SourceRevision))
+				return
+			}
+			if strings.TrimSpace(req.BaseDigest) != "" && normalizeSourceDigest(previous.SourceDigest) != normalizeSourceDigest(req.BaseDigest) {
+				writeResyncRequired(w, "delta sync baseDigest does not match applied digest; full resync required")
+				return
+			}
+			if req.SourceRevision < previous.SourceRevision {
+				http.Error(w, "workspace sync revision is older than the applied revision", http.StatusConflict)
+				return
+			}
+			if err := verifyWorkspaceManifest(root, previous); err != nil {
+				writeResyncRequired(w, fmt.Sprintf("delta sync baseline verification failed: %v; full resync required", err))
+				return
+			}
+			targetSet := make(map[string]struct{}, len(previous.Files)+len(incomingPaths))
+			for _, p := range previous.Files {
+				targetSet[p] = struct{}{}
+			}
+			for _, del := range cleanDeletePaths {
+				delete(targetSet, del)
+			}
+			for p := range incomingPaths {
+				targetSet[p] = struct{}{}
+			}
+			targetPaths = make([]string, 0, len(targetSet))
+			for p := range targetSet {
+				targetPaths = append(targetPaths, p)
+			}
+			slices.Sort(targetPaths)
+			// Verify the post-delta full-closure digest before touching disk.
+			digester := newSyncDigester()
+			for _, clean := range targetPaths {
+				if incoming, ok := incomingByPath[clean]; ok {
+					digester.add(clean, incoming.Content)
+					continue
+				}
+				if err := ensureExecPathNoSymlink(root, clean, true); err != nil {
+					writeResyncRequired(w, fmt.Sprintf("delta baseline path %q invalid: %v; full resync required", clean, err))
+					return
+				}
+				info, statErr := root.Lstat(clean)
+				if statErr != nil || !info.Mode().IsRegular() {
+					writeResyncRequired(w, fmt.Sprintf("delta baseline path %q missing or not regular; full resync required", clean))
+					return
+				}
+				if _, _, addErr := digester.addFile(root, clean); addErr != nil {
+					writeResyncRequired(w, fmt.Sprintf("delta baseline path %q unreadable: %v; full resync required", clean, addErr))
+					return
+				}
+			}
+			if digester.sum() != targetDigest {
+				writeResyncRequired(w, "delta sync target digest does not match sourceDigest; full resync required")
+				return
+			}
+		} else {
+			gotDigest := digestDecodedSyncFiles(files)
+			if normalizeSourceDigest(req.SourceDigest) != gotDigest {
+				http.Error(w, "sourceDigest does not match the supplied workspace files", http.StatusConflict)
+				return
+			}
+			if found {
+				switch {
+				case req.SourceRevision < previous.SourceRevision:
+					http.Error(w, "workspace sync revision is older than the applied revision", http.StatusConflict)
+					return
+				case req.SourceRevision == previous.SourceRevision && normalizeSourceDigest(previous.SourceDigest) != gotDigest:
+					http.Error(w, "workspace sync revision was already applied with a different digest", http.StatusConflict)
+					return
+				case req.SourceRevision == previous.SourceRevision && len(cleanDeletePaths) == 0 && len(previous.PendingReloadCommands) == 0 && !previous.PendingRestart && verifyWorkspaceManifest(root, previous) == nil:
+					if hasRuntimeConfig {
+						if err := writeCoordinatorRuntimeConfig(s.config.StateDir, nextRuntimeCfg); err != nil {
+							http.Error(w, "persist runtime config: "+err.Error(), http.StatusInternalServerError)
+							return
+						}
+						s.setRuntimeConfigLocked(nextRuntimeCfg)
+						_ = applyRuntimeConfig(r.Context(), s.runtime, nextRuntimeCfg)
+					}
+					writeJSON(w, http.StatusOK, syncResponse{Phase: "Synced", Mode: mode, SourceRevision: previous.SourceRevision, SourceDigest: previous.SourceDigest})
+					return
+				}
+			}
+			targetPaths = make([]string, 0, len(incomingPaths))
+			for clean := range incomingPaths {
+				targetPaths = append(targetPaths, clean)
+			}
+			slices.Sort(targetPaths)
 		}
 	}
 	// Auto policy needs runtime status to decide whether the update requires a
@@ -872,6 +1052,27 @@ func (s *agentServer) handleSync(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		autoStatusKnown = true
+	}
+	configChanged := false
+	if hasRuntimeConfig {
+		prevDigest := s.getRuntimeConfig().digest()
+		if err := writeCoordinatorRuntimeConfig(s.config.StateDir, nextRuntimeCfg); err != nil {
+			http.Error(w, "persist runtime config: "+err.Error(), http.StatusInternalServerError)
+			return
+		}
+		s.setRuntimeConfigLocked(nextRuntimeCfg)
+		effectiveCfg = nextRuntimeCfg
+		configChanged = prevDigest != nextRuntimeCfg.digest()
+	}
+	if hasRuntimeConfig || (autoStatusKnown && autoStatus.ConfigDigest != "" && autoStatus.ConfigDigest != effectiveCfg.digest()) {
+		if err := applyRuntimeConfig(r.Context(), s.runtime, effectiveCfg); err != nil {
+			status := http.StatusBadGateway
+			if isRuntimeUnavailable(err) {
+				status = http.StatusServiceUnavailable
+			}
+			http.Error(w, "apply runtime config: "+err.Error(), status)
+			return
+		}
 	}
 
 	deleted := make([]string, 0, len(req.DeletePaths))
@@ -911,7 +1112,7 @@ func (s *agentServer) handleSync(w http.ResponseWriter, r *http.Request) {
 	if authoritative {
 		var err error
 		var remaining []string
-		remaining, err = deleteAuthoritativeWorkspaceCandidates(root, previous, found, cleanDeletePaths, incomingPaths, explicitDeletes)
+		remaining, err = deleteAuthoritativeWorkspaceCandidates(root, previous, found, cleanDeletePaths, incomingPaths, explicitDeletes || isDelta)
 		deleted = append(deleted, remaining...)
 		if err != nil {
 			http.Error(w, "delete authoritative workspace files: "+err.Error(), http.StatusInternalServerError)
@@ -927,26 +1128,36 @@ func (s *agentServer) handleSync(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	resp := syncResponse{Phase: "Synced", Changed: changed, Deleted: deleted, SourceRevision: req.SourceRevision, SourceDigest: req.SourceDigest}
+	resp := syncResponse{Phase: "Synced", Mode: mode, Changed: changed, Deleted: deleted, SourceRevision: req.SourceRevision, SourceDigest: req.SourceDigest}
 	var appliedManifest workspaceManifest
 	if authoritative {
-		appliedManifest = workspaceManifest{SourceRevision: req.SourceRevision, SourceDigest: req.SourceDigest, Files: make([]string, 0, len(incomingPaths))}
-		for clean := range incomingPaths {
-			appliedManifest.Files = append(appliedManifest.Files, clean)
-		}
-		slices.Sort(appliedManifest.Files)
+		appliedManifest = workspaceManifest{SourceRevision: req.SourceRevision, SourceDigest: req.SourceDigest, Files: slices.Clone(targetPaths)}
 	}
 
 	// The Template-declared reload procedure: run matching rule commands
 	// first (dependency installs), then restart per policy/strategy.
 	touched := append(append([]string{}, changed...), deleted...)
-	ruleCommands := matchReloadRules(s.config.ReloadRules, touched)
+	ruleItems := matchReloadExecutions(s.config.ReloadRules, effectiveCfg, touched)
 	if found {
 		// Unfinished commands from an earlier sync (failed, or never run
 		// because no restart was requested) are carried until they succeed,
 		// for plain and authoritative syncs alike.
-		ruleCommands = mergeReloadCommands(declaredReloadCommands(s.config.ReloadRules, previous.PendingReloadCommands), ruleCommands)
+		allowedRules := s.config.ReloadRules
+		if installCmd := strings.TrimSpace(effectiveCfg.InstallCommand); installCmd != "" {
+			allowedRules = append(slices.Clone(allowedRules), reloadRule{Paths: []string{"*"}, Command: installCmd})
+		}
+		carried := declaredReloadCommands(allowedRules, previous.PendingReloadCommands)
+		carriedItems := reloadExecutionsFromCommands(carried, effectiveCfg.normalizedAppDir())
+		if installCmd := strings.TrimSpace(effectiveCfg.InstallCommand); installCmd != "" {
+			for i := range carriedItems {
+				if carriedItems[i].Command == installCmd {
+					carriedItems[i].Dir = "."
+				}
+			}
+		}
+		ruleItems = mergeReloadExecutions(carriedItems, ruleItems)
 	}
+	ruleCommands := reloadExecutionsCommands(ruleItems)
 	// pending is what remains to run after this sync: every rule command until
 	// a reload runs them successfully.
 	pending := ruleCommands
@@ -983,6 +1194,7 @@ func (s *agentServer) handleSync(w http.ResponseWriter, r *http.Request) {
 	// an auto retry checks that the runtime is configured before replaying it.
 	restartPending := priorRestartPending
 	restartNeeded := false
+	watchMatched := matchAnyWatchPath(effectiveCfg.WatchPaths, touched)
 	if priorRestartPending {
 		switch strings.ToLower(strings.TrimSpace(req.Restart)) {
 		case "always":
@@ -992,9 +1204,9 @@ func (s *agentServer) handleSync(w http.ResponseWriter, r *http.Request) {
 		}
 	} else {
 		if autoStatusKnown {
-			restartNeeded = shouldRestartAfterSyncStatus(autoStatus, len(ruleCommands) > 0, len(s.config.ReloadRules) > 0, touched)
+			restartNeeded = shouldRestartAfterSyncStatus(autoStatus, len(ruleItems) > 0 || watchMatched || configChanged, len(s.config.ReloadRules) > 0, touched)
 		} else {
-			restartNeeded, err = s.shouldRestartAfterSync(r.Context(), req.Restart, len(ruleCommands) > 0, len(s.config.ReloadRules) > 0, touched)
+			restartNeeded, err = s.shouldRestartAfterSync(r.Context(), req.Restart, len(ruleItems) > 0 || watchMatched || configChanged, len(s.config.ReloadRules) > 0, touched)
 		}
 		if err != nil {
 			status := http.StatusBadGateway
@@ -1022,10 +1234,10 @@ func (s *agentServer) handleSync(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if restartNeeded && len(ruleCommands) > 0 {
+	if restartNeeded && len(ruleItems) > 0 {
 		resp.ReloadRuns = ruleCommands
 		reloadCtx, cancelReload := detachedRuntimeContext(r.Context())
-		reloadErr := s.runtime.Reload(reloadCtx, ruleCommands)
+		reloadErr := reloadRuntimeItems(reloadCtx, s.runtime, ruleItems)
 		cancelReload()
 		if authoritative {
 			// Reload hooks are allowed to install dependencies, but they must not
@@ -1047,11 +1259,15 @@ func (s *agentServer) handleSync(w http.ResponseWriter, r *http.Request) {
 				http.Error(w, "restore workspace manifest after reload: "+err.Error(), http.StatusInternalServerError)
 				return
 			}
-			if _, err := deleteAuthoritativeWorkspaceCandidates(root, previous, found, cleanDeletePaths, incomingPaths, explicitDeletes); err != nil {
+			if _, err := deleteAuthoritativeWorkspaceCandidates(root, previous, found, cleanDeletePaths, incomingPaths, explicitDeletes || isDelta); err != nil {
 				http.Error(w, "re-delete authoritative workspace files after reload: "+err.Error(), http.StatusInternalServerError)
 				return
 			}
 			if err := verifyWorkspaceManifest(root, appliedManifest); err != nil {
+				if isDelta {
+					writeResyncRequired(w, fmt.Sprintf("reload hook mutated a managed file outside this delta (%v); full resync required", err))
+					return
+				}
 				http.Error(w, "workspace manifest verification after reload: "+err.Error(), http.StatusInternalServerError)
 				return
 			}
@@ -1824,6 +2040,10 @@ func (s *agentServer) handleRestart(w http.ResponseWriter, r *http.Request) {
 		s.mutationMu.Lock()
 		defer s.mutationMu.Unlock()
 	}
+	if err := applyRuntimeConfig(r.Context(), s.runtime, s.getRuntimeConfig()); err != nil {
+		http.Error(w, "apply runtime config: "+err.Error(), http.StatusBadGateway)
+		return
+	}
 	if err := s.runtime.Restart(r.Context()); err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
@@ -1889,6 +2109,10 @@ type processStatusResponse struct {
 	// SyncEncodings lists the /sync file encodings this agent decodes. A
 	// sender must not send base64 entries unless "base64" is listed.
 	SyncEncodings []string `json:"syncEncodings,omitempty"`
+	// SyncModes lists the /sync modes this agent supports ("full", "delta").
+	SyncModes    []string `json:"syncModes,omitempty"`
+	AppDir       string   `json:"appDir,omitempty"`
+	ConfigDigest string   `json:"configDigest,omitempty"`
 }
 
 type runtimeOperations interface {
@@ -1900,17 +2124,46 @@ type runtimeOperations interface {
 	Status(context.Context) (processStatusResponse, error)
 }
 
+type runtimeConfigApplier interface {
+	ApplyConfig(context.Context, sandboxRuntimeConfig) error
+}
+
+type runtimeReloadItemsRunner interface {
+	ReloadItems(context.Context, []reloadExecution) error
+}
+
+func applyRuntimeConfig(ctx context.Context, rt runtimeOperations, cfg sandboxRuntimeConfig) error {
+	if applier, ok := rt.(runtimeConfigApplier); ok {
+		return applier.ApplyConfig(ctx, cfg)
+	}
+	return nil
+}
+
+func reloadRuntimeItems(ctx context.Context, rt runtimeOperations, items []reloadExecution) error {
+	if runner, ok := rt.(runtimeReloadItemsRunner); ok {
+		return runner.ReloadItems(ctx, items)
+	}
+	return rt.Reload(ctx, reloadExecutionsCommands(items))
+}
+
 type localRuntime struct {
 	supervisor *supervisor
 	logs       *ringLog
 }
 
+func (r *localRuntime) ApplyConfig(_ context.Context, cfg sandboxRuntimeConfig) error {
+	r.supervisor.applyRuntimeConfig(cfg)
+	return nil
+}
 func (r *localRuntime) Restart(ctx context.Context) error { return r.supervisor.restart(ctx) }
 func (r *localRuntime) ExitContainer(context.Context) error {
 	return errors.New("container exit is unavailable in the in-process runtime adapter")
 }
 func (r *localRuntime) Reload(ctx context.Context, commands []string) error {
 	return r.supervisor.runReloadCommands(ctx, commands)
+}
+func (r *localRuntime) ReloadItems(ctx context.Context, items []reloadExecution) error {
+	return r.supervisor.runReloadExecutions(ctx, items)
 }
 func (r *localRuntime) SetEnv(_ context.Context, env map[string]string) ([]string, error) {
 	return r.supervisor.setEnv(env)
@@ -1963,6 +2216,9 @@ func (c *httpRuntimeClient) call(ctx context.Context, method, operation string, 
 	return nil
 }
 
+func (c *httpRuntimeClient) ApplyConfig(ctx context.Context, cfg sandboxRuntimeConfig) error {
+	return c.call(ctx, http.MethodPost, "config", cfg, nil)
+}
 func (c *httpRuntimeClient) Restart(ctx context.Context) error {
 	return c.call(ctx, http.MethodPost, "restart", struct{}{}, nil)
 }
@@ -1971,6 +2227,9 @@ func (c *httpRuntimeClient) ExitContainer(ctx context.Context) error {
 }
 func (c *httpRuntimeClient) Reload(ctx context.Context, commands []string) error {
 	return c.call(ctx, http.MethodPost, "reload", map[string]any{"commands": commands}, nil)
+}
+func (c *httpRuntimeClient) ReloadItems(ctx context.Context, items []reloadExecution) error {
+	return c.call(ctx, http.MethodPost, "reload", map[string]any{"commands": reloadExecutionsCommands(items), "items": items}, nil)
 }
 func (c *httpRuntimeClient) SetEnv(ctx context.Context, env map[string]string) ([]string, error) {
 	var response struct {
@@ -2040,24 +2299,51 @@ func newRuntimeSupervisorServer(supervisor *supervisor, logs *ringLog, exit func
 			exit(0)
 		}()
 	})
+	mux.HandleFunc("/internal/config", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		var req sandboxRuntimeConfig
+		if err := decodeBoundedJSON(w, r, 64<<10, &req); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		norm, err := normalizeRuntimeConfig(req)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		supervisor.applyRuntimeConfig(norm)
+		writeJSON(w, http.StatusOK, map[string]any{"applied": true, "appDir": norm.normalizedAppDir(), "configDigest": norm.digest()})
+	})
 	mux.HandleFunc("/internal/reload", func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost {
 			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 			return
 		}
 		var req struct {
-			Commands []string `json:"commands"`
+			Commands []string          `json:"commands"`
+			Items    []reloadExecution `json:"items,omitempty"`
 		}
 		if err := decodeBoundedJSON(w, r, 64<<10, &req); err != nil {
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
 		}
-		if len(req.Commands) == 0 || len(req.Commands) > 32 {
+		items := req.Items
+		if len(items) == 0 {
+			if len(req.Commands) == 0 || len(req.Commands) > 32 {
+				http.Error(w, "reload requires 1 to 32 commands", http.StatusBadRequest)
+				return
+			}
+			items = reloadExecutionsFromCommands(req.Commands, supervisor.defaultAppDir())
+		}
+		if len(items) == 0 || len(items) > 32 {
 			http.Error(w, "reload requires 1 to 32 commands", http.StatusBadRequest)
 			return
 		}
-		for _, command := range req.Commands {
-			if strings.TrimSpace(command) == "" || len(command) > 4096 {
+		for _, item := range items {
+			if strings.TrimSpace(item.Command) == "" || len(item.Command) > maxRuntimeCommandBytes {
 				http.Error(w, "reload command is empty or too large", http.StatusBadRequest)
 				return
 			}
@@ -2068,7 +2354,7 @@ func newRuntimeSupervisorServer(supervisor *supervisor, logs *ringLog, exit func
 		}
 		reloadCtx, cancel := context.WithTimeout(baseCtx, runtimeOperationTimeout)
 		defer cancel()
-		if err := supervisor.runReloadCommands(reloadCtx, req.Commands); err != nil {
+		if err := supervisor.runReloadExecutions(reloadCtx, items); err != nil {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
 		}
@@ -2149,6 +2435,10 @@ func (s *agentServer) handleStatus(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	status.SyncEncodings = slices.Clone(syncEncodings)
+	status.SyncModes = slices.Clone(syncModes)
+	rtCfg := s.getRuntimeConfig()
+	status.AppDir = rtCfg.normalizedAppDir()
+	status.ConfigDigest = rtCfg.digest()
 	writeJSON(w, http.StatusOK, status)
 }
 
@@ -2198,14 +2488,16 @@ func cleanWorkspacePath(raw string) (string, error) {
 }
 
 type supervisor struct {
-	config *agentConfig
-	logs   *ringLog
-	ctx    context.Context
+	config              *agentConfig
+	defaultStartCommand string
+	logs                *ringLog
+	ctx                 context.Context
 	// opMu serializes lifecycle operations (start, restart, stop, and reload
 	// commands) without blocking status/isRunning/setEnv reads on mu. Always
 	// acquire opMu before mu.
 	opMu           sync.Mutex
 	mu             sync.Mutex
+	runtimeConfig  sandboxRuntimeConfig
 	cmd            *exec.Cmd
 	done           chan struct{}
 	attempt        uint64
@@ -2213,6 +2505,31 @@ type supervisor struct {
 	// customEnv holds non-secret environment variables set at runtime via
 	// /env, merged over the process environment on the next (re)start.
 	customEnv map[string]string
+}
+
+func (s *supervisor) applyRuntimeConfig(cfg sandboxRuntimeConfig) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.runtimeConfig = cfg
+	if override := strings.TrimSpace(cfg.StartCommand); override != "" {
+		s.config.StartCommand = override
+	} else {
+		s.config.StartCommand = s.defaultStartCommand
+	}
+}
+
+func (s *supervisor) defaultAppDir() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.runtimeConfig.normalizedAppDir()
+}
+
+func (s *supervisor) effectiveStartDirLocked() string {
+	rel := s.runtimeConfig.effectiveStartDir()
+	if rel == "" || rel == "." {
+		return s.config.WorkDir
+	}
+	return filepath.Join(s.config.WorkDir, filepath.FromSlash(rel))
 }
 
 // detachedRuntimeContext derives a bounded context that is unaffected by an
@@ -2300,7 +2617,17 @@ func newSupervisor(ctx context.Context, cfg *agentConfig, logs *ringLog) *superv
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	return &supervisor{config: cfg, logs: logs, ctx: ctx}
+	rtCfg, err := defaultRuntimeConfigFromEnv()
+	if err != nil {
+		rtCfg = sandboxRuntimeConfig{AppDir: "."}
+	}
+	return &supervisor{
+		config:              cfg,
+		defaultStartCommand: cfg.StartCommand,
+		logs:                logs,
+		ctx:                 ctx,
+		runtimeConfig:       rtCfg,
+	}
 }
 
 func (s *supervisor) start(ctx context.Context) error {
@@ -2332,6 +2659,10 @@ func (s *supervisor) restart(_ context.Context) error {
 // logging their output into the same ring buffer as the dev process so the
 // caller sees "npm install" progress in /logs. Fails on the first error.
 func (s *supervisor) runReloadCommands(ctx context.Context, commands []string) error {
+	return s.runReloadExecutions(ctx, reloadExecutionsFromCommands(commands, s.defaultAppDir()))
+}
+
+func (s *supervisor) runReloadExecutions(ctx context.Context, items []reloadExecution) error {
 	// Serialize reload work with start/restart via opMu so a restart begins a
 	// new log epoch after reload exits, while keeping mu free for /status.
 	s.opMu.Lock()
@@ -2340,10 +2671,31 @@ func (s *supervisor) runReloadCommands(ctx context.Context, commands []string) e
 	childEnv := make(map[string]string, len(s.customEnv))
 	maps.Copy(childEnv, s.customEnv)
 	s.mu.Unlock()
-	for _, command := range commands {
-		s.logs.append("[railgrid reload] " + command)
+	root, rootErr := openWorkspaceRoot(s.config.WorkDir)
+	if rootErr != nil {
+		return fmt.Errorf("open workspace for reload: %w", rootErr)
+	}
+	defer func() { _ = root.Close() }()
+	for _, item := range items {
+		command := strings.TrimSpace(item.Command)
+		relDir, err := cleanExecWorkDir(item.Dir)
+		if err != nil {
+			return fmt.Errorf("reload command %q invalid dir %q: %w", command, item.Dir, err)
+		}
+		if err := ensureExecDirectory(root, relDir); err != nil {
+			return fmt.Errorf("reload command %q dir %q: %w", command, relDir, err)
+		}
+		workDir := s.config.WorkDir
+		if relDir != "." {
+			workDir = filepath.Join(s.config.WorkDir, filepath.FromSlash(relDir))
+		}
+		prefix := "[railgrid reload]"
+		if relDir != "." {
+			prefix = fmt.Sprintf("[railgrid reload @ %s]", relDir)
+		}
+		s.logs.append(prefix + " " + command)
 		cmd := shellCommand(ctx, command)
-		cmd.Dir = s.config.WorkDir
+		cmd.Dir = workDir
 		cmd.Env = mergeChildEnv(os.Environ(), childEnv, s.config.Port)
 		cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 		cmd.Cancel = func() error {
@@ -2380,10 +2732,12 @@ func (s *supervisor) isRunning() bool {
 func (s *supervisor) status() processStatusResponse {
 	s.mu.Lock()
 	status := processStatusResponse{
-		AttemptID:  s.attempt,
-		Configured: strings.TrimSpace(s.config.StartCommand) != "",
-		Running:    processRunning(s.done, s.cmd),
-		Port:       strings.TrimSpace(s.config.Port),
+		AttemptID:    s.attempt,
+		Configured:   strings.TrimSpace(s.config.StartCommand) != "",
+		Running:      processRunning(s.done, s.cmd),
+		Port:         strings.TrimSpace(s.config.Port),
+		AppDir:       s.runtimeConfig.normalizedAppDir(),
+		ConfigDigest: s.runtimeConfig.digest(),
 	}
 	if !s.attemptStarted.IsZero() {
 		status.AttemptStartedUnixMilli = s.attemptStarted.UnixMilli()
@@ -2423,8 +2777,22 @@ func (s *supervisor) startLocked(ctx context.Context) error {
 	if err := os.MkdirAll(s.config.WorkDir, 0o755); err != nil {
 		return err
 	}
+	relDir := s.runtimeConfig.effectiveStartDir()
+	startDir := s.config.WorkDir
+	if relDir != "" && relDir != "." {
+		root, err := openWorkspaceRoot(s.config.WorkDir)
+		if err != nil {
+			return err
+		}
+		err = ensureExecDirectory(root, relDir)
+		_ = root.Close()
+		if err != nil {
+			return fmt.Errorf("start directory %q: %w", relDir, err)
+		}
+		startDir = filepath.Join(s.config.WorkDir, filepath.FromSlash(relDir))
+	}
 	cmd := shellCommand(ctx, s.config.StartCommand)
-	cmd.Dir = s.config.WorkDir
+	cmd.Dir = startDir
 	cmd.Env = mergeChildEnv(os.Environ(), s.customEnv, s.config.Port)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	stdout, err := cmd.StdoutPipe()
