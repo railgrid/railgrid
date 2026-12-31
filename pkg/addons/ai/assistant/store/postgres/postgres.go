@@ -677,7 +677,7 @@ func (s *Store) DeleteSession(ctx context.Context, scope assistant.Scope, id str
 
 const turnColumns = `cluster, id, session_id, actor, trigger, client_request_id, mode, status, parent_turn_id,
 	checkpoint, revision, lease_owner, lease_until, cancel_requested,
-	input_tokens, output_tokens, usd_micros, usage_completeness, cost_basis,
+	input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, usd_micros, usage_completeness, cost_basis,
 	result, error, created_at, started_at, running_since, finished_at, worked_ms`
 
 func scanTurn(row scanner) (assistant.Turn, error) {
@@ -687,7 +687,7 @@ func scanTurn(row scanner) (assistant.Turn, error) {
 	var leaseUntil, startedAt, runningSince, finishedAt sql.NullTime
 	err := row.Scan(&t.Cluster, &t.ID, &t.SessionID, &t.Actor, &t.Trigger, &clientRequestID, &t.Mode, &t.Status,
 		&t.ParentTurnID, &checkpoint, &t.Revision, &t.LeaseOwner, &leaseUntil, &t.CancelRequested,
-		&t.Usage.InputTokens, &t.Usage.OutputTokens, &t.Usage.USDMicros, &t.Usage.Completeness, &t.Usage.CostBasis,
+		&t.Usage.InputTokens, &t.Usage.OutputTokens, &t.Usage.CacheReadTokens, &t.Usage.CacheWriteTokens, &t.Usage.USDMicros, &t.Usage.Completeness, &t.Usage.CostBasis,
 		&result, &turnErr, &t.CreatedAt, &startedAt, &runningSince, &finishedAt, &t.WorkedMS)
 	t.ClientRequestID = clientRequestID.String
 	t.Checkpoint, t.Result, t.Error = checkpoint, result, turnErr
@@ -719,11 +719,11 @@ func (s *Store) CreateTurn(ctx context.Context, turn assistant.Turn) (assistant.
 	saved, err := scanTurn(s.db.QueryRowContext(ctx, `
 		INSERT INTO assistant_turns (`+turnColumns+`)
 		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10::jsonb, $11, '', NULL, false,
-			$12, $13, $14, $15, $16, $17::jsonb, $18::jsonb, now(), $19, $20, $21, $22)
+			$12, $13, $14, $15, $16, $17, $18, $19::jsonb, $20::jsonb, now(), $21, $22, $23, $24)
 		RETURNING `+turnColumns,
 		turn.Cluster, turn.ID, turn.SessionID, turn.Actor, turn.Trigger, nullText(turn.ClientRequestID), turn.Mode,
 		turn.Status, turn.ParentTurnID, nullJSON(turn.Checkpoint), turn.Revision,
-		turn.Usage.InputTokens, turn.Usage.OutputTokens, turn.Usage.USDMicros, turn.Usage.Completeness, turn.Usage.CostBasis,
+		turn.Usage.InputTokens, turn.Usage.OutputTokens, turn.Usage.CacheReadTokens, turn.Usage.CacheWriteTokens, turn.Usage.USDMicros, turn.Usage.Completeness, turn.Usage.CostBasis,
 		nullJSON(turn.Result), nullJSON(turn.Error), nullTime(turn.StartedAt), nullTime(turn.RunningSince), nullTime(turn.FinishedAt), turn.WorkedMS))
 	switch code, constraint := pgCode(err); {
 	case err == nil:
@@ -791,15 +791,15 @@ func (s *Store) UpdateTurn(ctx context.Context, turn assistant.Turn) (assistant.
 	saved, err := scanTurn(s.db.QueryRowContext(ctx, `
 		UPDATE assistant_turns SET
 			status = $4, mode = $5, checkpoint = $6::jsonb,
-			input_tokens = $7, output_tokens = $8, usd_micros = $9, usage_completeness = $10, cost_basis = $11,
-			result = $12::jsonb, error = $13::jsonb, started_at = $14, running_since = $15, finished_at = $16, worked_ms = $17,
+			input_tokens = $7, output_tokens = $8, cache_read_tokens = $9, cache_write_tokens = $10, usd_micros = $11, usage_completeness = $12, cost_basis = $13,
+			result = $14::jsonb, error = $15::jsonb, started_at = $16, running_since = $17, finished_at = $18, worked_ms = $19,
 			revision = revision + 1,
 			lease_owner = CASE WHEN $4 IN `+activeStatuses+` THEN lease_owner ELSE '' END,
 			lease_until = CASE WHEN $4 IN `+activeStatuses+` THEN lease_until ELSE NULL END
 		WHERE cluster = $1 AND id = $2 AND revision = $3
 		RETURNING `+turnColumns,
 		turn.Cluster, turn.ID, turn.Revision, turn.Status, turn.Mode, nullJSON(turn.Checkpoint),
-		turn.Usage.InputTokens, turn.Usage.OutputTokens, turn.Usage.USDMicros, turn.Usage.Completeness, turn.Usage.CostBasis,
+		turn.Usage.InputTokens, turn.Usage.OutputTokens, turn.Usage.CacheReadTokens, turn.Usage.CacheWriteTokens, turn.Usage.USDMicros, turn.Usage.Completeness, turn.Usage.CostBasis,
 		nullJSON(turn.Result), nullJSON(turn.Error), nullTime(turn.StartedAt), nullTime(turn.RunningSince), nullTime(turn.FinishedAt), turn.WorkedMS))
 	if code, constraint := pgCode(err); code == uniqueViolation && constraint == "assistant_turns_one_active" {
 		return assistant.Turn{}, fmt.Errorf("turn %s: %w", turn.ID, store.ErrTurnActive)
