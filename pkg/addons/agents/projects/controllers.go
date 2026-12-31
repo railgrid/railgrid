@@ -37,6 +37,7 @@ import (
 	"github.com/railgrid/railgrid/pkg/addons/apps/backend"
 	developmentcontroller "github.com/railgrid/railgrid/pkg/addons/apps/controllers/development"
 	"github.com/railgrid/railgrid/pkg/addons/apps/controllers/project"
+	"github.com/railgrid/railgrid/pkg/addons/apps/controllers/sourceworkspace"
 	"github.com/railgrid/railgrid/pkg/addons/apps/controllers/studio"
 	thumbnailcontroller "github.com/railgrid/railgrid/pkg/addons/apps/controllers/thumbnail"
 	"github.com/railgrid/railgrid/pkg/addons/apps/store"
@@ -51,6 +52,7 @@ var apiExportGVR = schema.GroupVersionResource{Group: "apis.kcp.io", Version: "v
 // the agents controller manager.
 type ControllerOptions struct {
 	Files              *workspace.FileStore
+	Git                workspace.GitWorkspace
 	Store              store.Store
 	ActionsExternalURL string
 	ActionsCABundle    string
@@ -148,6 +150,10 @@ func SetupControllers(mgr mcmanager.Manager, opts ControllerOptions) error {
 	}); err != nil {
 		return fmt.Errorf("project workload identity: %w", err)
 	}
+	git := opts.Git
+	if git == nil && opts.Files != nil && opts.Files.Root() != "" {
+		git = workspace.NewGitFileStore(opts.Files.Root())
+	}
 	controllers := map[string]func(mcmanager.Manager) error{
 		"project": (&project.Reconciler{
 			Files:              opts.Files,
@@ -157,6 +163,10 @@ func SetupControllers(mgr mcmanager.Manager, opts ControllerOptions) error {
 			ActionsCABundle:    opts.ActionsCABundle,
 			SkipInfraWatch:     !opts.HasInfra,
 			SkipCodeWatch:      !opts.HasCode,
+		}).SetupWithManager,
+		"sourceworkspace": (&sourceworkspace.Reconciler{
+			Git:           git,
+			SkipCodeWatch: !opts.HasCode,
 		}).SetupWithManager,
 		"studio": (&studio.Reconciler{
 			SkipInfraWatch: !opts.HasInfra,

@@ -241,6 +241,8 @@ spec:
     - get
     - list
     - watch
+    - create
+    - update
   - group: code.railgrid.ai
     resource: packages
     verbs:
@@ -263,6 +265,30 @@ spec:
     - '*'
   - group: code.railgrid.ai
     resource: repositories/checkout
+    verbs:
+    - '*'
+  - group: code.railgrid.ai
+    resource: repositories/mint-clone-token
+    verbs:
+    - '*'
+  - group: code.railgrid.ai
+    resource: repositories/branch-head
+    verbs:
+    - '*'
+  - group: code.railgrid.ai
+    resource: repositories/stage-snapshot
+    verbs:
+    - '*'
+  - group: code.railgrid.ai
+    resource: repositories/publish-snapshot
+    verbs:
+    - '*'
+  - group: code.railgrid.ai
+    resource: repositories/create-pull-request
+    verbs:
+    - '*'
+  - group: code.railgrid.ai
+    resource: repositories/find-pull-request
     verbs:
     - '*'
   - group: code.railgrid.ai
@@ -735,10 +761,15 @@ spec:
           kind: EndpointSlice
           name: agents
   # Folded Project / Studio module (apps.ai.railgrid.ai/v1alpha1): stored kinds
-  # projects & studios, workspace mcp endpoint, and non-assistant project verbs.
+  # projects, sourceworkspaces & studios, workspace mcp endpoint, and non-assistant project verbs.
   - group: apps.ai.railgrid.ai
     name: projects
     schema: v261218-d406626cc.projects.apps.ai.railgrid.ai
+    storage:
+      crd: {}
+  - group: apps.ai.railgrid.ai
+    name: sourceworkspaces
+    schema: v261231-000000000.sourceworkspaces.apps.ai.railgrid.ai
     storage:
       crd: {}
   - group: apps.ai.railgrid.ai

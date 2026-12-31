@@ -16,31 +16,17 @@ limitations under the License.
 
 package project
 
-// Deleting a project.
+// Deleting a project with reference-counted SourceWorkspace & Repository teardown.
 //
-// A Project is deleted like any object, by whoever may: the console, kubectl,
-// the assistant. What it owns outside itself is settled behind its
-// finalizer, in dependency order, every step idempotent because a failure
-// runs the chain again from the top:
-//
-//  1. release (or, when the deletion asked for it, delete) the code
-//     Repository, first, because it is the one step that can still be
-//     undone;
-//  2. delete the infrastructure Instances it owns (label and owner);
-//  3. delete its working copy and what the add-on's store keeps for it;
-//  4. release the finalizer.
-//
-// The ServiceAccount of the project's identity, the Secrets the add-on wrote
-// for it, and its development AddonRequest carry an owner reference to it, so
-// kcp's garbage collector removes them; nothing here has to. A production
-// AddonRequest intentionally carries no owner reference so the released add-on
-// outlives the project (addon.go, utils/addonrequests). The export also claims
-// extensions.railgrid.ai/addonrequests read-only (get, list, watch), so
-// finalize never deletes AddonRequests.
-//
-// A workspace that stopped serving a claimed kind answers with a mapping
-// error rather than NotFound, so nothing below mistakes it for "already
-// gone": the error is returned and the finalizer stays.
+//  1. settleRepository: never delete a shared Repository while any other
+//     non-deleting Project references it. When this is the last referencing
+//     Project, release any legacy claim (default) or delete the Repository
+//     only if ProjectDeleteRepositoryAnnotation == "true" and not adopted.
+//  2. settleSourceWorkspace: never delete a shared SourceWorkspace while any
+//     other non-deleting Project references it. Delete only when the last
+//     referencing Project is removed.
+//  3. Delete owned infrastructure Instances, working copy, and store rows.
+//  4. Remove Project finalizer.
 
 import (
 	"context"
@@ -60,8 +46,7 @@ import (
 	appsworkspace "github.com/railgrid/railgrid/pkg/addons/apps/workspace"
 )
 
-// finalize runs the teardown of a deleted Project and releases its
-// finalizer.
+// finalize runs the teardown of a deleted Project and releases its finalizer.
 func (r *Reconciler) finalize(ctx context.Context, c client.Client, scope appsworkspace.Scope, p *appsv1alpha1.Project) error {
 	if !controllerutil.ContainsFinalizer(p, appsv1alpha1.ProjectFinalizer) {
 		return nil
@@ -69,9 +54,9 @@ func (r *Reconciler) finalize(ctx context.Context, c client.Client, scope appswo
 	if err := settleRepository(ctx, c, p); err != nil {
 		return err
 	}
-	// Every Instance the project owns, found by its label and owner, not by
-	// what the spec says now: a binding whose object can no longer be
-	// described (its Template cleared, say) still had one.
+	if err := settleSourceWorkspace(ctx, c, p); err != nil {
+		return err
+	}
 	if err := pruneInstances(ctx, c, p, nil); err != nil {
 		return err
 	}
@@ -89,14 +74,32 @@ func (r *Reconciler) finalize(ctx context.Context, c client.Client, scope appswo
 	return c.Update(ctx, p)
 }
 
-// settleRepository releases the project's code Repository, or deletes it.
-//
-// Release is the default: git is the durable copy of the user's work, and
-// deleting a project must not destroy code. Released, the Repository can be
-// imported into another project. It is deleted only when the deletion asked
-// for it (ProjectDeleteRepositoryAnnotation) and the project created it
-// rather than adopted it. Either way, only a Repository this project
-// incarnation claims is touched.
+// settleSourceWorkspace deletes p's SourceWorkspace only when no other
+// non-deleting Project references it.
+func settleSourceWorkspace(ctx context.Context, c client.Client, p *appsv1alpha1.Project) error {
+	swsName := strings.TrimSpace(p.Spec.SourceWorkspaceRef)
+	if swsName == "" {
+		return nil
+	}
+	var projects appsv1alpha1.ProjectList
+	if err := c.List(ctx, &projects); err != nil {
+		return fmt.Errorf("listing Projects for SourceWorkspace %q teardown: %w", swsName, err)
+	}
+	if bindings.HasOtherSourceWorkspaceUsers(projects.Items, swsName, p.Name) {
+		klog.FromContext(ctx).Info("Keeping shared SourceWorkspace; sibling Projects still reference it", "sourceWorkspace", swsName, "deletingProject", p.Name)
+		return nil
+	}
+	sws := &appsv1alpha1.SourceWorkspace{}
+	sws.SetName(swsName)
+	if err := c.Delete(ctx, sws); err != nil && !apierrors.IsNotFound(err) && !kindUnavailable(err) {
+		return fmt.Errorf("deleting unreferenced SourceWorkspace %q: %w", swsName, err)
+	}
+	return nil
+}
+
+// settleRepository releases any legacy claim on p's Repository, or deletes it
+// only when p is the last referencing Project, deletion was explicitly
+// requested via annotation, and the Repository was not adopted.
 func settleRepository(ctx context.Context, c client.Client, p *appsv1alpha1.Project) error {
 	if err := releaseSupersededRepository(ctx, c, p); err != nil {
 		return err
@@ -105,6 +108,13 @@ func settleRepository(ctx context.Context, c client.Client, p *appsv1alpha1.Proj
 		return nil
 	}
 	ref := strings.TrimSpace(p.Spec.Repository.RepositoryRef)
+
+	var projects appsv1alpha1.ProjectList
+	if err := c.List(ctx, &projects); err != nil {
+		return fmt.Errorf("listing Projects for Repository %q teardown: %w", ref, err)
+	}
+	shared := bindings.HasOtherRepositoryUsers(projects.Items, ref, p.Name)
+
 	repo := &unstructured.Unstructured{}
 	repo.SetGroupVersionKind(bindings.RepositoryGVK)
 	if err := c.Get(ctx, types.NamespacedName{Name: ref}, repo); err != nil {
@@ -113,11 +123,24 @@ func settleRepository(ctx context.Context, c client.Client, p *appsv1alpha1.Proj
 		}
 		return fmt.Errorf("reading Repository %q: %w", ref, err)
 	}
-	if !claimedBy(p, repo) {
+
+	if shared {
+		// Release legacy 1:1 claim metadata if this project happened to hold
+		// it, but never delete a Repository still used by sibling Projects.
+		if claimedBy(p, repo) {
+			release(repo)
+			if err := c.Update(ctx, repo); err != nil && !apierrors.IsNotFound(err) {
+				return fmt.Errorf("releasing shared Repository %q: %w", ref, err)
+			}
+		}
+		klog.FromContext(ctx).Info("Keeping shared Repository; sibling Projects still reference it", "repository", ref, "deletingProject", p.Name)
 		return nil
 	}
+
 	if deleteRepositoryRequested(p) && !strings.EqualFold(repo.GetAnnotations()[bindings.RepositoryAdoptedAnnotation], "true") {
-		// Opt into remote deletion explicitly: Repository defaults to Retain.
+		if uid := strings.TrimSpace(repo.GetAnnotations()[bindings.RepositoryProjectUIDAnnotation]); uid != "" && uid != string(p.UID) {
+			return nil
+		}
 		if policy, _, _ := unstructured.NestedString(repo.Object, "spec", "deletionPolicy"); policy != "Delete" {
 			if err := unstructured.SetNestedField(repo.Object, "Delete", "spec", "deletionPolicy"); err != nil {
 				return fmt.Errorf("setting deletionPolicy on Repository %q: %w", ref, err)
@@ -135,9 +158,12 @@ func settleRepository(ctx context.Context, c client.Client, p *appsv1alpha1.Proj
 		klog.FromContext(ctx).Info("Deleted the project's Repository, as its deletion asked", "repository", ref)
 		return nil
 	}
-	release(repo)
-	if err := c.Update(ctx, repo); err != nil && !apierrors.IsNotFound(err) {
-		return fmt.Errorf("releasing Repository %q: %w", ref, err)
+
+	if claimedBy(p, repo) {
+		release(repo)
+		if err := c.Update(ctx, repo); err != nil && !apierrors.IsNotFound(err) {
+			return fmt.Errorf("releasing Repository %q: %w", ref, err)
+		}
 	}
 	return nil
 }
