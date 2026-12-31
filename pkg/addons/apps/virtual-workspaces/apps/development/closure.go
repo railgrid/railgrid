@@ -111,7 +111,10 @@ func effectiveAppDir(repoPath, componentWorkspacePath string) string {
 }
 
 func runtimeConfigForComponent(cfg ClosureConfig, comp templateinfo.Component, agentSupportsRuntimeConfig bool) *syncRuntimeConfig {
-	appDir := effectiveAppDir(cfg.Path, comp.WorkspacePath)
+	appDir := "."
+	if isMonorepoClosure(cfg) {
+		appDir = effectiveAppDir(cfg.Path, comp.WorkspacePath)
+	}
 	if !agentSupportsRuntimeConfig && !isMonorepoClosure(cfg) && !hasRuntimeOverrides(cfg) {
 		return nil
 	}
@@ -126,6 +129,7 @@ func runtimeConfigForComponent(cfg ClosureConfig, comp templateinfo.Component, a
 
 // isRootWorkspaceManifest reports whether p is a known workspace manifest or
 // lockfile sitting directly at the repo root (no directory separator).
+// Keep aligned with dev-agent/runtime_config.go:isRootWorkspaceManifestOrLockfile.
 func isRootWorkspaceManifest(p string) bool {
 	clean := path.Clean(strings.TrimSpace(p))
 	if strings.Contains(clean, "/") {
@@ -135,7 +139,7 @@ func isRootWorkspaceManifest(p string) bool {
 	case "pnpm-workspace.yaml", "pnpm-lock.yaml",
 		"package.json", "package-lock.json", "npm-shrinkwrap.json", "yarn.lock", "bun.lockb", "bun.lock",
 		"go.mod", "go.sum", "go.work", "go.work.sum",
-		"pyproject.toml", "uv.lock", "requirements.txt", "Pipfile", "Pipfile.lock",
+		"pyproject.toml", "uv.lock", "poetry.lock", "requirements.txt", "Pipfile", "Pipfile.lock",
 		"Cargo.toml", "Cargo.lock",
 		"Gemfile", "Gemfile.lock":
 		return true
@@ -174,8 +178,8 @@ func matchClosureGlob(pattern, target string) bool {
 	if pattern == "" {
 		return false
 	}
-	if pattern == "." {
-		return target == "." || target == ""
+	if pattern == "." || pattern == "**" {
+		return true
 	}
 	if !strings.ContainsAny(pattern, "*?[") {
 		return target == pattern || strings.HasPrefix(target, pattern+"/")
@@ -184,36 +188,51 @@ func matchClosureGlob(pattern, target string) bool {
 		ok, err := path.Match(pattern, target)
 		return err == nil && ok
 	}
-	return matchClosureSegments(strings.Split(pattern, "/"), strings.Split(target, "/"))
+	return matchClosureSegments(collapseClosureDoubleStars(strings.Split(pattern, "/")), strings.Split(target, "/"))
 }
 
-func matchClosureSegments(pat, tgt []string) bool {
-	for len(pat) > 0 {
-		if pat[0] == "**" {
-			for len(pat) > 0 && pat[0] == "**" {
-				pat = pat[1:]
-			}
-			if len(pat) == 0 {
-				return true
-			}
-			for i := 0; i <= len(tgt); i++ {
-				if matchClosureSegments(pat, tgt[i:]) {
-					return true
-				}
-			}
-			return false
+func collapseClosureDoubleStars(segs []string) []string {
+	out := make([]string, 0, len(segs))
+	for _, s := range segs {
+		if s == "**" && len(out) > 0 && out[len(out)-1] == "**" {
+			continue
 		}
-		if len(tgt) == 0 {
-			return false
-		}
-		ok, err := path.Match(pat[0], tgt[0])
-		if err != nil || !ok {
-			return false
-		}
-		pat = pat[1:]
-		tgt = tgt[1:]
+		out = append(out, s)
 	}
-	return len(tgt) == 0
+	return out
+}
+
+// matchClosureSegments matches glob segments iteratively in O(N*M) time,
+// mirroring workspace/sourceworkspace.go:matchSegments.
+func matchClosureSegments(patSegs, pathSegs []string) bool {
+	pi, si := 0, 0
+	starPI, starSI := -1, -1
+	for si < len(pathSegs) {
+		if pi < len(patSegs) && patSegs[pi] == "**" {
+			starPI = pi
+			starSI = si
+			pi++
+			continue
+		}
+		if pi < len(patSegs) {
+			if ok, err := path.Match(patSegs[pi], pathSegs[si]); err == nil && ok {
+				pi++
+				si++
+				continue
+			}
+		}
+		if starPI >= 0 {
+			pi = starPI + 1
+			starSI++
+			si = starSI
+			continue
+		}
+		return false
+	}
+	for pi < len(patSegs) && patSegs[pi] == "**" {
+		pi++
+	}
+	return pi == len(patSegs)
 }
 
 // matchesComponentClosure reports whether repo-relative relPath belongs to
@@ -398,25 +417,69 @@ func startCommandTargetsRepoRoot(cmd, repoPath string) bool {
 	if cmd == "" || repoPath == "" || repoPath == "." {
 		return false
 	}
-	if strings.Contains(cmd, "--filter") ||
-		strings.Contains(cmd, " -w ") ||
-		strings.Contains(cmd, "workspace ") ||
-		strings.HasPrefix(cmd, "turbo ") ||
-		strings.Contains(cmd, "./"+repoPath) ||
-		strings.Contains(cmd, repoPath+"/") {
-		return true
+	tokens := strings.Fields(cmd)
+	if len(tokens) == 0 {
+		return false
+	}
+	normRepo := normalizeClosurePath(repoPath)
+	isWorkspaceTool := false
+	for _, tok := range tokens {
+		if tok == "&&" || tok == "||" || tok == ";" || tok == "|" {
+			isWorkspaceTool = false
+			continue
+		}
+		base := path.Base(tok)
+		if base == "pnpm" || base == "npm" || base == "yarn" || base == "bun" {
+			isWorkspaceTool = true
+		}
+		if base == "turbo" {
+			return true
+		}
+		if tok == "--filter" || strings.HasPrefix(tok, "--filter=") {
+			return true
+		}
+		if tok == "--workspace" || strings.HasPrefix(tok, "--workspace=") || (isWorkspaceTool && (tok == "-w" || tok == "workspace")) {
+			return true
+		}
+		trimmed := strings.Trim(tok, `"'`)
+		trimmed = strings.TrimPrefix(trimmed, "./")
+		if trimmed == normRepo || strings.HasPrefix(trimmed, normRepo+"/") {
+			return true
+		}
 	}
 	return false
 }
 
 func projectEffectiveAppDir(p *appsv1alpha1.Project, comp templateinfo.Component) string {
-	return effectiveAppDir(ProjectClosureConfig(p).Path, comp.WorkspacePath)
+	cfg := ProjectClosureConfig(p)
+	if !isMonorepoClosure(cfg) {
+		return "."
+	}
+	return effectiveAppDir(cfg.Path, comp.WorkspacePath)
 }
 
 func toWorkspaceClosure(cfg ClosureConfig) workspace.ClosureSpec {
+	var includes []string
+	seen := make(map[string]struct{}, len(cfg.IncludePaths)+len(cfg.WatchPaths))
+	for _, raw := range cfg.IncludePaths {
+		if trimmed := strings.TrimSpace(raw); trimmed != "" {
+			if _, ok := seen[trimmed]; !ok {
+				seen[trimmed] = struct{}{}
+				includes = append(includes, trimmed)
+			}
+		}
+	}
+	for _, raw := range cfg.WatchPaths {
+		if trimmed := strings.TrimSpace(raw); trimmed != "" {
+			if _, ok := seen[trimmed]; !ok {
+				seen[trimmed] = struct{}{}
+				includes = append(includes, trimmed)
+			}
+		}
+	}
 	return workspace.ClosureSpec{
 		Path:          normalizeClosurePath(cfg.Path),
-		IncludePaths:  slices.Clone(cfg.IncludePaths),
+		IncludePaths:  includes,
 		WorkflowFile:  strings.TrimSpace(cfg.WorkflowFile),
 		RootManifests: slices.Clone(cfg.RootManifests),
 	}

@@ -24,10 +24,9 @@ import (
 )
 
 // ClosureSourceTree is optionally implemented by a SourceTree backed by a
-// shared git SourceWorkspace so development syncs can read scoped closures and
-// incremental deltas directly.
+// shared git SourceWorkspace so development syncs can read incremental deltas
+// directly.
 type ClosureSourceTree interface {
-	ReadClosureSnapshot(ctx context.Context, scope Scope, sw workspace.SourceWorkspaceScope, closure workspace.ClosureSpec) (workspace.ClosureSnapshot, error)
 	ReadClosureDelta(ctx context.Context, scope Scope, sw workspace.SourceWorkspaceScope, sinceRevision uint64, sinceCommitSHA string, closure workspace.ClosureSpec) (workspace.ClosureDelta, error)
 }
 

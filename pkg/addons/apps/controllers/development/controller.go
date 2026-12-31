@@ -32,10 +32,15 @@ package development
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"k8s.io/apimachinery/pkg/api/equality"
@@ -105,6 +110,77 @@ type Reconciler struct {
 	SkipInfraWatch bool
 
 	clusters virtualworkspace.Clusters
+
+	// observedSpecs tracks the last synced/refused developmentSpecDigest per
+	// Project until ProjectDevelopmentStatus.ObservedSpecDigest is merged.
+	specMu        sync.Mutex
+	observedSpecs map[specKey]specState
+}
+
+type specKey struct {
+	cluster string
+	project string
+	uid     types.UID
+}
+
+type specState struct {
+	syncedDigest  string
+	refusedDigest string
+}
+
+// developmentSpecDigest returns a canonical SHA-256 hex digest of all Project
+// spec fields that affect development sandbox syncing or runtime config.
+func developmentSpecDigest(p *appsv1alpha1.Project) string {
+	payload := struct {
+		RepositoryRef  string   `json:"repositoryRef,omitempty"`
+		Branch         string   `json:"branch,omitempty"`
+		Path           string   `json:"path,omitempty"`
+		IncludePaths   []string `json:"includePaths,omitempty"`
+		WorkflowFile   string   `json:"workflowFile,omitempty"`
+		InstallCommand string   `json:"installCommand,omitempty"`
+		StartCommand   string   `json:"startCommand,omitempty"`
+		WatchPaths     []string `json:"watchPaths,omitempty"`
+	}{}
+	if p != nil {
+		if r := p.Spec.Repository; r != nil {
+			payload.RepositoryRef = strings.TrimSpace(r.RepositoryRef)
+			payload.Branch = strings.TrimSpace(r.Branch)
+			payload.Path = strings.TrimSpace(r.Path)
+			payload.IncludePaths = slices.Clone(r.IncludePaths)
+			slices.Sort(payload.IncludePaths)
+			payload.WorkflowFile = strings.TrimSpace(r.WorkflowFile)
+		}
+		if d := p.Spec.Development; d != nil {
+			payload.InstallCommand = strings.TrimSpace(d.InstallCommand)
+			payload.StartCommand = strings.TrimSpace(d.StartCommand)
+			payload.WatchPaths = slices.Clone(d.WatchPaths)
+			slices.Sort(payload.WatchPaths)
+		}
+	}
+	raw, _ := json.Marshal(payload)
+	sum := sha256.Sum256(raw)
+	return hex.EncodeToString(sum[:])
+}
+
+// TODO(integrator): once ProjectDevelopmentStatus.ObservedSpecDigest is merged
+// from feat/monorepo-apps-storage, read/write dev.ObservedSpecDigest directly
+// and remove Reconciler.observedSpecs.
+func (r *Reconciler) getObservedSpecState(clusterName string, p *appsv1alpha1.Project) specState {
+	r.specMu.Lock()
+	defer r.specMu.Unlock()
+	if r.observedSpecs == nil {
+		return specState{}
+	}
+	return r.observedSpecs[specKey{cluster: clusterName, project: p.Name, uid: p.UID}]
+}
+
+func (r *Reconciler) recordObservedSpecState(clusterName string, p *appsv1alpha1.Project, st specState) {
+	r.specMu.Lock()
+	defer r.specMu.Unlock()
+	if r.observedSpecs == nil {
+		r.observedSpecs = map[specKey]specState{}
+	}
+	r.observedSpecs[specKey{cluster: clusterName, project: p.Name, uid: p.UID}] = st
 }
 
 // SetupWithManager registers the reconciler: a Project (its ledger revision
@@ -166,7 +242,10 @@ func projectsAffectedBySourceWorkspace(ctx context.Context, c client.Reader, sw 
 		if !projectMatchesSourceWorkspace(p, sw, attached) {
 			continue
 		}
-		if len(sw.Status.LastChangedPaths) > 0 {
+		skipFilter := len(sw.Status.LastChangedPaths) == 0 ||
+			p.Status.Development == nil ||
+			sw.Status.SourceRevision > p.Status.Development.SyncedRevision+1
+		if !skipFilter {
 			cfg := devsandbox.ProjectClosureConfig(p)
 			if !devsandbox.IsClosureAffectedByChanges(sw.Status.LastChangedPaths, cfg, nil) {
 				continue
@@ -178,8 +257,8 @@ func projectsAffectedBySourceWorkspace(ctx context.Context, c client.Reader, sw 
 }
 
 func projectMatchesSourceWorkspace(p *appsv1alpha1.Project, sw *appsv1alpha1.SourceWorkspace, attached map[string]bool) bool {
-	if strings.TrimSpace(p.Spec.SourceWorkspaceRef) == sw.Name {
-		return true
+	if swRef := strings.TrimSpace(p.Spec.SourceWorkspaceRef); swRef != "" {
+		return swRef == sw.Name
 	}
 	if attached[p.Name] {
 		return true
@@ -276,15 +355,23 @@ func (r *Reconciler) Reconcile(ctx context.Context, req mcreconcile.Request) (ct
 			}
 		})
 	}
+	specDigest := developmentSpecDigest(p)
+	observedSpec := r.getObservedSpecState(string(req.ClusterName), p)
+	syncedCond := apimeta.FindStatusCondition(p.Status.Conditions, appsv1alpha1.ProjectConditionDevelopmentSynced)
+	specChanged := (observedSpec.syncedDigest != "" && observedSpec.syncedDigest != specDigest) ||
+		(observedSpec.syncedDigest == "" && (dev.SyncedRevision > 0 || dev.RefusedRevision > 0) && syncedCond != nil && syncedCond.ObservedGeneration > 0 && syncedCond.ObservedGeneration < p.Generation)
 	if !requested && dev.InstanceUID == uid {
 		switch {
-		case dev.SyncedRevision >= revision && dev.LastSyncError == "":
+		case !specChanged && dev.SyncedRevision >= revision && dev.LastSyncError == "":
+			if observedSpec.syncedDigest == "" {
+				r.recordObservedSpecState(string(req.ClusterName), p, specState{syncedDigest: specDigest})
+			}
 			return ctrl.Result{}, r.update(ctx, c, p, func(status *appsv1alpha1.ProjectStatus) {
 				setCondition(status, p.Generation, metav1.ConditionTrue, reasonSynced, fmt.Sprintf("The sandbox runs revision %d", dev.SyncedRevision))
 			})
-		case dev.RefusedRevision == revision:
-			// Refused for what was sent: the next change, or a request,
-			// sends it again.
+		case dev.RefusedRevision == revision && (observedSpec.refusedDigest == "" || observedSpec.refusedDigest == specDigest) && !specChanged:
+			// Refused for what was sent: the next change, spec edit, or a
+			// request sends it again.
 			return ctrl.Result{}, nil
 		}
 	}
@@ -292,6 +379,12 @@ func (r *Reconciler) Reconcile(ctx context.Context, req mcreconcile.Request) (ct
 	syncCtx, cancel := context.WithTimeout(ctx, syncBound)
 	synced, syncErr := r.Syncer.Sync(syncCtx, string(req.ClusterName), c, cl.GetConfig(), p)
 	cancel()
+	if errors.Is(syncErr, devsandbox.ErrRevisionChanged) {
+		// Transient mid-sync revision race: do not pollute LastSyncError and
+		// let controller-runtime apply exponential backoff.
+		log.V(1).Info("Working copy changed during sync; retrying with backoff", "err", syncErr.Error())
+		return ctrl.Result{}, fmt.Errorf("syncing the development sandbox: %w", syncErr)
+	}
 	now := metav1.NewTime(r.now())
 	err = r.update(ctx, c, p, func(status *appsv1alpha1.ProjectStatus) {
 		next := status.Development
@@ -330,15 +423,13 @@ func (r *Reconciler) Reconcile(ctx context.Context, req mcreconcile.Request) (ct
 	}
 	switch {
 	case syncErr == nil:
+		r.recordObservedSpecState(string(req.ClusterName), p, specState{syncedDigest: specDigest})
 		return ctrl.Result{}, nil
-	case errors.Is(syncErr, devsandbox.ErrRevisionChanged):
-		// Requeue promptly so a mid-sync revision race always self-heals even
-		// if no separate watch event arrives afterward.
-		return ctrl.Result{RequeueAfter: time.Second}, nil
 	case devsandbox.Provisioning(syncErr):
 		log.V(1).Info("Sandbox not ready for a sync; asking again", "err", syncErr.Error())
 		return ctrl.Result{RequeueAfter: syncBackoff}, nil
 	case devsandbox.Permanent(syncErr):
+		r.recordObservedSpecState(string(req.ClusterName), p, specState{syncedDigest: observedSpec.syncedDigest, refusedDigest: specDigest})
 		log.Info("Sync refused; the next change retries it", "err", syncErr.Error())
 		return ctrl.Result{}, nil
 	}

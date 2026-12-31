@@ -504,7 +504,7 @@ func TestShouldStartBeforeFirstSync(t *testing.T) {
 func TestFreshSandboxWaitsForFirstSyncThenAutoSyncStartsIt(t *testing.T) {
 	workdir := t.TempDir()
 	logs := newRingLog(10)
-	cfg := &agentConfig{WorkDir: workdir, StartCommand: "test -f app.js && exec sleep 30"}
+	cfg := &agentConfig{WorkDir: workdir, StartCommand: "test -f app.js && exec sleep 30", AllowInsecureControl: true}
 	supervisor := newSupervisor(t.Context(), cfg, logs)
 	t.Cleanup(func() { _ = supervisor.stop() })
 	startInitialProcess(t.Context(), cfg, supervisor, logs)
@@ -1668,7 +1668,7 @@ func TestMergeChildEnvPortConventions(t *testing.T) {
 func TestRuntimeSupervisorInternalAPIIsNarrowAndBounded(t *testing.T) {
 	workdir := t.TempDir()
 	logs := newRingLog(10)
-	supervisor := newSupervisor(t.Context(), &agentConfig{WorkDir: workdir, StartCommand: "sleep 60"}, logs)
+	supervisor := newSupervisor(t.Context(), &agentConfig{WorkDir: workdir, StartCommand: "sleep 60", AllowInsecureControl: true}, logs)
 	server := newRuntimeSupervisorServer(supervisor, logs, nil)
 	defer func() { _ = supervisor.stop() }()
 
@@ -1765,7 +1765,7 @@ func TestRestartAndEnvWaitForCoordinatorMutationLock(t *testing.T) {
 func TestContainerReloadExitsRuntimeSupervisorAndKeepsCoordinatorAlive(t *testing.T) {
 	workdir := t.TempDir()
 	logs := newRingLog(10)
-	supervisor := newSupervisor(t.Context(), &agentConfig{WorkDir: workdir}, logs)
+	supervisor := newSupervisor(t.Context(), &agentConfig{WorkDir: workdir, AllowInsecureControl: true}, logs)
 	exited := make(chan int, 1)
 	runtimeServer := httptest.NewServer(newRuntimeSupervisorServer(supervisor, logs, func(code int) { exited <- code }))
 	defer runtimeServer.Close()

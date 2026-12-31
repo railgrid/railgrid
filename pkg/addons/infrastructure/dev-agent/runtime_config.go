@@ -136,6 +136,9 @@ func normalizeRuntimeConfig(in sandboxRuntimeConfig) (sandboxRuntimeConfig, erro
 			if part == ".." {
 				return sandboxRuntimeConfig{}, fmt.Errorf("watchPaths[%d]: path %q escapes workspace", i, raw)
 			}
+			if strings.EqualFold(part, ".git") {
+				return sandboxRuntimeConfig{}, fmt.Errorf("watchPaths[%d]: reserved component %q is not allowed", i, part)
+			}
 		}
 		clean := path.Clean(p)
 		if clean == ".." || strings.HasPrefix(clean, "../") {
@@ -243,6 +246,7 @@ func writeCoordinatorRuntimeConfig(stateDir string, cfg sandboxRuntimeConfig) er
 
 // isRootWorkspaceManifestOrLockfile reports whether p is a dependency manifest
 // or lockfile sitting directly at the workspace root (no directory prefix).
+// Keep aligned with development/closure.go:isRootWorkspaceManifest.
 func isRootWorkspaceManifestOrLockfile(p string) bool {
 	p = path.Clean(strings.TrimSpace(p))
 	if strings.Contains(p, "/") {
@@ -252,13 +256,37 @@ func isRootWorkspaceManifestOrLockfile(p string) bool {
 	case "pnpm-lock.yaml", "pnpm-workspace.yaml",
 		"package-lock.json", "npm-shrinkwrap.json", "yarn.lock", "bun.lockb", "bun.lock", "package.json",
 		"go.mod", "go.sum", "go.work", "go.work.sum",
-		"uv.lock", "pyproject.toml", "requirements.txt", "Pipfile", "Pipfile.lock",
+		"uv.lock", "poetry.lock", "pyproject.toml", "requirements.txt", "Pipfile", "Pipfile.lock",
 		"Cargo.lock", "Cargo.toml",
 		"Gemfile", "Gemfile.lock":
 		return true
 	default:
 		return false
 	}
+}
+
+func workspaceHasRootManifest(root *os.Root) bool {
+	if root == nil {
+		return false
+	}
+	dir, err := root.Open(".")
+	if err != nil {
+		return false
+	}
+	defer func() { _ = dir.Close() }()
+	names, err := dir.Readdirnames(-1)
+	if err != nil {
+		return false
+	}
+	for _, name := range names {
+		if !isRootWorkspaceManifestOrLockfile(name) {
+			continue
+		}
+		if info, statErr := root.Lstat(name); statErr == nil && info.Mode().IsRegular() {
+			return true
+		}
+	}
+	return false
 }
 
 func isLockfileOrManifest(p string) bool {
@@ -280,8 +308,8 @@ func matchGlob(pattern, target string) bool {
 	if pattern == "" {
 		return false
 	}
-	if pattern == "." {
-		return target == "." || target == ""
+	if pattern == "." || pattern == "**" {
+		return true
 	}
 	if !strings.ContainsAny(pattern, "*?[") {
 		return target == pattern || strings.HasPrefix(target, pattern+"/")
@@ -290,39 +318,51 @@ func matchGlob(pattern, target string) bool {
 		ok, err := path.Match(pattern, target)
 		return err == nil && ok
 	}
-	patParts := strings.Split(pattern, "/")
-	tgtParts := strings.Split(target, "/")
-	return matchGlobSegments(patParts, tgtParts)
+	return matchGlobSegments(collapseDoubleStarSegments(strings.Split(pattern, "/")), strings.Split(target, "/"))
 }
 
-func matchGlobSegments(pat, tgt []string) bool {
-	for len(pat) > 0 {
-		if pat[0] == "**" {
-			// Collapse consecutive "**" segments.
-			for len(pat) > 0 && pat[0] == "**" {
-				pat = pat[1:]
-			}
-			if len(pat) == 0 {
-				return true
-			}
-			for i := 0; i <= len(tgt); i++ {
-				if matchGlobSegments(pat, tgt[i:]) {
-					return true
-				}
-			}
-			return false
+func collapseDoubleStarSegments(segs []string) []string {
+	out := make([]string, 0, len(segs))
+	for _, s := range segs {
+		if s == "**" && len(out) > 0 && out[len(out)-1] == "**" {
+			continue
 		}
-		if len(tgt) == 0 {
-			return false
-		}
-		ok, err := path.Match(pat[0], tgt[0])
-		if err != nil || !ok {
-			return false
-		}
-		pat = pat[1:]
-		tgt = tgt[1:]
+		out = append(out, s)
 	}
-	return len(tgt) == 0
+	return out
+}
+
+// matchGlobSegments matches glob segments iteratively in O(N*M) time,
+// mirroring workspace/sourceworkspace.go:matchSegments.
+func matchGlobSegments(patSegs, pathSegs []string) bool {
+	pi, si := 0, 0
+	starPI, starSI := -1, -1
+	for si < len(pathSegs) {
+		if pi < len(patSegs) && patSegs[pi] == "**" {
+			starPI = pi
+			starSI = si
+			pi++
+			continue
+		}
+		if pi < len(patSegs) {
+			if ok, err := path.Match(patSegs[pi], pathSegs[si]); err == nil && ok {
+				pi++
+				si++
+				continue
+			}
+		}
+		if starPI >= 0 {
+			pi = starPI + 1
+			starSI++
+			si = starSI
+			continue
+		}
+		return false
+	}
+	for pi < len(patSegs) && patSegs[pi] == "**" {
+		pi++
+	}
+	return pi == len(patSegs)
 }
 
 // matchReloadRulePattern reports whether pattern matches target in a repo-
@@ -367,6 +407,10 @@ func matchAnyWatchPath(watchPaths, touched []string) bool {
 //   - Template reload rules matching root files run at "."; matches inside
 //     appDir run at appDir.
 func matchReloadExecutions(rules []reloadRule, runtimeCfg sandboxRuntimeConfig, touched []string) []reloadExecution {
+	return matchReloadExecutionsWithRoot(rules, runtimeCfg, touched, false)
+}
+
+func matchReloadExecutionsWithRoot(rules []reloadRule, runtimeCfg sandboxRuntimeConfig, touched []string, hasRootManifest bool) []reloadExecution {
 	appDir := runtimeCfg.normalizedAppDir()
 	var out []reloadExecution
 	seen := map[reloadExecution]bool{}
@@ -404,7 +448,7 @@ func matchReloadExecutions(rules []reloadRule, runtimeCfg sandboxRuntimeConfig, 
 
 	installCmd := strings.TrimSpace(runtimeCfg.InstallCommand)
 	if installCmd != "" {
-		if rootManifestChanged || otherManifestChanged {
+		if rootManifestChanged || otherManifestChanged || (appManifestChanged && hasRootManifest) {
 			add(installCmd, ".")
 		} else if appManifestChanged {
 			add(installCmd, appDir)
@@ -436,7 +480,7 @@ func matchReloadExecutions(rules []reloadRule, runtimeCfg sandboxRuntimeConfig, 
 			// matched dependency manifests/lockfiles.
 			continue
 		}
-		if matchedRoot {
+		if matchedRoot || (matchedOther && hasRootManifest && !matchedNonManifest) {
 			add(rule.Command, ".")
 		} else if matchedOther {
 			add(rule.Command, appDir)
@@ -498,6 +542,26 @@ func reloadExecutionsFromCommands(commands []string, dir string) []reloadExecuti
 		if trimmed := strings.TrimSpace(cmd); trimmed != "" {
 			out = append(out, reloadExecution{Command: trimmed, Dir: dir})
 		}
+	}
+	return out
+}
+
+func declaredReloadExecutions(rules []reloadRule, carried []reloadExecution) []reloadExecution {
+	declared := map[string]bool{}
+	for _, rule := range rules {
+		declared[strings.TrimSpace(rule.Command)] = true
+	}
+	var out []reloadExecution
+	for _, item := range carried {
+		cmd := strings.TrimSpace(item.Command)
+		if cmd == "" || !declared[cmd] {
+			continue
+		}
+		dir := strings.TrimSpace(item.Dir)
+		if dir == "" {
+			dir = "."
+		}
+		out = append(out, reloadExecution{Command: cmd, Dir: dir})
 	}
 	return out
 }

@@ -22,6 +22,8 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -30,6 +32,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 )
 
 func TestMatchGlobAndReloadExecutions(t *testing.T) {
@@ -80,7 +83,7 @@ func TestMatchGlobAndReloadExecutions(t *testing.T) {
 	}
 
 	// Without an override, a root lockfile runs the template rule at "." and
-	// an app-local manifest runs it at appDir.
+	// an app-local manifest runs it at appDir (or "." when a root workspace manifest exists).
 	items = matchReloadExecutions(rules, sandboxRuntimeConfig{AppDir: "apps/web"}, []string{"pnpm-lock.yaml"})
 	if !slices.Equal(items, []reloadExecution{{Command: "npm install", Dir: "."}}) {
 		t.Fatalf("root lockfile rule = %+v", items)
@@ -88,6 +91,14 @@ func TestMatchGlobAndReloadExecutions(t *testing.T) {
 	items = matchReloadExecutions(rules, sandboxRuntimeConfig{AppDir: "apps/web"}, []string{"apps/web/package.json"})
 	if !slices.Equal(items, []reloadExecution{{Command: "npm install", Dir: "apps/web"}}) {
 		t.Fatalf("app manifest rule = %+v", items)
+	}
+	items = matchReloadExecutionsWithRoot(rules, sandboxRuntimeConfig{AppDir: "apps/web"}, []string{"apps/web/package.json"}, true)
+	if !slices.Equal(items, []reloadExecution{{Command: "npm install", Dir: "."}}) {
+		t.Fatalf("app manifest rule with root manifest = %+v, want dir='.'", items)
+	}
+	items = matchReloadExecutionsWithRoot(rules, sandboxRuntimeConfig{AppDir: "apps/web"}, []string{"apps/web/src/index.ts"}, true)
+	if len(items) != 0 {
+		t.Fatalf("unmatched rule with root manifest must not fire, got %+v", items)
 	}
 }
 
@@ -121,14 +132,21 @@ type recordingRuntime struct {
 	configured   bool
 	running      bool
 	appliedCfg   sandboxRuntimeConfig
+	applyErr     error
 	mutateOnLoad func()
 }
 
 func (r *recordingRuntime) ApplyConfig(_ context.Context, cfg sandboxRuntimeConfig) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if r.applyErr != nil {
+		return r.applyErr
+	}
 	r.configs = append(r.configs, cfg)
 	r.appliedCfg = cfg
+	if strings.TrimSpace(cfg.StartCommand) != "" {
+		r.configured = true
+	}
 	return nil
 }
 func (r *recordingRuntime) Restart(context.Context) error {
@@ -501,5 +519,268 @@ func TestSupervisorStartAndReloadDirs(t *testing.T) {
 	gotLogs := strings.Join(logs.lines(), "\n")
 	if !strings.Contains(gotLogs, workdir) || !strings.Contains(gotLogs, filepath.Join(workdir, "apps/web")) {
 		t.Fatalf("expected both root and appDir reload pwd in logs, got:\n%s", gotLogs)
+	}
+}
+
+func TestHandleSyncRuntimeConfigApplyFailureAndDrift(t *testing.T) {
+	workdir := t.TempDir()
+	stateDir := t.TempDir()
+	rt := &recordingRuntime{configured: true, running: true, appliedCfg: sandboxRuntimeConfig{AppDir: "."}}
+	cfg := &agentConfig{WorkDir: workdir, StateDir: stateDir, AllowInsecureControl: true, ReloadStrategy: "process"}
+	srv := newCoordinatorServer(cfg, rt, &sync.Mutex{})
+
+	post := func(req syncRequest) *httptest.ResponseRecorder {
+		body, _ := json.Marshal(req)
+		httpReq := httptest.NewRequest(http.MethodPost, "/sync", bytes.NewReader(body))
+		w := httptest.NewRecorder()
+		srv.ServeHTTP(w, httpReq)
+		return w
+	}
+
+	files := []syncFile{{Path: "apps/web/package.json", Content: `{}`}}
+	digest, _ := digestSyncFiles(files)
+
+	// 1. Transient /internal/config failure must NOT update coordinator runtimeConfig or persist it.
+	rt.applyErr = errors.New("supervisor unavailable")
+	nextCfg := &sandboxRuntimeConfig{AppDir: "apps/web", StartCommand: "npm run dev"}
+	w := post(syncRequest{Mode: syncModeFull, SourceRevision: 1, SourceDigest: digest, Files: files, RuntimeConfig: nextCfg, Restart: "auto"})
+	if w.Code != http.StatusBadGateway {
+		t.Fatalf("expected 502 on ApplyConfig failure, got %d: %s", w.Code, w.Body.String())
+	}
+	if srv.getRuntimeConfig().normalizedAppDir() != "." {
+		t.Fatalf("coordinator updated runtimeConfig despite ApplyConfig failure: %+v", srv.getRuntimeConfig())
+	}
+	if _, err := os.Stat(filepath.Join(stateDir, runtimeConfigFileName)); !os.IsNotExist(err) {
+		t.Fatal("runtime-config.json must not be persisted when ApplyConfig fails")
+	}
+
+	// 2. Retry succeeds and applies config to supervisor.
+	rt.applyErr = nil
+	w = post(syncRequest{Mode: syncModeFull, SourceRevision: 1, SourceDigest: digest, Files: files, RuntimeConfig: nextCfg, Restart: "auto"})
+	if w.Code != http.StatusOK {
+		t.Fatalf("retry sync failed: %d: %s", w.Code, w.Body.String())
+	}
+
+	// 3. Simulate supervisor container restart resetting appliedCfg to default ".".
+	rt.mu.Lock()
+	rt.appliedCfg = sandboxRuntimeConfig{AppDir: "."}
+	rt.restarts = 0
+	rt.mu.Unlock()
+
+	// /status must report supervisor's REAL AppDir/ConfigDigest (not masked by coordinator).
+	statusRec := httptest.NewRecorder()
+	srv.ServeHTTP(statusRec, httptest.NewRequest(http.MethodGet, "/status", nil))
+	var statusResp processStatusResponse
+	if err := json.Unmarshal(statusRec.Body.Bytes(), &statusResp); err != nil {
+		t.Fatal(err)
+	}
+	if statusResp.AppDir != "." {
+		t.Fatalf("/status masked supervisor drift: got AppDir=%q, want '.'", statusResp.AppDir)
+	}
+
+	// Next /sync with identical rev/digest must detect drift, NOT short-circuit, re-push config, and restart.
+	w = post(syncRequest{Mode: syncModeFull, SourceRevision: 1, SourceDigest: digest, Files: files, RuntimeConfig: nextCfg, Restart: "auto"})
+	if w.Code != http.StatusOK {
+		t.Fatalf("drift-repair sync failed: %d: %s", w.Code, w.Body.String())
+	}
+	rt.mu.Lock()
+	gotAppDir := rt.appliedCfg.normalizedAppDir()
+	gotRestarts := rt.restarts
+	rt.mu.Unlock()
+	if gotAppDir != "apps/web" || gotRestarts != 1 {
+		t.Fatalf("expected drift repair to apply apps/web and restart, got appDir=%q restarts=%d", gotAppDir, gotRestarts)
+	}
+
+	// 4. Background reconciler re-pushes persisted config after supervisor drift
+	// (including when supervisor boots with Running=false because template default StartCommand is empty).
+	rt.mu.Lock()
+	rt.appliedCfg = sandboxRuntimeConfig{AppDir: "."}
+	rt.configured = false
+	rt.running = false
+	rt.restarts = 0
+	rt.mu.Unlock()
+	prevPoll := runtimeConfigPollInterval
+	runtimeConfigPollInterval = 10 * time.Millisecond
+	defer func() { runtimeConfigPollInterval = prevPoll }()
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	go startRuntimeConfigReconciler(ctx, srv, rt, srv.mutationMu)
+	deadline := time.Now().Add(time.Second)
+	for time.Now().Before(deadline) {
+		rt.mu.Lock()
+		ok := rt.appliedCfg.normalizedAppDir() == "apps/web" && rt.restarts == 1
+		rt.mu.Unlock()
+		if ok {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatal("startRuntimeConfigReconciler did not re-push drifted runtime config and start process")
+}
+
+func TestHandleSyncStartCommandStartsUnconfiguredTemplate(t *testing.T) {
+	workdir := t.TempDir()
+	stateDir := t.TempDir()
+	rt := &recordingRuntime{configured: false, running: false, appliedCfg: sandboxRuntimeConfig{AppDir: "."}}
+	cfg := &agentConfig{WorkDir: workdir, StateDir: stateDir, AllowInsecureControl: true, ReloadStrategy: "process"}
+	srv := newCoordinatorServer(cfg, rt, &sync.Mutex{})
+
+	files := []syncFile{{Path: "apps/web/package.json", Content: `{}`}}
+	digest, _ := digestSyncFiles(files)
+	body, _ := json.Marshal(syncRequest{
+		Mode:           syncModeFull,
+		SourceRevision: 1,
+		SourceDigest:   digest,
+		Files:          files,
+		RuntimeConfig:  &sandboxRuntimeConfig{AppDir: "apps/web", StartCommand: "npm run dev"},
+		Restart:        "auto",
+	})
+	w := httptest.NewRecorder()
+	srv.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/sync", bytes.NewReader(body)))
+	if w.Code != http.StatusOK {
+		t.Fatalf("sync failed: %d: %s", w.Code, w.Body.String())
+	}
+	rt.mu.Lock()
+	defer rt.mu.Unlock()
+	if rt.restarts != 1 || !rt.running {
+		t.Fatalf("expected unconfigured template with StartCommand override to start, got restarts=%d running=%v", rt.restarts, rt.running)
+	}
+}
+
+func TestDeltaSyncInvariantsAndPendingReloadExecutions(t *testing.T) {
+	workdir := t.TempDir()
+	stateDir := t.TempDir()
+	rt := &recordingRuntime{configured: true, running: true, appliedCfg: sandboxRuntimeConfig{AppDir: "apps/web"}}
+	cfg := &agentConfig{
+		WorkDir:              workdir,
+		StateDir:             stateDir,
+		AllowInsecureControl: true,
+		ReloadStrategy:       "process",
+		ReloadRules:          []reloadRule{{Paths: []string{"package.json", "pnpm-lock.yaml"}, Command: "pnpm install"}},
+	}
+	srv := newCoordinatorServer(cfg, rt, &sync.Mutex{})
+	post := func(req syncRequest) *httptest.ResponseRecorder {
+		body, _ := json.Marshal(req)
+		w := httptest.NewRecorder()
+		srv.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/sync", bytes.NewReader(body)))
+		return w
+	}
+
+	// Seed rev 1 with root pnpm-workspace.yaml + apps/web/package.json.
+	baseFiles := []syncFile{
+		{Path: "pnpm-workspace.yaml", Content: "packages:\n  - apps/*\n"},
+		{Path: "apps/web/package.json", Content: `{"name":"web"}`},
+	}
+	baseDigest, _ := digestSyncFiles(baseFiles)
+	if w := post(syncRequest{Mode: syncModeFull, SourceRevision: 1, SourceDigest: baseDigest, Files: baseFiles, RuntimeConfig: &sandboxRuntimeConfig{AppDir: "apps/web", InstallCommand: "pnpm install --frozen-lockfile"}, Restart: "auto"}); w.Code != http.StatusOK {
+		t.Fatalf("seed failed: %d: %s", w.Code, w.Body.String())
+	}
+
+	// 1. Same revision with different digest -> 409 "already applied with a different digest".
+	w := post(syncRequest{Mode: syncModeDelta, BaseRevision: 1, SourceRevision: 1, SourceDigest: strings.Repeat("f", 64), Files: []syncFile{{Path: "apps/web/package.json", Content: `{"name":"x"}`}}, Restart: "auto"})
+	if w.Code != http.StatusConflict || !strings.Contains(strings.ToLower(w.Body.String()), "different digest") {
+		t.Fatalf("expected 409 different digest, got %d: %s", w.Code, w.Body.String())
+	}
+
+	// 2. Target file count > syncMaxFiles -> 413.
+	many := make([]syncFile, 0, syncMaxFiles)
+	for i := range syncMaxFiles {
+		many = append(many, syncFile{Path: fmt.Sprintf("f/file-%04d.txt", i), Content: "x"})
+	}
+	if w := post(syncRequest{Mode: syncModeDelta, BaseRevision: 1, SourceRevision: 2, SourceDigest: strings.Repeat("a", 64), Files: many, Restart: "auto"}); w.Code != http.StatusRequestEntityTooLarge {
+		t.Fatalf("expected 413 on delta targetPaths > syncMaxFiles, got %d: %s", w.Code, w.Body.String())
+	}
+
+	// 3. App-only package.json edit when root pnpm-workspace.yaml exists runs InstallCommand at ".".
+	v2Files := []syncFile{
+		{Path: "pnpm-workspace.yaml", Content: "packages:\n  - apps/*\n"},
+		{Path: "apps/web/package.json", Content: `{"name":"web","v":2}`},
+	}
+	v2Digest, _ := digestSyncFiles(v2Files)
+	rt.mu.Lock()
+	rt.reloads = nil
+	rt.mu.Unlock()
+	w = post(syncRequest{Mode: syncModeDelta, BaseRevision: 1, BaseDigest: baseDigest, SourceRevision: 2, SourceDigest: v2Digest, Files: []syncFile{{Path: "apps/web/package.json", Content: `{"name":"web","v":2}`}}, Restart: "auto"})
+	if w.Code != http.StatusOK {
+		t.Fatalf("delta v2 failed: %d: %s", w.Code, w.Body.String())
+	}
+	rt.mu.Lock()
+	gotReloads := slices.Clone(rt.reloads)
+	rt.mu.Unlock()
+	wantReload := []reloadExecution{{Command: "pnpm install --frozen-lockfile", Dir: "."}}
+	if len(gotReloads) != 1 || !slices.Equal(gotReloads[0], wantReload) {
+		t.Fatalf("expected root InstallCommand on app-only package.json edit, got %+v", gotReloads)
+	}
+
+	// 4. 504 retry after failed reload on delta rev 3 (base 2) replays reload preserving exact Dir instead of 409 resyncRequired.
+	root, _ := openWorkspaceRoot(workdir)
+	v3Files := []syncFile{
+		{Path: "pnpm-workspace.yaml", Content: "packages:\n  - apps/*\n"},
+		{Path: "apps/web/package.json", Content: `{"name":"web","v":3}`},
+	}
+	v3Digest, _ := digestSyncFiles(v3Files)
+	if err := os.WriteFile(filepath.Join(workdir, "apps/web/package.json"), []byte(`{"name":"web","v":3}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeWorkspaceManifest(root, workspaceManifest{
+		SourceRevision:          3,
+		SourceDigest:            v3Digest,
+		Files:                   []string{"apps/web/package.json", "pnpm-workspace.yaml"},
+		PendingReloadExecutions: []reloadExecution{{Command: "pnpm install", Dir: "apps/web"}},
+		PendingReloadCommands:   []string{"pnpm install"},
+		PendingRestart:          true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	_ = root.Close()
+	rt.mu.Lock()
+	rt.reloads = nil
+	rt.mu.Unlock()
+	w = post(syncRequest{Mode: syncModeDelta, BaseRevision: 2, BaseDigest: v2Digest, SourceRevision: 3, SourceDigest: v3Digest, Files: []syncFile{{Path: "apps/web/package.json", Content: `{"name":"web","v":3}`}}, Restart: "auto"})
+	if w.Code != http.StatusOK {
+		t.Fatalf("expected 504 retry of delta rev 3 to replay reload, got %d: %s", w.Code, w.Body.String())
+	}
+	rt.mu.Lock()
+	gotReloads = slices.Clone(rt.reloads)
+	rt.mu.Unlock()
+	if len(gotReloads) != 1 || !slices.Equal(gotReloads[0], []reloadExecution{{Command: "pnpm install", Dir: "apps/web"}}) {
+		t.Fatalf("expected carried PendingReloadExecutions with Dir=apps/web, got %+v", gotReloads)
+	}
+}
+
+func TestMatchGlobLinearDotAndWatchPathsRejectGit(t *testing.T) {
+	pat := strings.Repeat("**/a", 16) + "/**/b"
+	target := strings.Repeat("a/", 32) + "c"
+	if matchGlob(pat, target) {
+		t.Fatal("expected non-matching ReDoS pattern to return false")
+	}
+	if !matchGlob(".", "apps/web/index.ts") {
+		t.Fatal("expected '.' glob to match workspace file")
+	}
+	if _, err := normalizeRuntimeConfig(sandboxRuntimeConfig{WatchPaths: []string{".git/config"}}); err == nil {
+		t.Fatal("expected error rejecting .git in WatchPaths")
+	}
+}
+
+func TestRuntimeSupervisorRequiresBearerToken(t *testing.T) {
+	logs := newRingLog(10)
+	sup := newSupervisor(t.Context(), &agentConfig{WorkDir: t.TempDir(), RuntimeToken: "rt-secret"}, logs)
+	srv := httptest.NewServer(newRuntimeSupervisorServer(sup, logs, nil))
+	defer srv.Close()
+
+	// Missing token -> 401.
+	resp, err := http.Get(srv.URL + "/internal/status")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("missing bearer token = %d, want 401", resp.StatusCode)
+	}
+
+	// Valid token via httpRuntimeClient -> 200.
+	client := &httpRuntimeClient{baseURL: srv.URL, token: "rt-secret", client: srv.Client()}
+	if _, err := client.Status(t.Context()); err != nil {
+		t.Fatalf("authenticated runtime client failed: %v", err)
 	}
 }

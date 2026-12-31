@@ -17,6 +17,7 @@ limitations under the License.
 package development
 
 import (
+	"context"
 	"errors"
 	"strings"
 	"testing"
@@ -105,5 +106,78 @@ func TestFileStoreTreeReadsLargeTextUpToMaxTextBytes(t *testing.T) {
 	}
 	if f := files["web/huge.txt"]; f.Binary || !f.Truncated || f.Size != int64(len(hugeText)) {
 		t.Errorf("oversized text file = binary:%v truncated:%v size:%d, want truncated text", f.Binary, f.Truncated, f.Size)
+	}
+}
+
+type fakeSnapshotHistory struct {
+	head    string
+	headErr error
+	gotSHA  string
+}
+
+func (f *fakeSnapshotHistory) ReadClosureSnapshot(context.Context, workspace.SourceWorkspaceScope, workspace.ClosureSpec) (workspace.ClosureSnapshot, error) {
+	return workspace.ClosureSnapshot{}, nil
+}
+
+func (f *fakeSnapshotHistory) ReadClosureDelta(_ context.Context, _ workspace.SourceWorkspaceScope, _ uint64, sinceSHA string, _ workspace.ClosureSpec) (workspace.ClosureDelta, error) {
+	f.gotSHA = sinceSHA
+	return workspace.ClosureDelta{FullRequired: true}, nil
+}
+
+func (f *fakeSnapshotHistory) HeadCommit(context.Context, workspace.SourceWorkspaceScope) (string, error) {
+	return f.head, f.headErr
+}
+
+func (f *fakeSnapshotHistory) Log(context.Context, workspace.SourceWorkspaceScope, workspace.LogOptions) ([]workspace.CommitSummary, error) {
+	return nil, nil
+}
+
+func (f *fakeSnapshotHistory) ReadAtCommit(context.Context, workspace.SourceWorkspaceScope, string, string) ([]byte, error) {
+	return nil, nil
+}
+
+func (f *fakeSnapshotHistory) ListTreeAtCommit(context.Context, workspace.SourceWorkspaceScope, string, string) ([]workspace.FileInfo, error) {
+	return nil, nil
+}
+
+func (f *fakeSnapshotHistory) RestoreSubpath(context.Context, workspace.SourceWorkspaceScope, string, string, []string) (workspace.ReplaceTreeResult, error) {
+	return workspace.ReplaceTreeResult{}, nil
+}
+
+func TestFileStoreAndGitTreeCapturesHeadAtSnapshotAndKeysByUID(t *testing.T) {
+	store := workspace.NewFileStore(t.TempDir())
+	store.SetLedger(workspace.NewMemoryLedger())
+	scope1 := Scope{Cluster: "ws1", Project: "web", ProjectUID: "uid-web", SourceWorkspaceName: "sws-mono", SourceWorkspaceUID: "sws-uid-1"}
+	if err := store.ApplyFiles(t.Context(), storeScope(scope1), []workspace.File{{Path: "apps/web/a.txt", Content: "hi"}}); err != nil {
+		t.Fatal(err)
+	}
+	git := &fakeSnapshotHistory{head: "commit-at-snapshot"}
+	tr := FileStoreAndGitTree(store, git).(*fileStoreAndGitTree)
+
+	read, err := tr.ReadFiltered(t.Context(), scope1, maxTextBytes, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Advance HEAD before RecordPreviewCheckpoint: checkpoint must NOT overwrite snapshot SHA.
+	git.head = "newer-unrelated-commit"
+	if err := tr.RecordPreviewCheckpoint(t.Context(), scope1, SourceChange{SourceRevision: read.SourceRevision}); err != nil {
+		t.Fatal(err)
+	}
+	sw1 := workspace.SourceWorkspaceScope{Cluster: "ws1", Name: "sws-mono", UID: "sws-uid-1"}
+	if _, err := tr.ReadClosureDelta(t.Context(), scope1, sw1, read.SourceRevision, "", workspace.ClosureSpec{Path: "apps/web"}); err != nil {
+		t.Fatal(err)
+	}
+	if git.gotSHA != "commit-at-snapshot" {
+		t.Fatalf("expected snapshot-time commit SHA, got %q", git.gotSHA)
+	}
+	// Different SourceWorkspace UID with same name & revision must not alias.
+	sw2 := workspace.SourceWorkspaceScope{Cluster: "ws1", Name: "sws-mono", UID: "sws-uid-2"}
+	scope2 := scope1
+	scope2.SourceWorkspaceUID = "sws-uid-2"
+	if _, err := tr.ReadClosureDelta(t.Context(), scope2, sw2, read.SourceRevision, "", workspace.ClosureSpec{Path: "apps/web"}); err != nil {
+		t.Fatal(err)
+	}
+	if git.gotSHA != "" {
+		t.Fatalf("expected empty SHA for distinct SourceWorkspace UID, got %q", git.gotSHA)
 	}
 }
