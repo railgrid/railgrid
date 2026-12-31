@@ -344,25 +344,19 @@ func (s *Server) restoreWorkspace(w http.ResponseWriter, r *http.Request, call v
 
 	if ownedPath != "." {
 		// Scope restore strictly to ownedPath/** so sibling apps and root
-		// files are never overwritten or deleted.
-		listed, listErr := files.ListFiles(ctx, scope, workspace.ListOptions{Limit: workspace.MaxListLimit})
+		// files are never overwritten, deleted, or counted against the
+		// 500-file workspace tree limit.
+		listed, listErr := files.ListFiles(ctx, scope, workspace.ListOptions{
+			Limit: workspace.MaxListLimit,
+			Filter: func(relPath string) bool {
+				return fileUnderPath(ownedPath, relPath)
+			},
+		})
 		if listErr != nil {
 			verbs.WriteError(w, r, call, fmt.Errorf("list workspace files before restore: %w", listErr))
 			return
 		}
-		if listed.Truncated {
-			verbs.WriteError(w, r, call, verbs.Errorf(http.StatusUnprocessableEntity, "WorkspaceTooLarge", "workspace exceeds the %d-file listing limit; cannot safely restore %q without truncating preserved paths", listed.Limit, ownedPath))
-			return
-		}
-		hasOwnedNow := false
-		for _, f := range listed.Files {
-			if fileUnderPath(ownedPath, f.Path) {
-				hasOwnedNow = true
-			} else {
-				preserve = append(preserve, f.Path)
-			}
-		}
-		if len(tree) == 0 && hasOwnedNow {
+		if len(tree) == 0 && len(listed.Files) > 0 {
 			verbs.WriteError(w, r, call, verbs.BadRequest("commit %s has no files under %q; refusing to wipe existing project files", req.CommitSHA, ownedPath))
 			return
 		}
@@ -372,6 +366,7 @@ func (s *Server) restoreWorkspace(w http.ResponseWriter, r *http.Request, call v
 		ExpectedSourceRevision: &expected,
 		PreservePaths:          preserve,
 		PreserveOmitted:        preserveOmitted,
+		OwnedPath:              ownedPath,
 	})
 	if err != nil {
 		if errors.Is(err, workspace.ErrSourceRevisionConflict) || errors.Is(err, workspace.ErrMutationConflict) {

@@ -129,23 +129,8 @@ func runtimeConfigForComponent(cfg ClosureConfig, comp templateinfo.Component, a
 
 // isRootWorkspaceManifest reports whether p is a known workspace manifest or
 // lockfile sitting directly at the repo root (no directory separator).
-// Keep aligned with dev-agent/runtime_config.go:isRootWorkspaceManifestOrLockfile.
 func isRootWorkspaceManifest(p string) bool {
-	clean := path.Clean(strings.TrimSpace(p))
-	if strings.Contains(clean, "/") {
-		return false
-	}
-	switch clean {
-	case "pnpm-workspace.yaml", "pnpm-lock.yaml",
-		"package.json", "package-lock.json", "npm-shrinkwrap.json", "yarn.lock", "bun.lockb", "bun.lock",
-		"go.mod", "go.sum", "go.work", "go.work.sum",
-		"pyproject.toml", "uv.lock", "poetry.lock", "requirements.txt", "Pipfile", "Pipfile.lock",
-		"Cargo.toml", "Cargo.lock",
-		"Gemfile", "Gemfile.lock":
-		return true
-	default:
-		return false
-	}
+	return workspace.IsRootWorkspaceManifest(p)
 }
 
 // detectRootManifests returns sorted root workspace manifest/lockfile paths

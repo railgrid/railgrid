@@ -1,7 +1,7 @@
 apiVersion: apis.kcp.io/v1alpha1
 kind: APIResourceSchema
 metadata:
-  name: v261231-108f29dcc.projects.apps.ai.railgrid.ai
+  name: v261231-9f8a5b1a4.projects.apps.ai.railgrid.ai
 spec:
   group: apps.ai.railgrid.ai
   names:
@@ -459,6 +459,7 @@ spec:
                     Project's releases (default "<repo>/<component>" when Path is ".", or
                     "<repo>/<project>/<component>" otherwise).
                   maxLength: 253
+                  pattern: ^[a-z0-9]+([._/-][a-z0-9]+)*$
                   type: string
                 path:
                   description: |-

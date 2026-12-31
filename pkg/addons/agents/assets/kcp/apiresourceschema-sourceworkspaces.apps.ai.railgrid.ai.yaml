@@ -1,7 +1,7 @@
 apiVersion: apis.kcp.io/v1alpha1
 kind: APIResourceSchema
 metadata:
-  name: v261231-108f29dcc.sourceworkspaces.apps.ai.railgrid.ai
+  name: v261231-9f8a5b1a4.sourceworkspaces.apps.ai.railgrid.ai
 spec:
   group: apps.ai.railgrid.ai
   names:
@@ -257,6 +257,30 @@ spec:
                 PublishMode is "pullRequest".
               maxLength: 2048
               type: string
+            sourceDeletions:
+              description: |-
+                SourceDeletions records recent repo-relative file deletions with the
+                SourceRevision that removed them so sibling Projects sharing
+                includePaths receive untracked deletions in ReadClosureDelta.
+              items:
+                description: ProjectSourceDeletion is an intentional removal from
+                  the working copy.
+                properties:
+                  path:
+                    maxLength: 1024
+                    minLength: 1
+                    type: string
+                  sourceRevision:
+                    format: int64
+                    minimum: 1
+                    type: integer
+                required:
+                - path
+                - sourceRevision
+                type: object
+              maxItems: 1024
+              type: array
+              x-kubernetes-list-type: atomic
             sourceRevision:
               description: |-
                 SourceRevision is the monotonic revision counter incremented whenever

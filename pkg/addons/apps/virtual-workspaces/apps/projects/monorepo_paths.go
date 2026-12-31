@@ -119,9 +119,9 @@ func fileUnderPath(dir, filePath string) bool {
 }
 
 // matchClosureGlob matches a clean repo-relative file path against a closure
-// pattern using workspace.MatchesClosure (iterative O(N*M) matcher).
+// pattern using workspace.MatchRepoGlob (iterative O(N*M) matcher).
 func matchClosureGlob(pattern, filePath string) bool {
-	return workspace.MatchesClosure(filePath, workspace.ClosureSpec{Path: "__never_match__", IncludePaths: []string{pattern}})
+	return workspace.MatchRepoGlob(pattern, filePath)
 }
 
 // projectClosure describes the files a Project owns, includes, and may write.
