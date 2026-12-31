@@ -749,3 +749,41 @@ func TestProjectToolMiddleware(t *testing.T) {
 		}
 	}
 }
+
+func TestMonorepoSiblingProjectAffinityAndRedirectError(t *testing.T) {
+	// Editing sibling Project B via Project B's tools keeps Project A as home and records B in touchedProjects.
+	sig, ok := extractProjectSignal("apps__write_file", `{"project":"proj-b","path":"apps/b/main.ts"}`, `{"ok":true}`)
+	if !ok || sig != (toolProjectSignal{project: "proj-b", mutated: true}) {
+		t.Fatalf("unexpected signal for sibling write: (%+v, %v)", sig, ok)
+	}
+	merged, changed := mergeSessionProjectSettings(json.RawMessage(`{"project":"proj-a","touchedProjects":["proj-a"]}`), []toolProjectSignal{sig})
+	if !changed {
+		t.Fatal("expected touchedProjects update for sibling project")
+	}
+	var got map[string]any
+	if err := json.Unmarshal(merged, &got); err != nil {
+		t.Fatal(err)
+	}
+	if got["project"] != "proj-a" {
+		t.Fatalf("home project changed: got %v, want proj-a", got["project"])
+	}
+	if !reflect.DeepEqual(got["touchedProjects"], []any{"proj-a", "proj-b"}) {
+		t.Fatalf("touchedProjects = %v, want [proj-a proj-b]", got["touchedProjects"])
+	}
+
+	// A write rejected with OwnedBySiblingProject in the JSON payload must not record a mutation.
+	if sigErr, okErr := extractProjectSignal(
+		"apps__write_file",
+		`{"project":"proj-a","path":"apps/b/main.ts"}`,
+		`{"error":{"code":"OwnedBySiblingProject","message":"use proj-b"},"conflict":{"code":"OwnedBySiblingProject","path":"apps/b/main.ts","ownerProject":"proj-b"}}`,
+	); okErr {
+		t.Fatalf("expected OwnedBySiblingProject error to be ignored, got %+v", sigErr)
+	}
+	if sigConflict, okConflict := extractProjectSignal(
+		"apps__edit_file",
+		`{"project":"proj-a","path":"apps/b/main.ts"}`,
+		`{"conflict":{"code":"OwnedBySiblingProject","ownerProject":"proj-b"}}`,
+	); okConflict {
+		t.Fatalf("expected OwnedBySiblingProject conflict to be ignored, got %+v", sigConflict)
+	}
+}

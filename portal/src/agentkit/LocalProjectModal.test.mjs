@@ -69,9 +69,13 @@ function mountModalScript(initialProps = {}) {
   const formatOversizedUploadError = (items) => `Oversized: ${items.map(i => i.path).join(', ')}`
   const formatUploadByteSize = b => `${b} B`
   const parseGitHubRepoInput = (raw) => {
-    const clean = (raw || '').trim().replace(/^https?:\/\/github\.com\//i, '').replace(/\.git$/i, '').replace(/\/+$/, '')
+    const clean = (raw || '').trim().replace(/^https?:\/\/(?:www\.)?github\.com\//i, '').replace(/\.git$/i, '').replace(/\/+$/, '')
     const parts = clean.split('/')
-    return parts.length === 2 && parts[0] && parts[1] ? { owner: parts[0], repo: parts[1], fullName: `${parts[0]}/${parts[1]}` } : null
+    if (parts.length === 2 && parts[0] && parts[1]) return { owner: parts[0], repo: parts[1], fullName: `${parts[0]}/${parts[1]}` }
+    if (parts.length >= 4 && parts[2] === 'tree') {
+      return { owner: parts[0], repo: parts[1], fullName: `${parts[0]}/${parts[1]}`, branch: parts[3], ...(parts.length > 4 ? { path: parts.slice(4).join('/') } : {}) }
+    }
+    return null
   }
   const prepareProjectUploadFiles = (candidates) => ({
     files: candidates.map(c => ({ path: c.relativePath || c.file.name, file: c.file, size: c.file.size })),
@@ -103,10 +107,13 @@ function mountModalScript(initialProps = {}) {
       canImportHosted, isCloudSubView, showCloudNameInput, showStartBlank, cloudSubmitLabel,
       templateMode, devTemplates, showTemplateSelector, templateOptions, selectedTemplateHint,
       importRepos, codeConnections, gitSearch, inlineGitCandidate, showGitEmptyState,
+      gitImportMode, gitBranch, gitPath, gitIncludePathsText, discoveryResult, discoveredCandidates, selectedCandidatePaths,
+      activeSelectedCandidates, isMultiCandidateSelection, canSubmitCloud,
       saving, removing, busy, formError,
       emptyCopyLead, emptyLinkPrefix, emptyLinkLabel, emptyLinkSuffix, emptyFallbackText,
       onConnectEdgeClick, onConnectCodeClick, requestClose, removeProject,
       openAddSource, startBlankCloud, selectWorkspaceRepo, selectInlineGitRepo,
+      runMonorepoDiscovery, toggleCandidatePath, setGitImportMode, repoUsageBadge, repoMatchesParsedGit,
       acceptUploadSelection, removeAttachedSource, saveHosted,
     }`,
   )(
@@ -389,4 +396,94 @@ test('LocalProjectModal uses Variant B source-first flow with Start blank, Git i
 
   // Switching Cloud (blank with explicit template) -> Local -> Cloud preserves the explicit template
   assert.match(modalSFC.template, /if \(!attachedSource && cloudStep === 'blank' && templateMode === 'auto'\) templateMode = ''/)
+})
+
+test('LocalProjectModal supports monorepo discovery, multi-project import, usage badges, and subpath scaffolding', async () => {
+  const createdCalls = []
+  const discoveryCalls = []
+  const client = {
+    listImportRepositories: async () => [{
+      ref: 'my-monorepo',
+      name: 'acme/my-monorepo',
+      connectionRef: 'github-acme',
+      defaultBranch: 'main',
+      projectCount: 1,
+      projects: [{ name: 'docs-site', path: 'apps/docs', branch: 'main' }],
+    }],
+    discoverMonorepo: async (input) => {
+      discoveryCalls.push(input)
+      return {
+        repositoryRef: 'my-monorepo',
+        branch: 'main',
+        workspaceFiles: ['pnpm-workspace.yaml', 'package.json', 'pnpm-lock.yaml'],
+        candidates: [
+          { path: 'apps/docs', suggestedName: 'docs', displayName: 'Docs', existingProject: 'docs-site' },
+          { path: 'apps/web', suggestedName: 'web', displayName: 'Web App', suggestedTemplate: 'simple-webapp', includePaths: ['pnpm-workspace.yaml', 'packages/ui/**'] },
+          { path: 'services/api', suggestedName: 'api', displayName: 'API Service', suggestedTemplate: 'application', includePaths: ['pnpm-workspace.yaml', 'packages/shared/**'] },
+        ],
+      }
+    },
+    createHostedProject: async (input) => {
+      createdCalls.push(input)
+      return { name: input.path.replace(/\//g, '-'), displayName: input.displayName }
+    },
+    refreshProjects: async () => {},
+  }
+
+  const m = mountModalScript({ canCreateHosted: true, client })
+  assert.deepEqual(m.repoUsageBadge({ ref: 'my-monorepo', projectCount: 1, projects: [{ name: 'docs-site', path: 'apps/docs' }] }), {
+    label: '1 project',
+    title: 'Used by: docs-site (apps/docs)',
+    used: true,
+  })
+  assert.equal(m.repoUsageBadge({ ref: 'fresh-repo', projectCount: 0 }).label, 'Available')
+  assert.equal(
+    m.repoMatchesParsedGit(
+      { ref: 'short-ref', name: 'my-monorepo', htmlURL: 'https://github.com/acme/my-monorepo' },
+      { fullName: 'acme/my-monorepo' },
+    ),
+    true,
+  )
+  assert.equal(
+    m.repoMatchesParsedGit(
+      { ref: 'other-ref', name: 'other', htmlURL: 'https://github.com/acme/other' },
+      { fullName: 'acme/my-monorepo' },
+    ),
+    false,
+  )
+
+  m.selectWorkspaceRepo({ ref: 'my-monorepo', name: 'acme/my-monorepo', connectionRef: 'github-acme', defaultBranch: 'main' })
+  await new Promise(r => setTimeout(r, 0))
+  assert.deepEqual(discoveryCalls, [{ existingRepositoryRef: 'my-monorepo', branch: 'main' }])
+  assert.equal(m.discoveredCandidates.value.length, 3)
+
+  // Already-imported candidate cannot be toggled.
+  m.toggleCandidatePath(m.discoveredCandidates.value[0])
+  assert.equal(m.selectedCandidatePaths.value.includes('apps/docs'), false)
+
+  // Multi-select both remaining apps and batch import.
+  m.toggleCandidatePath(m.discoveredCandidates.value[2])
+  assert.equal(m.isMultiCandidateSelection.value, true)
+  assert.equal(m.cloudSubmitLabel.value, 'Import 2 Projects')
+  await m.saveHosted()
+  assert.equal(createdCalls.length, 2)
+  assert.equal(createdCalls[0].existingRepositoryRef, 'my-monorepo')
+  assert.equal(createdCalls[0].path, 'apps/web')
+  assert.deepEqual(createdCalls[0].includePaths, ['pnpm-workspace.yaml', 'packages/ui/**'])
+  assert.equal(createdCalls[1].path, 'services/api')
+  assert.equal(createdCalls[1].templateName, 'application')
+
+  // Subpath scaffold mode creates a new app into apps/<slug> of existing repo.
+  const m2 = mountModalScript({ canCreateHosted: true, client })
+  m2.selectWorkspaceRepo({ ref: 'my-monorepo', name: 'acme/my-monorepo', connectionRef: 'github-acme', defaultBranch: 'main' })
+  await new Promise(r => setTimeout(r, 0))
+  m2.setGitImportMode('scaffold')
+  m2.cloudDisplayName.value = 'Billing Admin'
+  m2.gitPath.value = 'apps/billing-admin'
+  m2.gitIncludePathsText.value = 'pnpm-workspace.yaml, packages/ui/**'
+  await m2.saveHosted()
+  assert.equal(createdCalls.length, 3)
+  assert.equal(createdCalls[2].existingRepositoryRef, 'my-monorepo')
+  assert.equal(createdCalls[2].path, 'apps/billing-admin')
+  assert.deepEqual(createdCalls[2].includePaths, ['pnpm-workspace.yaml', 'packages/ui/**'])
 })

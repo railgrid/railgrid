@@ -101,17 +101,17 @@ test('pickRepositoryResourceName prefers repo, then owner-repo, then suffixed sl
   )
 })
 
-test('registerExistingCodeRepository reuses unclaimed matches, skips claimed, and creates on list failure', async () => {
+test('registerExistingCodeRepository reuses matching repositories even when labeled by another project and creates on list failure', async () => {
   let createdManifest = null
   const reused = await registerExistingCodeRepository({
     listRepositories: async () => [
       {
-        metadata: { name: 'claimed-ui', labels: { 'apps.ai.railgrid.ai/project': 'existing-proj' } },
+        metadata: { name: 'shared-ui', labels: { 'apps.ai.railgrid.ai/project': 'existing-proj' } },
         spec: { connectionRef: 'gh', owner: 'Acme', name: 'Billing-UI' },
       },
       {
-        metadata: { name: 'unclaimed-ui' },
-        spec: { connectionRef: 'gh', owner: 'acme', name: 'billing-ui' },
+        metadata: { name: 'other-ui' },
+        spec: { connectionRef: 'gh', owner: 'acme', name: 'other-ui' },
       },
     ],
     createRepository: async manifest => {
@@ -119,7 +119,7 @@ test('registerExistingCodeRepository reuses unclaimed matches, skips claimed, an
       return manifest
     },
   }, { connectionRef: 'gh', owner: 'Acme', repo: 'Billing-UI' })
-  assert.deepEqual(reused, { ref: 'unclaimed-ui', name: 'Billing-UI' })
+  assert.deepEqual(reused, { ref: 'shared-ui', name: 'Billing-UI' })
   assert.equal(createdManifest, null)
 
   const createdAfterListError = await registerExistingCodeRepository({

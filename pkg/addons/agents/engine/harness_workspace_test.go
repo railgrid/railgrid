@@ -639,6 +639,28 @@ func TestHarnessPlanForwardsAddonInstructionsAndAppsPlatformPrompt(t *testing.T)
 	}
 }
 
+func TestHarnessWorkspacePromptIncludesMonorepoGuidanceWhenAppsEnabled(t *testing.T) {
+	withoutApps := harnessWorkspacePrompt(true, false)
+	if strings.Contains(withoutApps, "SourceWorkspace") || strings.Contains(withoutApps, "OwnedBySiblingProject") {
+		t.Fatalf("prompt without apps should not include monorepo guidance: %s", withoutApps)
+	}
+
+	withApps := harnessWorkspacePrompt(true, true)
+	for _, phrase := range []string{
+		"SourceWorkspace",
+		`scope: "workspace"`,
+		"includePaths",
+		"workflowFile",
+		"OwnedBySiblingProject",
+		"ownerProject",
+		"existingRepositoryRef",
+	} {
+		if !strings.Contains(withApps, phrase) {
+			t.Errorf("harnessWorkspacePrompt(true, true) missing %q", phrase)
+		}
+	}
+}
+
 func toolNames(list []tools.Tool) []string {
 	out := make([]string, 0, len(list))
 	for _, t := range list {

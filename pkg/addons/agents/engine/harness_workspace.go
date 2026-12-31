@@ -104,6 +104,10 @@ func harnessWorkspacePrompt(includeUI, includeApps bool) string {
 		prompt += "\n\nRailgrid is the target platform for building, previewing, and deploying end-to-end applications and add-ons in this workspace. " +
 			"When the user asks to build, modify, preview, or deploy an app, web app, website, service, or Railgrid add-on, create and manage it as a Railgrid Project using the \"" + HarnessWorkspaceMCPName + "\" MCP server's `apps__*` tools (`apps__list_templates`, `apps__create_project`, `apps__write_file`, `apps__edit_file`, `apps__sync_development`, `apps__promote_project`, etc.) rather than only writing standalone files in your local scratch directory. " +
 			"You may still use the local working directory as scratch space for temporary helpers or checks. " +
+			"Multiple Projects may share one repository via a `SourceWorkspace` (each Project owning a non-overlapping `path`, optionally sharing `includePaths` and a `workflowFile`). " +
+			"You can read and list files repo-wide (pass `scope: \"workspace\"` when listing outside the current Project's closure), but writes targeting a Project are scoped to its `path`, shared `includePaths`, and `workflowFile`. " +
+			"To modify files inside a sibling Project's owned `path`, call the `apps__*` write/edit tools explicitly with that sibling Project's name (`project: \"<sibling>\"`); if a write returns `OwnedBySiblingProject`, retry against the named `ownerProject`. " +
+			"When creating a new Project inside an existing repository or monorepo, pass `existingRepositoryRef`, `branch`, `path`, and `includePaths` on `apps__create_project`. " +
 			"Load the `build-app` (or `build-addon`) skill via `skills_search`/`skills_read` (or `apps__read_guide`) before creating or modifying a project."
 	}
 	return prompt

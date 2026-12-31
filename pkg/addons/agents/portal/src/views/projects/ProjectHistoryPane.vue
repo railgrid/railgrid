@@ -24,6 +24,11 @@ const error = ref('')
 const rawCommits = ref<ProjectCommit[]>([])
 const sourceRevision = ref(0)
 const repoRef = ref('')
+const configuredBranch = ref('')
+const repoPath = ref('.')
+const syncConflict = ref(false)
+const conflictPaths = ref<string[]>([])
+const pullRequestURL = ref('')
 
 let loadSerial = 0
 
@@ -40,7 +45,21 @@ const commits = computed(() => {
   })
 })
 
-const repoBranch = computed(() => commits.value[0]?.branch?.trim() || '')
+const repoBranch = computed(() => configuredBranch.value || commits.value[0]?.branch?.trim() || '')
+
+const trackingDescription = computed(() => {
+  if (!repoRef.value) return undefined
+  const branchPart = repoBranch.value ? ` (${repoBranch.value})` : ''
+  const pathPart = repoPath.value ? ` · ${repoPath.value}` : ''
+  return `Tracking ${repoRef.value}${branchPart}${pathPart}`
+})
+
+const syncConflictMessage = computed(() => {
+  const base = conflictPaths.value.length
+    ? `Auto-publish paused due to upstream conflicts in: ${conflictPaths.value.join(', ')}.`
+    : 'Auto-publish paused because the shared SourceWorkspace diverged from upstream.'
+  return pullRequestURL.value ? `${base} Review PR: ${pullRequestURL.value}` : base
+})
 
 function shortSHA(commit: ProjectCommit): string {
   const raw = (commit.shortSHA || commit.commitSHA || '').trim()
@@ -58,6 +77,11 @@ async function load(): Promise<void> {
     const view = await getProjectView(props.api.ctx, targetProject)
     if (serial !== loadSerial || props.projectName !== targetProject) return
     repoRef.value = view.repository?.ref ?? ''
+    configuredBranch.value = view.repository?.branch?.trim() || view.sourceWorkspace?.branch?.trim() || ''
+    repoPath.value = view.repository?.path?.trim() || '.'
+    syncConflict.value = Boolean(view.sourceWorkspace?.syncConflict)
+    conflictPaths.value = view.sourceWorkspace?.conflictPaths ?? []
+    pullRequestURL.value = view.sourceWorkspace?.pullRequestURL?.trim() || ''
     sourceRevision.value = view.sourceRevision ?? 0
     rawCommits.value = view.repository?.commits ?? []
     const commitsError = view.repository?.commitsError?.trim() ?? ''
@@ -79,9 +103,12 @@ async function restore(commit: ProjectCommit): Promise<void> {
   const targetProject = props.projectName
   const targetRev = sourceRevision.value
   if (!sha || !targetProject || restoringSHA.value) return
+  const scopeNote = repoPath.value && repoPath.value !== '.'
+    ? `Only files under ${repoPath.value}/ will be restored to commit ${sha.slice(0, 7)}. Sibling projects in the repository are not affected.`
+    : `Replace working workspace files in ${targetProject} (${repoPath.value || '.'}) with commit ${sha.slice(0, 7)}.`
   const ok = await confirmDialog({
     title: 'Restore project files?',
-    message: `Replace working workspace files in ${targetProject} with commit ${sha.slice(0, 7)}.`,
+    message: scopeNote,
     confirmLabel: 'Restore checkpoint',
     danger: true,
   })
@@ -108,6 +135,11 @@ watch(() => props.projectName, () => {
   rawCommits.value = []
   sourceRevision.value = 0
   repoRef.value = ''
+  configuredBranch.value = ''
+  repoPath.value = '.'
+  syncConflict.value = false
+  conflictPaths.value = []
+  pullRequestURL.value = ''
 })
 
 watch([() => props.projectName, () => props.active, () => props.refreshTick], ([name, active]) => {
@@ -134,6 +166,15 @@ watch([() => props.projectName, () => props.active, () => props.refreshTick], ([
     </template>
 
     <InlineNotification
+      v-if="syncConflict"
+      tone="warning"
+      title="SourceWorkspace sync conflict"
+      :message="syncConflictMessage"
+      action-label="Refresh"
+      @action="load"
+    />
+
+    <InlineNotification
       v-if="error"
       tone="warning"
       title="Commit history unavailable"
@@ -154,7 +195,7 @@ watch([() => props.projectName, () => props.active, () => props.refreshTick], ([
     <AgentsWorkbenchSection
       v-else
       :title="`Checkpoints (${commits.length})`"
-      :description="repoRef ? `Tracking ${repoRef}${repoBranch ? ` on ${repoBranch}` : ''}` : undefined"
+      :description="trackingDescription"
     >
       <ol class="agents-history-timeline">
         <li

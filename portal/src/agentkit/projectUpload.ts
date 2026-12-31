@@ -42,6 +42,8 @@ export interface ParsedGitHubRepo {
   owner: string
   repo: string
   fullName: string
+  branch?: string
+  path?: string
 }
 
 export interface UploadCandidate {
@@ -79,7 +81,9 @@ export interface EncodedProjectUploadFile {
 }
 
 /**
- * Parse an "owner/repo" slug or GitHub repository URL into normalized segments.
+ * Parse an "owner/repo" slug, GitHub repository URL, or monorepo tree URL
+ * ("https://github.com/owner/repo/tree/<branch>/<path>" or
+ * "owner/repo/tree/<branch>/<path>") into normalized segments.
  * Returns null if the string is not a valid GitHub repository reference.
  */
 export function parseGitHubRepoInput(raw: string): ParsedGitHubRepo | null {
@@ -88,17 +92,46 @@ export function parseGitHubRepoInput(raw: string): ParsedGitHubRepo | null {
   cleaned = cleaned
     .replace(/^https?:\/\/(?:www\.)?github\.com\//i, '')
     .replace(/^git@github\.com:/i, '')
+    .replace(/[?#].*$/, '')
     .replace(/\/+$/, '')
     .replace(/\.git$/i, '')
     .replace(/\/+$/, '')
   const parts = cleaned.split('/')
-  if (parts.length !== 2) return null
-  const [owner, repo] = parts
+  if (parts.length < 2) return null
+  const owner = parts[0]
+  const repo = parts[1]
   if (!owner || !repo) return null
   if (owner === '.' || owner === '..' || repo === '.' || repo === '..') return null
   if (owner.length > 100 || repo.length > 100) return null
   if (!REPO_SEGMENT_RE.test(owner) || !REPO_SEGMENT_RE.test(repo)) return null
-  return { owner, repo, fullName: `${owner}/${repo}` }
+  if (parts.length === 2) {
+    return { owner, repo, fullName: `${owner}/${repo}` }
+  }
+  if (parts[2] !== 'tree' || parts.length < 4) return null
+  const decodeSeg = (seg: string): string | null => {
+    try {
+      const decoded = decodeURIComponent(seg).trim()
+      if (!decoded || decoded === '.' || decoded === '..' || decoded.includes('/') || decoded.includes('\\')) return null
+      return decoded
+    } catch {
+      return null
+    }
+  }
+  const branch = decodeSeg(parts[3])
+  if (!branch) return null
+  const result: ParsedGitHubRepo = { owner, repo, fullName: `${owner}/${repo}`, branch }
+  if (parts.length > 4) {
+    const pathSegments: string[] = []
+    for (let i = 4; i < parts.length; i++) {
+      const seg = decodeSeg(parts[i])
+      if (!seg) return null
+      pathSegments.push(seg)
+    }
+    if (pathSegments.length > 0) {
+      result.path = pathSegments.join('/')
+    }
+  }
+  return result
 }
 
 /**

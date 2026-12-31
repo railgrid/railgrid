@@ -20,6 +20,7 @@ import {
   createProject,
   createProjectStream,
   deleteProject,
+  discoverMonorepo,
   getProjectThumbnail,
   getProjectView,
   listCodeConnections,
@@ -371,22 +372,27 @@ const importClient = computed<EdgeWorkspaceClient>(() => ({
   refreshEdges: async () => {},
   createHostedProject: async (input) => {
     const opts = typeof input === 'string' ? { displayName: input } : input
+    const body = {
+      ...(opts.displayName ? { displayName: opts.displayName } : {}),
+      ...(opts.templateName ? { templateName: opts.templateName } : {}),
+      ...(opts.existingRepositoryRef ? { existingRepositoryRef: opts.existingRepositoryRef } : {}),
+      ...(opts.branch ? { branch: opts.branch } : {}),
+      ...(opts.path ? { path: opts.path } : {}),
+      ...(opts.includePaths?.length ? { includePaths: opts.includePaths } : {}),
+      ...(opts.workflowFile ? { workflowFile: opts.workflowFile } : {}),
+      ...(opts.packagePrefix ? { packagePrefix: opts.packagePrefix } : {}),
+      ...(opts.publishMode ? { publishMode: opts.publishMode } : {}),
+      ...(opts.baseBranch ? { baseBranch: opts.baseBranch } : {}),
+      ...(opts.development ? { development: opts.development } : {}),
+    }
     const view = opts.onStatus
       ? await createProjectStream(
         props.api.ctx,
-        {
-          ...(opts.displayName ? { displayName: opts.displayName } : {}),
-          ...(opts.templateName ? { templateName: opts.templateName } : {}),
-          ...(opts.existingRepositoryRef ? { existingRepositoryRef: opts.existingRepositoryRef } : {}),
-        },
+        body,
         opts.onStatus,
         opts.signal,
       )
-      : await createProject(props.api.ctx, {
-        ...(opts.displayName ? { displayName: opts.displayName } : {}),
-        ...(opts.templateName ? { templateName: opts.templateName } : {}),
-        ...(opts.existingRepositoryRef ? { existingRepositoryRef: opts.existingRepositoryRef } : {}),
-      })
+      : await createProject(props.api.ctx, body)
     trackAddon(props.api.ctx, 'project_created', {
       kind: 'hosted',
       source: opts.existingRepositoryRef ? 'import' : (opts.templateName ? 'template' : 'prompt'),
@@ -396,6 +402,7 @@ const importClient = computed<EdgeWorkspaceClient>(() => ({
   listDevelopmentTemplates: () => listDevelopmentTemplates(props.api.ctx),
   setHostedProjectTemplate: (projectName, input) => setProjectTemplate(props.api.ctx, projectName, input),
   listImportRepositories: () => listImportRepositories(props.api.ctx),
+  discoverMonorepo: (input) => discoverMonorepo(props.api.ctx, input),
   listCodeConnections: () => listCodeConnections(props.api.ctx),
   registerExistingRepository: (input) => registerExistingRepository(props.api.ctx, input),
   uploadHostedProjectFiles: (projectName, files, opts) =>
