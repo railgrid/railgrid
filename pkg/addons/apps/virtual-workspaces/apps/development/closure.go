@@ -23,7 +23,9 @@ import (
 	"sort"
 	"strings"
 
+	appsv1alpha1 "github.com/railgrid/railgrid/pkg/addons/apps/apis/v1alpha1"
 	"github.com/railgrid/railgrid/pkg/addons/apps/utils/templateinfo"
+	"github.com/railgrid/railgrid/pkg/addons/apps/workspace"
 )
 
 const (
@@ -108,9 +110,9 @@ func effectiveAppDir(repoPath, componentWorkspacePath string) string {
 	return path.Join(rp, wp)
 }
 
-func runtimeConfigForComponent(cfg ClosureConfig, comp templateinfo.Component) *syncRuntimeConfig {
+func runtimeConfigForComponent(cfg ClosureConfig, comp templateinfo.Component, agentSupportsRuntimeConfig bool) *syncRuntimeConfig {
 	appDir := effectiveAppDir(cfg.Path, comp.WorkspacePath)
-	if !isMonorepoClosure(cfg) && !hasRuntimeOverrides(cfg) {
+	if !agentSupportsRuntimeConfig && !isMonorepoClosure(cfg) && !hasRuntimeOverrides(cfg) {
 		return nil
 	}
 	return &syncRuntimeConfig{
@@ -159,12 +161,24 @@ func detectRootManifests(files []syncFile) []string {
 }
 
 // matchClosureGlob matches pattern against target (both slash-separated,
-// repo-relative), supporting "**" spanning zero or more segments.
+// repo-relative), supporting "**" spanning zero or more segments and bare
+// directory prefixes (e.g. "packages/ui" matches "packages/ui/Button.tsx").
+// Empty patterns return false.
 func matchClosureGlob(pattern, target string) bool {
-	pattern = strings.TrimPrefix(path.Clean(strings.TrimSpace(pattern)), "./")
+	raw := strings.TrimSpace(pattern)
+	if raw == "" {
+		return false
+	}
+	pattern = strings.TrimPrefix(path.Clean(raw), "./")
 	target = strings.TrimPrefix(path.Clean(strings.TrimSpace(target)), "./")
-	if pattern == "" || pattern == "." {
-		return true
+	if pattern == "" {
+		return false
+	}
+	if pattern == "." {
+		return target == "." || target == ""
+	}
+	if !strings.ContainsAny(pattern, "*?[") {
+		return target == pattern || strings.HasPrefix(target, pattern+"/")
 	}
 	if !strings.Contains(pattern, "**") {
 		ok, err := path.Match(pattern, target)
@@ -356,9 +370,67 @@ func filesContainManifestWalkingUp(files []syncFile, startDir string, accepted [
 	}
 }
 
-// isClosureAffectedByChanges reports whether any path in changedPaths touches
+// ProjectClosureConfig builds the monorepo ClosureConfig and execution
+// overrides for p.
+func ProjectClosureConfig(p *appsv1alpha1.Project) ClosureConfig {
+	cfg := ClosureConfig{Path: "."}
+	if p == nil {
+		return cfg
+	}
+	if p.Spec.Repository != nil {
+		cfg.Path = normalizeClosurePath(p.Spec.Repository.Path)
+		cfg.IncludePaths = slices.Clone(p.Spec.Repository.IncludePaths)
+		cfg.WorkflowFile = strings.TrimSpace(p.Spec.Repository.WorkflowFile)
+	}
+	if p.Spec.Development != nil {
+		cfg.InstallCommand = strings.TrimSpace(p.Spec.Development.InstallCommand)
+		cfg.StartCommand = strings.TrimSpace(p.Spec.Development.StartCommand)
+		cfg.WatchPaths = slices.Clone(p.Spec.Development.WatchPaths)
+		cfg.StartAtRoot = startCommandTargetsRepoRoot(cfg.StartCommand, cfg.Path)
+	}
+	return cfg
+}
+
+// startCommandTargetsRepoRoot reports whether an explicit Project startCommand
+// override is written to run from the repo root (e.g. pnpm --filter, turbo, or
+// referencing the project path prefix) rather than inside <appDir>.
+func startCommandTargetsRepoRoot(cmd, repoPath string) bool {
+	if cmd == "" || repoPath == "" || repoPath == "." {
+		return false
+	}
+	if strings.Contains(cmd, "--filter") ||
+		strings.Contains(cmd, " -w ") ||
+		strings.Contains(cmd, "workspace ") ||
+		strings.HasPrefix(cmd, "turbo ") ||
+		strings.Contains(cmd, "./"+repoPath) ||
+		strings.Contains(cmd, repoPath+"/") {
+		return true
+	}
+	return false
+}
+
+func projectEffectiveAppDir(p *appsv1alpha1.Project, comp templateinfo.Component) string {
+	return effectiveAppDir(ProjectClosureConfig(p).Path, comp.WorkspacePath)
+}
+
+func toWorkspaceClosure(cfg ClosureConfig) workspace.ClosureSpec {
+	return workspace.ClosureSpec{
+		Path:          normalizeClosurePath(cfg.Path),
+		IncludePaths:  slices.Clone(cfg.IncludePaths),
+		WorkflowFile:  strings.TrimSpace(cfg.WorkflowFile),
+		RootManifests: slices.Clone(cfg.RootManifests),
+	}
+}
+
+// IsClosureAffectedByChanges reports whether any path in changedPaths touches
 // cfg's closure (used by the development controller to fan out shared
 // includePath / root-lockfile edits across all affected Projects).
+func IsClosureAffectedByChanges(changedPaths []string, cfg ClosureConfig, components map[string]templateinfo.Component) bool {
+	return isClosureAffectedByChanges(changedPaths, cfg, components)
+}
+
+// isClosureAffectedByChanges reports whether any path in changedPaths touches
+// cfg's closure.
 func isClosureAffectedByChanges(changedPaths []string, cfg ClosureConfig, components map[string]templateinfo.Component) bool {
 	for _, p := range changedPaths {
 		if len(components) == 0 {

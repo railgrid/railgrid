@@ -267,12 +267,24 @@ func isLockfileOrManifest(p string) bool {
 }
 
 // matchGlob matches pattern against target (both slash-separated,
-// workspace-relative). It supports "**" spanning zero or more path segments.
+// workspace-relative). It supports "**" spanning zero or more path segments
+// and treats bare directory paths (without glob metacharacters) as matching
+// the path itself or descendants beneath it.
 func matchGlob(pattern, target string) bool {
-	pattern = strings.TrimPrefix(path.Clean(strings.TrimSpace(pattern)), "./")
+	raw := strings.TrimSpace(pattern)
+	if raw == "" {
+		return false
+	}
+	pattern = strings.TrimPrefix(path.Clean(raw), "./")
 	target = strings.TrimPrefix(path.Clean(strings.TrimSpace(target)), "./")
-	if pattern == "" || pattern == "." {
+	if pattern == "" {
+		return false
+	}
+	if pattern == "." {
 		return target == "." || target == ""
+	}
+	if !strings.ContainsAny(pattern, "*?[") {
+		return target == pattern || strings.HasPrefix(target, pattern+"/")
 	}
 	if !strings.Contains(pattern, "**") {
 		ok, err := path.Match(pattern, target)
@@ -376,18 +388,23 @@ func matchReloadExecutions(rules []reloadRule, runtimeCfg sandboxRuntimeConfig, 
 
 	rootManifestChanged := false
 	appManifestChanged := false
+	otherManifestChanged := false
 	for _, p := range touched {
 		clean := path.Clean(strings.TrimSpace(p))
 		if isRootWorkspaceManifestOrLockfile(clean) {
 			rootManifestChanged = true
-		} else if appDir != "." && strings.HasPrefix(clean, appDir+"/") && isLockfileOrManifest(clean) {
-			appManifestChanged = true
+		} else if isLockfileOrManifest(clean) {
+			if appDir != "." && strings.HasPrefix(clean, appDir+"/") {
+				appManifestChanged = true
+			} else {
+				otherManifestChanged = true
+			}
 		}
 	}
 
 	installCmd := strings.TrimSpace(runtimeCfg.InstallCommand)
 	if installCmd != "" {
-		if rootManifestChanged {
+		if rootManifestChanged || otherManifestChanged {
 			add(installCmd, ".")
 		} else if appManifestChanged {
 			add(installCmd, appDir)

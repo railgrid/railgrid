@@ -878,6 +878,7 @@ func (s *agentServer) handleSync(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	configWillChange := hasRuntimeConfig && s.getRuntimeConfig().digest() != nextRuntimeCfg.digest()
 	authoritative := isDelta || req.SourceRevision != 0 || strings.TrimSpace(req.SourceDigest) != ""
 	if authoritative && (req.SourceRevision == 0 || strings.TrimSpace(req.SourceDigest) == "") {
 		http.Error(w, "sourceRevision and sourceDigest must be supplied together", http.StatusBadRequest)
@@ -927,16 +928,10 @@ func (s *agentServer) handleSync(w http.ResponseWriter, r *http.Request) {
 			targetDigest := normalizeSourceDigest(req.SourceDigest)
 			// Check idempotent retry first so a gateway 504 resend after a
 			// completed delta returns 200 OK instead of a baseline mismatch.
-			if found && req.SourceRevision == previous.SourceRevision && normalizeSourceDigest(previous.SourceDigest) == targetDigest &&
+			// Never short-circuit when runtimeConfig changed: a config-only
+			// update must apply the new config and restart the supervisor.
+			if found && !configWillChange && req.SourceRevision == previous.SourceRevision && normalizeSourceDigest(previous.SourceDigest) == targetDigest &&
 				len(previous.PendingReloadCommands) == 0 && !previous.PendingRestart && verifyWorkspaceManifest(root, previous) == nil {
-				if hasRuntimeConfig {
-					if err := writeCoordinatorRuntimeConfig(s.config.StateDir, nextRuntimeCfg); err != nil {
-						http.Error(w, "persist runtime config: "+err.Error(), http.StatusInternalServerError)
-						return
-					}
-					s.setRuntimeConfigLocked(nextRuntimeCfg)
-					_ = applyRuntimeConfig(r.Context(), s.runtime, nextRuntimeCfg)
-				}
 				writeJSON(w, http.StatusOK, syncResponse{Phase: "Synced", Mode: mode, SourceRevision: previous.SourceRevision, SourceDigest: previous.SourceDigest})
 				return
 			}
@@ -1014,15 +1009,7 @@ func (s *agentServer) handleSync(w http.ResponseWriter, r *http.Request) {
 				case req.SourceRevision == previous.SourceRevision && normalizeSourceDigest(previous.SourceDigest) != gotDigest:
 					http.Error(w, "workspace sync revision was already applied with a different digest", http.StatusConflict)
 					return
-				case req.SourceRevision == previous.SourceRevision && len(cleanDeletePaths) == 0 && len(previous.PendingReloadCommands) == 0 && !previous.PendingRestart && verifyWorkspaceManifest(root, previous) == nil:
-					if hasRuntimeConfig {
-						if err := writeCoordinatorRuntimeConfig(s.config.StateDir, nextRuntimeCfg); err != nil {
-							http.Error(w, "persist runtime config: "+err.Error(), http.StatusInternalServerError)
-							return
-						}
-						s.setRuntimeConfigLocked(nextRuntimeCfg)
-						_ = applyRuntimeConfig(r.Context(), s.runtime, nextRuntimeCfg)
-					}
+				case !configWillChange && req.SourceRevision == previous.SourceRevision && len(cleanDeletePaths) == 0 && len(previous.PendingReloadCommands) == 0 && !previous.PendingRestart && verifyWorkspaceManifest(root, previous) == nil:
 					writeJSON(w, http.StatusOK, syncResponse{Phase: "Synced", Mode: mode, SourceRevision: previous.SourceRevision, SourceDigest: previous.SourceDigest})
 					return
 				}

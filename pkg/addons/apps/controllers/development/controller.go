@@ -35,9 +35,11 @@ import (
 	"errors"
 	"fmt"
 	"sort"
+	"strings"
 	"time"
 
 	"k8s.io/apimachinery/pkg/api/equality"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	apimeta "k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -46,11 +48,14 @@ import (
 	"k8s.io/klog/v2"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/cluster"
 	"sigs.k8s.io/controller-runtime/pkg/controller"
+	"sigs.k8s.io/controller-runtime/pkg/handler"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 	mcbuilder "sigs.k8s.io/multicluster-runtime/pkg/builder"
 	mchandler "sigs.k8s.io/multicluster-runtime/pkg/handler"
 	mcmanager "sigs.k8s.io/multicluster-runtime/pkg/manager"
+	"sigs.k8s.io/multicluster-runtime/pkg/multicluster"
 	mcreconcile "sigs.k8s.io/multicluster-runtime/pkg/reconcile"
 
 	appsv1alpha1 "github.com/railgrid/railgrid/pkg/addons/apps/apis/v1alpha1"
@@ -111,7 +116,8 @@ func (r *Reconciler) SetupWithManager(mgr mcmanager.Manager) error {
 	b := mcbuilder.ControllerManagedBy(mgr).
 		Named("apps-development").
 		WithOptions(controller.TypedOptions[mcreconcile.Request]{MaxConcurrentReconciles: workers}).
-		For(&appsv1alpha1.Project{})
+		For(&appsv1alpha1.Project{}).
+		Watches(&appsv1alpha1.SourceWorkspace{}, projectsOfSourceWorkspace)
 	if !r.SkipInfraWatch {
 		b = b.Watches(instance, mchandler.EnqueueRequestsFromMapFunc(func(_ context.Context, obj client.Object) []reconcile.Request {
 			if owner := obj.GetLabels()[bindings.ProjectLabel]; owner != "" {
@@ -121,6 +127,69 @@ func (r *Reconciler) SetupWithManager(mgr mcmanager.Manager) error {
 		}))
 	}
 	return b.Complete(r)
+}
+
+// projectsOfSourceWorkspace maps a SourceWorkspace change to every Project
+// attached to it whose closure matches status.lastChangedPaths (or all
+// attached Projects when lastChangedPaths is empty). This guarantees shared
+// includePath / root-lockfile edits automatically re-sync every affected
+// Project's dev sandbox.
+func projectsOfSourceWorkspace(name multicluster.ClusterName, cl cluster.Cluster) handler.TypedEventHandler[client.Object, mcreconcile.Request] {
+	return mchandler.EnqueueRequestsFromMapFunc(func(ctx context.Context, obj client.Object) []reconcile.Request {
+		sw, ok := obj.(*appsv1alpha1.SourceWorkspace)
+		if !ok {
+			return nil
+		}
+		return projectsAffectedBySourceWorkspace(ctx, cl.GetClient(), sw)
+	})(name, cl)
+}
+
+func projectsAffectedBySourceWorkspace(ctx context.Context, c client.Reader, sw *appsv1alpha1.SourceWorkspace) []reconcile.Request {
+	if sw == nil || sw.Name == "" {
+		return nil
+	}
+	var projects appsv1alpha1.ProjectList
+	if err := c.List(ctx, &projects); err != nil {
+		klog.FromContext(ctx).Error(err, "listing Projects for SourceWorkspace", "sourceWorkspace", sw.Name)
+		return nil
+	}
+	attached := make(map[string]bool, len(sw.Status.AttachedProjects))
+	for _, name := range sw.Status.AttachedProjects {
+		attached[strings.TrimSpace(name)] = true
+	}
+	var out []reconcile.Request
+	for i := range projects.Items {
+		p := &projects.Items[i]
+		if !p.DeletionTimestamp.IsZero() || p.Spec.Template == nil || p.Spec.Template.Name == "" {
+			continue
+		}
+		if !projectMatchesSourceWorkspace(p, sw, attached) {
+			continue
+		}
+		if len(sw.Status.LastChangedPaths) > 0 {
+			cfg := devsandbox.ProjectClosureConfig(p)
+			if !devsandbox.IsClosureAffectedByChanges(sw.Status.LastChangedPaths, cfg, nil) {
+				continue
+			}
+		}
+		out = append(out, reconcile.Request{NamespacedName: types.NamespacedName{Name: p.Name}})
+	}
+	return out
+}
+
+func projectMatchesSourceWorkspace(p *appsv1alpha1.Project, sw *appsv1alpha1.SourceWorkspace, attached map[string]bool) bool {
+	if strings.TrimSpace(p.Spec.SourceWorkspaceRef) == sw.Name {
+		return true
+	}
+	if attached[p.Name] {
+		return true
+	}
+	if p.Spec.Repository != nil && strings.TrimSpace(p.Spec.Repository.RepositoryRef) != "" {
+		if appsv1alpha1.SourceWorkspaceName(p.Spec.Repository.RepositoryRef, p.Spec.Repository.Branch) == sw.Name {
+			return true
+		}
+	}
+	return false
 }
 
 // Reconcile syncs one Project's working copy into its sandbox when it does
@@ -145,6 +214,16 @@ func (r *Reconciler) Reconcile(ctx context.Context, req mcreconcile.Request) (ct
 	revision := int64(0)
 	if p.Status.Workspace != nil {
 		revision = p.Status.Workspace.SourceRevision
+	}
+	if swRef := strings.TrimSpace(p.Spec.SourceWorkspaceRef); swRef != "" {
+		sw := &appsv1alpha1.SourceWorkspace{}
+		if err := c.Get(ctx, types.NamespacedName{Name: swRef}, sw); err == nil {
+			if sw.Status.SourceRevision > revision {
+				revision = sw.Status.SourceRevision
+			}
+		} else if !apierrors.IsNotFound(err) {
+			return ctrl.Result{}, fmt.Errorf("reading SourceWorkspace %s: %w", swRef, err)
+		}
 	}
 	if revision == 0 {
 		// A working copy never written has nothing to sync.

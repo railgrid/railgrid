@@ -314,3 +314,90 @@ func TestReconcileTellsNoSandboxFromAFailedRead(t *testing.T) {
 		t.Error("a failed read was not retried")
 	}
 }
+
+func TestSourceWorkspaceFanOutAndRevisionAdvance(t *testing.T) {
+	web := newProject(t, 2)
+	web.Name = "web"
+	web.UID = "uid-web"
+	web.Spec.SourceWorkspaceRef = "sws-mono-main"
+	web.Spec.Repository = &appsv1alpha1.ProjectRepositoryBinding{
+		RepositoryRef: "mono",
+		Branch:        "main",
+		Path:          "apps/web",
+		IncludePaths:  []string{"packages/ui/**"},
+	}
+
+	admin := newProject(t, 2)
+	admin.Name = "admin"
+	admin.UID = "uid-admin"
+	admin.Spec.SourceWorkspaceRef = "sws-mono-main"
+	admin.Spec.Repository = &appsv1alpha1.ProjectRepositoryBinding{
+		RepositoryRef: "mono",
+		Branch:        "main",
+		Path:          "apps/admin",
+		IncludePaths:  []string{"packages/ui/**"},
+	}
+
+	api := newProject(t, 2)
+	api.Name = "api"
+	api.UID = "uid-api"
+	api.Spec.SourceWorkspaceRef = "sws-mono-main"
+	api.Spec.Repository = &appsv1alpha1.ProjectRepositoryBinding{
+		RepositoryRef: "mono",
+		Branch:        "main",
+		Path:          "apps/api",
+	}
+
+	sw := &appsv1alpha1.SourceWorkspace{
+		ObjectMeta: metav1.ObjectMeta{Name: "sws-mono-main", UID: "sws-uid-1"},
+		Spec:       appsv1alpha1.SourceWorkspaceSpec{RepositoryRef: "mono", Branch: "main"},
+		Status: appsv1alpha1.SourceWorkspaceStatus{
+			SourceRevision:   5,
+			AttachedProjects: []string{"web", "admin", "api"},
+			LastChangedPaths: []string{"packages/ui/src/Button.tsx"},
+		},
+	}
+
+	w, _, _ := setup(t, web, admin, api, sw, template(), instance("inst-1"))
+	reqs := projectsAffectedBySourceWorkspace(t.Context(), w.client, sw)
+	var got []string
+	for _, r := range reqs {
+		got = append(got, r.Name)
+	}
+	if len(got) != 2 || (got[0] != "web" && got[1] != "web") || (got[0] != "admin" && got[1] != "admin") {
+		t.Fatalf("shared includePath fan-out got %v, want [web admin]", got)
+	}
+
+	// Root lockfile affects ALL attached projects (including api).
+	sw.Status.LastChangedPaths = []string{"pnpm-lock.yaml"}
+	reqs = projectsAffectedBySourceWorkspace(t.Context(), w.client, sw)
+	if len(reqs) != 3 {
+		t.Fatalf("root lockfile fan-out got %d projects, want 3", len(reqs))
+	}
+
+	// Subpath-only edit in apps/web affects only web.
+	sw.Status.LastChangedPaths = []string{"apps/web/src/App.tsx"}
+	reqs = projectsAffectedBySourceWorkspace(t.Context(), w.client, sw)
+	if len(reqs) != 1 || reqs[0].Name != "web" {
+		t.Fatalf("apps/web fan-out got %+v, want [web]", reqs)
+	}
+
+	// Reconcile picks up SourceWorkspace.Status.SourceRevision even when
+	// Project.Status.Workspace.SourceRevision is unchanged.
+	web.Status.Development = &appsv1alpha1.ProjectDevelopmentStatus{Instance: "shop-dev", InstanceUID: "inst-1", SyncedRevision: 2}
+	w2, s2, r2 := setup(t, web, sw, template(), instance("inst-1"))
+	s2.answer = devsandbox.Synced{Revision: 5, Instance: "shop-dev", InstanceUID: "inst-1"}
+	if _, err := r2.Reconcile(t.Context(), mcreconcile.Request{ClusterName: testCluster, Request: reconcile.Request{NamespacedName: types.NamespacedName{Name: "web"}}}); err != nil {
+		t.Fatal(err)
+	}
+	if s2.calls != 1 {
+		t.Fatalf("expected Reconcile to sync on SourceWorkspace revision advance, got %d calls", s2.calls)
+	}
+	updated := &appsv1alpha1.Project{}
+	if err := w2.client.Get(t.Context(), types.NamespacedName{Name: "web"}, updated); err != nil {
+		t.Fatal(err)
+	}
+	if updated.Status.Development.SyncedRevision != 5 {
+		t.Fatalf("expected SyncedRevision=5, got %d", updated.Status.Development.SyncedRevision)
+	}
+}

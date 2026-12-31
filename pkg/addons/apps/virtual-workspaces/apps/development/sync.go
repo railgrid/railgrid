@@ -246,6 +246,7 @@ func (s *server) sync(ctx context.Context, reader client.Reader, rt sandbox, sco
 		}
 	}
 	p = current
+	closureCfg := ProjectClosureConfig(p)
 
 	var (
 		origin                SourceChange
@@ -259,9 +260,12 @@ func (s *server) sync(ctx context.Context, reader client.Reader, rt sandbox, sco
 		if err != nil {
 			return nil, 0, err
 		}
-		binaryComponents = s.binaryComponents(ctx, rt, scope, target, snap.BinaryPaths)
-		routedText := routeFiles(snap.Files, target.Components)
-		routedBinaryPaths := routeFiles(pathEntries(snap.BinaryPaths), target.Components)
+		if isMonorepoClosure(closureCfg) {
+			closureCfg.RootManifests = detectRootManifests(snap.Files)
+		}
+		binaryComponents = s.binaryComponentsForClosure(ctx, rt, scope, target, snap.BinaryPaths, closureCfg)
+		routedText := routeClosureFiles(snap.Files, target.Components, closureCfg)
+		routedBinaryPaths := routeClosureFiles(pathEntries(snap.BinaryPaths), target.Components, closureCfg)
 		overBoundsByComponent = map[string][]string{}
 		eligibleSet := map[string]struct{}{}
 		for _, component := range target.sortedComponents() {
@@ -272,7 +276,10 @@ func (s *server) sync(ctx context.Context, reader client.Reader, rt sandbox, sco
 			candidates := make([]binaryCandidate, 0, len(routedBinaryPaths[component]))
 			fullPaths := make(map[string]string, len(routedBinaryPaths[component]))
 			for _, binary := range routedBinaryPaths[component] {
-				fullPath := path.Join(componentInfo.WorkspacePath, binary.Path)
+				fullPath := binary.Path
+				if !isMonorepoClosure(closureCfg) {
+					fullPath = path.Join(componentInfo.WorkspacePath, binary.Path)
+				}
 				size, ok := snap.BinarySizes[fullPath]
 				if !ok {
 					continue
@@ -329,14 +336,19 @@ func (s *server) sync(ctx context.Context, reader client.Reader, rt sandbox, sco
 	if err := validateInstance(ctx, reader, target); err != nil {
 		return nil, 0, err
 	}
+	instUID := ""
+	if inst, instErr := readInstance(ctx, reader, target); instErr == nil {
+		instUID = string(inst.GetUID())
+	}
 
-	// Each component gets the files under its directory, the prefix
-	// stripped; files outside every component (a README) go nowhere.
-	routed := routeFiles(snap.Files, target.Components)
-	routedBinaries := routeFiles(snap.BinaryFiles, target.Components)
-	routedBinaryPaths := routeFiles(pathEntries(snap.BinaryPaths), target.Components)
-	routedOversized := routeFiles(pathEntries(snap.OversizedPaths), target.Components)
-	routedDeleted := routeDeletedPaths(snap.DeletedPaths, target.Components)
+	// Route files using repo-relative closure layout for monorepo projects,
+	// preserving legacy prefix-stripping behavior when path=="." and no
+	// includePaths/rootManifests exist.
+	routed := routeClosureFiles(snap.Files, target.Components, closureCfg)
+	routedBinaries := routeClosureFiles(snap.BinaryFiles, target.Components, closureCfg)
+	routedBinaryPaths := routeClosureFiles(pathEntries(snap.BinaryPaths), target.Components, closureCfg)
+	routedOversized := routeClosureFiles(pathEntries(snap.OversizedPaths), target.Components, closureCfg)
+	routedDeleted := routeClosureDeletedPaths(snap.DeletedPaths, target.Components, closureCfg)
 	// A working copy whose files are all outside every component would
 	// "succeed" and ship nothing: the app never starts and nothing says why.
 	if len(snap.Files) > 0 && countRouted(routed) == 0 {
@@ -344,8 +356,23 @@ func (s *server) sync(ctx context.Context, reader client.Reader, rt sandbox, sco
 			"none of the %d workspace files are under a development component directory (%s); application source must live under those directories to reach the development sandbox",
 			len(snap.Files), target.componentWorkspacePathSummary())}
 	}
-	if err := validateToolchains(routed, target.Components); err != nil {
+	if err := validateToolchainsForClosure(routed, target.Components, closureCfg); err != nil {
 		return nil, 0, err
+	}
+	closureTree, hasClosureTree := s.opts.SourceTree.(ClosureSourceTree)
+	swName := strings.TrimSpace(p.Spec.SourceWorkspaceRef)
+	canTryDelta := hasClosureTree && swName != "" &&
+		p.Status.Development != nil &&
+		instUID != "" &&
+		p.Status.Development.InstanceUID == instUID &&
+		p.Status.Development.SyncedRevision > 0
+	var swScope workspace.SourceWorkspaceScope
+	if canTryDelta {
+		swScope = workspace.SourceWorkspaceScope{Cluster: scope.Cluster, Name: swName}
+		sw := &appsv1alpha1.SourceWorkspace{}
+		if getErr := reader.Get(ctx, client.ObjectKey{Name: swName}, sw); getErr == nil {
+			swScope.UID = string(sw.UID)
+		}
 	}
 	results := map[string]json.RawMessage{}
 	var applied []string
@@ -364,17 +391,80 @@ func (s *server) sync(ctx context.Context, reader client.Reader, rt sandbox, sco
 			overBounds,
 			binaryComponents[component])
 		digest := syncDigest(files)
-		request := syncRequest{
-			Files:        files,
-			DeletedPaths: routedDeleted[component],
-			Restart:      "auto",
+		targetRef := ref{Name: target.ResourceName, Component: component}
+		var (
+			caps   agentCapabilities
+			capsOK bool
+		)
+		if canTryDelta || p.Status.Development != nil || isMonorepoClosure(closureCfg) || hasRuntimeOverrides(closureCfg) {
+			caps, capsOK = s.readAgentCapabilities(ctx, rt, scope, targetRef)
+		}
+		agentSupportsRuntimeCfg := capsOK && (caps.Delta || caps.ConfigDigest != "")
+		rtCfg := runtimeConfigForComponent(closureCfg, target.Components[component], agentSupportsRuntimeCfg)
+		fullReq := syncRequest{
+			Files:         files,
+			DeletedPaths:  routedDeleted[component],
+			Restart:       "auto",
+			RuntimeConfig: rtCfg,
+		}
+		if rtCfg != nil {
+			fullReq.Mode = syncModeFull
 		}
 		if len(skipped) > 0 {
-			request.ExplicitSourceDigest = digest
+			fullReq.ExplicitSourceDigest = digest
 		} else {
-			request.SourceDigest = digest
+			fullReq.SourceDigest = digest
 		}
-		body, err := s.postComponentSync(ctx, rt, offsets, ref{Name: target.ResourceName, Component: component}, snap.SourceRevision, request)
+		var (
+			body []byte
+			sent bool
+		)
+		if canTryDelta && capsOK && caps.Delta && caps.SourceRevision > 0 && caps.SourceDigest != "" {
+			wsClosure := toWorkspaceClosure(closureCfg)
+			delta, deltaErr := closureTree.ReadClosureDelta(ctx, scope, swScope, uint64(p.Status.Development.SyncedRevision), "", wsClosure)
+			if deltaErr == nil && !delta.FullRequired {
+				binaryByPath := make(map[string]syncFile, len(routedBinaries[component]))
+				for _, bf := range routedBinaries[component] {
+					binaryByPath[bf.Path] = bf
+				}
+				skippedSet := make(map[string]bool, len(skipped))
+				for _, sf := range skipped {
+					skippedSet[sf.Path] = true
+				}
+				deltaFiles := make([]syncFile, 0, len(delta.Changed))
+				for _, cf := range delta.Changed {
+					if skippedSet[cf.Path] {
+						continue
+					}
+					if bf, isBin := binaryByPath[cf.Path]; isBin {
+						deltaFiles = append(deltaFiles, bf)
+						continue
+					}
+					deltaFiles = append(deltaFiles, syncFile{Path: cf.Path, Content: cf.Content})
+				}
+				deltaDeleted := append([]string(nil), delta.Deleted...)
+				sort.Strings(deltaDeleted)
+				deltaReq := syncRequest{
+					Mode:          syncModeDelta,
+					BaseRevision:  caps.SourceRevision,
+					BaseDigest:    caps.SourceDigest,
+					Files:         deltaFiles,
+					DeletedPaths:  deltaDeleted,
+					Restart:       "auto",
+					RuntimeConfig: rtCfg,
+				}
+				if len(skipped) > 0 {
+					deltaReq.ExplicitSourceDigest = digest
+				} else {
+					deltaReq.SourceDigest = digest
+				}
+				body, err = s.postComponentSyncWithFallback(ctx, rt, offsets, targetRef, snap.SourceRevision, deltaReq, &fullReq)
+				sent = true
+			}
+		}
+		if !sent {
+			body, err = s.postComponentSync(ctx, rt, offsets, targetRef, snap.SourceRevision, fullReq)
+		}
 		if err != nil {
 			if len(applied) > 0 {
 				return nil, 0, &partialError{AppliedComponents: applied, Stage: "sync component " + component, Err: err}
@@ -874,6 +964,26 @@ func syncDigest(files []syncFile) string {
 		_, _ = hash.Write([]byte{0})
 	}
 	return hex.EncodeToString(hash.Sum(nil))
+}
+
+func (s *server) binaryComponentsForClosure(ctx context.Context, rt sandbox, scope Scope, target Target, binaryPaths []string, cfg ClosureConfig) map[string]bool {
+	if len(binaryPaths) == 0 {
+		return nil
+	}
+	routed := routeClosureFiles(pathEntries(binaryPaths), target.Components, cfg)
+	out := map[string]bool{}
+	for _, component := range target.sortedComponents() {
+		if len(routed[component]) == 0 {
+			continue
+		}
+		r := ref{Name: target.ResourceName, Component: component}
+		if s.agentTakesBase64(ctx, rt, scope, r) {
+			out[component] = true
+			continue
+		}
+		s.noteBinariesSkipped(ctx, scope, r, len(routed[component]))
+	}
+	return out
 }
 
 // binaryComponents is the components that get a binary and whose agent takes

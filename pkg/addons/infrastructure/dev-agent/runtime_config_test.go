@@ -46,6 +46,9 @@ func TestMatchGlobAndReloadExecutions(t *testing.T) {
 		{"apps/web/package.json", "apps/web/package.json", true},
 		{"apps/web/package.json", "apps/api/package.json", false},
 		{"packages/**/**/foo.ts", "packages/a/b/foo.ts", true},
+		{"packages/ui", "packages/ui/Button.tsx", true},
+		{"packages/ui", "packages/ui-kit/Button.tsx", false},
+		{"", "packages/ui/Button.tsx", false},
 	} {
 		if got := matchGlob(tc.pattern, tc.target); got != tc.want {
 			t.Errorf("matchGlob(%q, %q) = %v, want %v", tc.pattern, tc.target, got, tc.want)
@@ -68,6 +71,12 @@ func TestMatchGlobAndReloadExecutions(t *testing.T) {
 	}
 	if !slices.Equal(items, want) {
 		t.Fatalf("matchReloadExecutions = %+v, want %+v", items, want)
+	}
+
+	// Shared package manifest change (outside appDir) also triggers root installCommand.
+	items = matchReloadExecutions(rules, rtCfg, []string{"packages/ui/package.json"})
+	if !slices.Equal(items, []reloadExecution{{Command: "pnpm install --frozen-lockfile", Dir: "."}}) {
+		t.Fatalf("shared package manifest rule = %+v, want root installCommand", items)
 	}
 
 	// Without an override, a root lockfile runs the template rule at "." and
@@ -340,6 +349,29 @@ func TestHandleSyncDeltaAndResyncRequired(t *testing.T) {
 	rt.mu.Lock()
 	if len(rt.reloads) != 0 || rt.restarts != 1 {
 		t.Fatalf("expected restart without reload for watchPath edit, got reloads=%+v restarts=%d", rt.reloads, rt.restarts)
+	}
+	rt.restarts = 0
+	rt.mu.Unlock()
+
+	// 7. Config-only update with identical (sourceRevision, sourceDigest) must
+	// NOT short-circuit; it must apply the new config and restart the supervisor.
+	w = post(syncRequest{
+		Mode:           syncModeFull,
+		SourceRevision: 3,
+		SourceDigest:   v3Digest,
+		Files:          v3Files,
+		RuntimeConfig: &sandboxRuntimeConfig{
+			AppDir:       "apps/web",
+			StartCommand: "vite --port 5173",
+		},
+		Restart: "auto",
+	})
+	if w.Code != http.StatusOK {
+		t.Fatalf("config-only sync failed: %d: %s", w.Code, w.Body.String())
+	}
+	rt.mu.Lock()
+	if rt.restarts != 1 || rt.appliedCfg.StartCommand != "vite --port 5173" {
+		t.Fatalf("expected config-only restart with new StartCommand, got restarts=%d cfg=%+v", rt.restarts, rt.appliedCfg)
 	}
 	rt.mu.Unlock()
 }
