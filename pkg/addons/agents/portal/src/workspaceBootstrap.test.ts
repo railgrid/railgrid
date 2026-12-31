@@ -184,14 +184,14 @@ describe('workspaceBootstrap', () => {
   it('picks smart AI setup action based on whether a chat provider already exists', () => {
     const empty = makeStore({ providers: [], models: [] })
     expect(hasChatModelProvider(empty)).toBe(false)
-    expect(aiModelSetupAction(empty)).toEqual({ path: 'create/provider', label: 'Connect a model provider' })
+    expect(aiModelSetupAction(empty)).toEqual({ path: 'create/provider', label: 'Connect provider' })
 
     const harnessOnly = makeStore({
       providers: [{ metadata: { name: 'claude-code' }, spec: { type: 'claude-code' } }],
       models: [],
     })
     expect(hasChatModelProvider(harnessOnly)).toBe(false)
-    expect(aiModelSetupAction(harnessOnly)).toEqual({ path: 'create/provider', label: 'Connect a model provider' })
+    expect(aiModelSetupAction(harnessOnly)).toEqual({ path: 'create/provider', label: 'Connect provider' })
 
     const withProvider = makeStore({
       providers: [{ metadata: { name: 'anthropic' }, spec: { type: 'anthropic' } }],

@@ -128,7 +128,10 @@ export interface WorkspaceModelItem {
 
 export interface WorkspaceModelProviderItem {
   metadata: { name: string }
-  spec?: { type?: string }
+  spec?: { type?: string; baseURL?: string }
+  status?: {
+    conditions?: Array<{ type?: string; status?: string }>
+  }
 }
 
 export interface WorkspaceEdgeItem {

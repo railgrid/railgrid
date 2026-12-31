@@ -69,6 +69,15 @@ new Function('module', 'exports', ts.transpileModule(modelReadinessSource, {
   compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 },
 }).outputText)(modelReadinessMod, modelReadinessMod.exports)
 const { modelUnreadyMessage } = modelReadinessMod.exports
+const noModelsSetupSource = readFileSync(new URL('../agentkit/noModelsSetup.ts', import.meta.url), 'utf8')
+const noModelsSetupMod = { exports: {} }
+new Function('module', 'exports', 'require', ts.transpileModule(noModelsSetupSource, {
+  compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 },
+}).outputText)(noModelsSetupMod, noModelsSetupMod.exports, id => {
+  if (id === './modelBrand') return modelBrandMod.exports
+  throw new Error(`Unexpected require in noModelsSetup.ts: ${id}`)
+})
+const { isModelProviderReady, resolveNoModelsSetup, summarizeChatProviders } = noModelsSetupMod.exports
 const attachmentTransportSource = readFileSync(new URL('../agentkit/attachmentTransport.ts', import.meta.url), 'utf8')
 const attachmentTransportMod = { exports: {} }
 new Function('module', 'exports', ts.transpileModule(attachmentTransportSource, {
@@ -286,7 +295,7 @@ function mountComposer(options = {}) {
     'ArrowRight', 'ArrowUpRight', 'Bot', 'Boxes', 'FileText', 'GitBranch', 'Network', 'PanelsTopLeft', 'Presentation', 'Table', 'Terminal', 'X',
     'AIComposer', 'AIPrimaryAction', 'AIConversationComposer', 'AIAgentModelMenu', 'EdgeWorkspaceTray',
     'createClusterEdgeWorkspaceClient', 'edgeFolderCatalogForEdge', 'loadEdgeWorkspaceDefault', 'localProjectCatalogForEdges', 'saveEdgeWorkspaceDefault', 'stripTransientWorkspaceFields',
-    'selectWorkspaceActions', 'AINoModelsSetupCard', 'AIWelcomeCanvas', 'DashboardHomeEmptyState',
+    'selectWorkspaceActions', 'AINoModelsSetupCard', 'resolveNoModelsSetup', 'summarizeChatProviders', 'AIWelcomeCanvas', 'DashboardHomeEmptyState',
     'welcomeFirstName', 'welcomeGreeting',
     'createAgentAttachmentTransport', 'draftCommandIDs', 'draftReceipts', 'newSessionID', 'normalizeAgentKitCommandID',
     'detectAIModelBrand', 'harnessLabelForName', 'isHarnessProviderType', 'providerTypeForHarness', 'loadAgentModelPreference', 'saveAgentModelPreference', 'modelUnreadyMessage',
@@ -295,13 +304,13 @@ function mountComposer(options = {}) {
     'authFetch', 'isPlainClick', 'coreAddonScript', 'loadAddonScript', 'chatHandoffKey', 'offerChatHandoff', 'ensureWorkspaceAgent',
     'useScopedNavigation', 'AGENTS_ADDON', 'preferredOverlayAgentName', 'useAgentsOverlayStore', 'useAddonsStore', 'useAuthStore',
     `${composerSFC.compiled}
-    return { greeting, userName, actions, hasPausedSideChat, pausedSessionLabel, draft, contentParts, selectedSkills, enabledSkills, composerCommands, skillsAvailable, attachmentsSupported, pendingSessionID, attachmentsPending, homeAttachmentOwnerKey, homeAttachmentsAvailable, homeAttachmentsUnavailableLabel, homeAttachmentsUnavailableReason, homeAttachmentTransport, draftAttachments, homeAgentChoices, homeMenuModels, pickerModels, showModelReasoningPicker, showHomeUnifiedMenu, selectedModelID, selectHomeAgent, selectHomeModel, selectHomeModelAndEffort, openConfigureAgent, homeActiveProviderName, homeUsageProviderNames, homeProviderUsage, loadHomeProviderUsage, activeEdgeCatalog, workspaceLocalProjects, hasConnectedEdge, connectEdgePath, openConnectEdge, homeHostedProjects, showHomeWorkspaceTray, homeEdgeWorkspaceClient, pendingHostedProject, pendingEdgeWorkspace, updateHomeEdgeWorkspace, selectHomeHostedProject, selectHomeLocalProjectOnEdge, modelsSettled, homeMenuPending, workspaceChatModels, hasChatModelProvider, availableHarnessAgent, showNoModelsSetup, noModelsSetupAction, createHarnessAgentPath, input, canSend, send, handleComposerInvokeCommand, openManageSkills, onActionClick, resumeSideChat, dismissSideChat }`,
+    return { greeting, userName, actions, hasPausedSideChat, pausedSessionLabel, draft, contentParts, selectedSkills, enabledSkills, composerCommands, skillsAvailable, attachmentsSupported, pendingSessionID, attachmentsPending, homeAttachmentOwnerKey, homeAttachmentsAvailable, homeAttachmentsUnavailableLabel, homeAttachmentsUnavailableReason, homeAttachmentTransport, draftAttachments, homeAgentChoices, homeMenuModels, pickerModels, showModelReasoningPicker, showHomeUnifiedMenu, selectedModelID, selectHomeAgent, selectHomeModel, selectHomeModelAndEffort, openConfigureAgent, homeActiveProviderName, homeUsageProviderNames, homeProviderUsage, loadHomeProviderUsage, activeEdgeCatalog, workspaceLocalProjects, hasConnectedEdge, connectEdgePath, openConnectEdge, homeHostedProjects, showHomeWorkspaceTray, homeEdgeWorkspaceClient, pendingHostedProject, pendingEdgeWorkspace, updateHomeEdgeWorkspace, selectHomeHostedProject, selectHomeLocalProjectOnEdge, modelsSettled, homeMenuPending, workspaceChatModels, chatProviderSummary, showModelsPending, availableHarnessAgent, showNoModelsSetup, noModelsSetupAction, createHarnessAgentPath, input, canSend, send, handleComposerInvokeCommand, openManageSkills, onActionClick, resumeSideChat, dismissSideChat }`,
   )(
     computed, ref, shallowRef, watch, () => ({ push: async to => { pushed.push(to) } }),
     {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {},
     {}, {}, {}, {}, {},
     createClusterEdgeWorkspaceClient, edgeFolderCatalogForEdge, loadEdgeWorkspaceDefault, localProjectCatalogForEdges, saveEdgeWorkspaceDefault, stripTransientWorkspaceFields,
-    selectWorkspaceActions, {}, {}, {},
+    selectWorkspaceActions, {}, resolveNoModelsSetup, summarizeChatProviders, {}, {},
     welcomeFirstName, welcomeGreeting,
     createAgentAttachmentTransport, draftCommandIDs, draftReceipts, newSessionID, normalizeAgentKitCommandID,
     detectAIModelBrand, harnessLabelForName, isHarnessProviderType, providerTypeForHarness, loadAgentModelPreference, saveAgentModelPreference, modelUnreadyMessage,
@@ -545,7 +554,10 @@ test('Home DashboardAgentComposer shows smart AI setup card when 0 chat models e
   assert.match(composerSFC.template, /<AINoModelsSetupCard/)
   assert.match(composerSFC.template, /data-home-no-models/)
   assert.match(composerSFC.template, /:setup-mode="showNoModelsSetup"/)
-  assert.match(composerSFC.template, /v-if="showNoModelsSetup"[\s\S]*?<form v-else/)
+  assert.match(composerSFC.template, /v-if="showNoModelsSetup"[\s\S]*?v-else-if="showModelsPending"[\s\S]*?<form v-else/)
+  assert.match(composerSFC.template, /create an edge CLI agent/)
+  assert.match(composerSFC.template, /data-home-models-pending[\s\S]*?role="status"[\s\S]*?aria-label="Loading workspace models"/)
+  assert.doesNotMatch(composerSFC.template, /:badge="noModelsSetupAction\.badge"/)
 
   // 0 providers -> create/provider
   const zeroProviders = mountComposer({
@@ -555,23 +567,66 @@ test('Home DashboardAgentComposer shows smart AI setup card when 0 chat models e
   })
   await new Promise(resolve => setTimeout(resolve, 10))
   assert.equal(zeroProviders.modelsSettled.value, true)
-  assert.equal(zeroProviders.hasChatModelProvider.value, false)
+  assert.equal(zeroProviders.chatProviderSummary.value.hasChatProvider, false)
+  assert.equal(zeroProviders.chatProviderSummary.value.hasReadyChatProvider, false)
+  assert.equal(zeroProviders.showModelsPending.value, false)
   assert.equal(zeroProviders.showNoModelsSetup.value, true)
-  assert.equal(zeroProviders.noModelsSetupAction.value.ctaLabel, 'Connect a model provider')
+  assert.equal(zeroProviders.noModelsSetupAction.value.ctaLabel, 'Connect provider')
+  assert.equal(zeroProviders.noModelsSetupAction.value.providerState, 'none')
+  assert.equal(zeroProviders.noModelsSetupAction.value.statusText, 'No provider connected')
+  assert.equal(zeroProviders.noModelsSetupAction.value.placeholder, 'Connect a model provider to start chatting…')
   assert.equal(zeroProviders.noModelsSetupAction.value.to, '/org-1/ws-1/addons/ai/create/provider')
   assert.equal(zeroProviders.createHarnessAgentPath.value, '/org-1/ws-1/addons/agents/create/agent')
 
-  // Chat provider exists, 0 models -> create/model
+  // Unready saved provider must NOT claim the connection is ready
+  const unreadyProvider = mountComposer({
+    initialAgents: [{ name: 'ops-bot', displayName: 'Ops Bot', runtimeType: 'Model' }],
+    modelsList: [],
+    providersList: [{ metadata: { name: 'openai' }, spec: { type: 'openai' }, status: { conditions: [{ type: 'Ready', status: 'False' }] } }],
+  })
+  await new Promise(resolve => setTimeout(resolve, 10))
+  assert.equal(unreadyProvider.chatProviderSummary.value.hasChatProvider, true)
+  assert.equal(unreadyProvider.chatProviderSummary.value.hasReadyChatProvider, false)
+  assert.equal(unreadyProvider.noModelsSetupAction.value.providerState, 'unready')
+  assert.equal(unreadyProvider.noModelsSetupAction.value.providerLabel, 'OpenAI')
+  assert.equal(unreadyProvider.noModelsSetupAction.value.providerBrand, 'openai')
+  assert.equal(unreadyProvider.noModelsSetupAction.value.statusText, 'Not ready · 0 models')
+  assert.match(unreadyProvider.noModelsSetupAction.value.placeholder, /OpenAI/)
+  assert.match(unreadyProvider.noModelsSetupAction.value.placeholder, /Ops Bot/)
+  assert.doesNotMatch(unreadyProvider.noModelsSetupAction.value.statusText, /^Ready/)
+
+  // Ready chat provider exists, 0 models -> create/model with ready copy
   const providerNoModels = mountComposer({
     initialAgents: [],
     modelsList: [],
-    providersList: [{ metadata: { name: 'openai' }, spec: { type: 'openai' } }],
+    providersList: [{ metadata: { name: 'openai' }, spec: { type: 'openai' }, status: { conditions: [{ type: 'Ready', status: 'True' }] } }],
   })
   await new Promise(resolve => setTimeout(resolve, 10))
-  assert.equal(providerNoModels.hasChatModelProvider.value, true)
+  assert.equal(providerNoModels.chatProviderSummary.value.hasChatProvider, true)
+  assert.equal(providerNoModels.chatProviderSummary.value.hasReadyChatProvider, true)
   assert.equal(providerNoModels.showNoModelsSetup.value, true)
   assert.equal(providerNoModels.noModelsSetupAction.value.ctaLabel, 'Add a model')
+  assert.equal(providerNoModels.noModelsSetupAction.value.providerState, 'ready')
+  assert.equal(providerNoModels.noModelsSetupAction.value.providerLabel, 'OpenAI')
+  assert.equal(providerNoModels.noModelsSetupAction.value.providerBrand, 'openai')
+  assert.equal(providerNoModels.noModelsSetupAction.value.statusText, 'Ready · 0 models')
+  assert.equal(providerNoModels.noModelsSetupAction.value.placeholder, 'Add a model from OpenAI to start chatting…')
   assert.equal(providerNoModels.noModelsSetupAction.value.to, '/org-1/ws-1/addons/ai/create/model')
+
+  // Pending state stays true before homeModelsAttempted resolves on non-Harness agents
+  let releasePendingModels
+  const pendingComposer = mountComposer({
+    initialAgents: [],
+    authFetchImpl: async url => {
+      if (url.endsWith('/models') || url.endsWith('/modelproviders')) {
+        return new Promise(resolve => { releasePendingModels = resolve })
+      }
+      return new Response(JSON.stringify({ items: [] }), { status: 200 })
+    },
+  })
+  await nextTick()
+  assert.equal(pendingComposer.showModelsPending.value, true)
+  releasePendingModels?.(new Response(JSON.stringify({ items: [] }), { status: 200 }))
 
   // Harness-only provider & credential -> still counts as 0 chat providers and 0 chat models
   const harnessOnly = mountComposer({
@@ -580,7 +635,7 @@ test('Home DashboardAgentComposer shows smart AI setup card when 0 chat models e
     providersList: [{ metadata: { name: 'claude-code' }, spec: { type: 'claude-code' } }],
   })
   await new Promise(resolve => setTimeout(resolve, 10))
-  assert.equal(harnessOnly.hasChatModelProvider.value, false)
+  assert.equal(harnessOnly.chatProviderSummary.value.hasChatProvider, false)
   assert.equal(harnessOnly.workspaceChatModels.value.length, 0)
   assert.equal(harnessOnly.showNoModelsSetup.value, true)
   assert.equal(harnessOnly.noModelsSetupAction.value.to, '/org-1/ws-1/addons/ai/create/provider')

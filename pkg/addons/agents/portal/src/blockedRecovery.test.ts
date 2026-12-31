@@ -97,19 +97,34 @@ describe('classifyBlockedAgent', () => {
     expect(classifyBlockedAgent({ agent: ag, readiness, store: noProvStore })).toEqual({
       kind: 'no-workspace-models',
       hasProvider: false,
-      setup: { path: 'create/provider', label: 'Connect a model provider' },
+      hasReadyProvider: false,
+      setup: { path: 'create/provider', label: 'Connect provider' },
     })
 
     const hasProvStore = makeStore({
       models: [makeModel('claude-code-cred', { providerRef: 'claude-code', ready: true, isDefault: true })],
       providers: [
         { metadata: { name: 'claude-code' }, spec: { type: 'claude-code' } },
-        { metadata: { name: 'anthropic' }, spec: { type: 'anthropic' } },
+        { metadata: { name: 'anthropic' }, spec: { type: 'anthropic' }, status: { conditions: [{ type: 'Ready', status: 'True' }] } },
       ],
     })
     expect(classifyBlockedAgent({ agent: ag, readiness, store: hasProvStore })).toEqual({
       kind: 'no-workspace-models',
       hasProvider: true,
+      hasReadyProvider: true,
+      setup: { path: 'create/model', label: 'Add a model' },
+    })
+
+    const hasUnreadyProvStore = makeStore({
+      models: [],
+      providers: [
+        { metadata: { name: 'anthropic' }, spec: { type: 'anthropic' }, status: { conditions: [{ type: 'Ready', status: 'False' }] } },
+      ],
+    })
+    expect(classifyBlockedAgent({ agent: ag, readiness, store: hasUnreadyProvStore })).toEqual({
+      kind: 'no-workspace-models',
+      hasProvider: true,
+      hasReadyProvider: false,
       setup: { path: 'create/model', label: 'Add a model' },
     })
   })

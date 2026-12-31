@@ -2,8 +2,9 @@ import ts from 'typescript'
 import { computed, reactive, ref } from 'vue'
 import { describe, expect, it, vi } from 'vitest'
 import zeroSource from './ThreadsZeroAgentsState.vue?raw'
+import { resolveNoModelsSetup } from '../../../../../../portal/src/agentkit/noModelsSetup'
 import { welcomeFirstName, welcomeGreeting } from '../../../../../../portal/src/agentkit/welcome'
-import { aiModelSetupAction, hasChatModelProvider, modelsLoadError, noConfirmedChatModels } from '../workspaceBootstrap'
+import { chatProviderSummary, modelsLoadError, noConfirmedChatModels } from '../workspaceBootstrap'
 
 const zeroScript = zeroSource.match(/<script setup lang="ts">([\s\S]*?)<\/script>/)?.[1] ?? ''
 const compiledZero = ts.transpileModule(
@@ -13,7 +14,7 @@ const compiledZero = ts.transpileModule(
 
 function mountZeroState({
   models = [] as Array<{ metadata: { name: string }; spec: { providerRef: { name: string }; model: string; default?: boolean }; status?: { conditions?: Array<{ type: string; status: string }> } }>,
-  providers = [{ metadata: { name: 'openai' }, spec: { type: 'openai' } }],
+  providers = [{ metadata: { name: 'openai' }, spec: { type: 'openai' } }] as Array<{ metadata: { name: string }; spec: { type: string }; status?: { conditions?: Array<{ type: string; status: string }> } }>,
   modelsHasSnapshot = true,
   modelsLoaded = true,
   modelsError = null as string | null,
@@ -54,18 +55,18 @@ function mountZeroState({
   const state = new Function(
     'computed', 'ref',
     'ArrowRight',
-    'addonTargetHref', 'AIComposer', 'AIConversationComposer', 'AINoModelsSetupCard', 'AIPrimaryAction', 'AIWelcomeCanvas',
+    'addonTargetHref', 'AIComposer', 'AIConversationComposer', 'AINoModelsSetupCard', 'resolveNoModelsSetup', 'AIPrimaryAction', 'AIWelcomeCanvas',
     'welcomeFirstName', 'welcomeGreeting', 'InlineNotification', 'WorkspaceActionsNav',
-    'useAgentsRuntime', 'useStoreRevision', 'aiModelSetupAction', 'hasChatModelProvider', 'modelsLoadError', 'noConfirmedChatModels',
+    'useAgentsRuntime', 'useStoreRevision', 'chatProviderSummary', 'modelsLoadError', 'noConfirmedChatModels',
     'defineProps', 'withDefaults', 'defineEmits', 'defineExpose', 'revRef',
     `${compiledZero}
-    return { draft, composerRef, primaryCtaRef, hasChatProvider, setupAction, aiModelsHref, modelsError, noChatModels, isReady, setupMode, greeting, canSend, submit, focusComposer, retryModels }`,
+    return { draft, composerRef, primaryCtaRef, providerSummary, noModelsSetup, aiModelsHref, modelsError, noChatModels, isReady, setupMode, greeting, canSend, submit, focusComposer, retryModels }`,
   )(
     computed, ref,
     {},
-    (_ctx: unknown, target: { addon: string; path: string }) => (boundAddons.includes(target.addon) ? `/org/ws/addons/${target.addon}/${target.path}` : `/org/ws/addons?addon=${target.addon}`), {}, {}, {}, {}, {},
+    (_ctx: unknown, target: { addon: string; path: string }) => (boundAddons.includes(target.addon) ? `/org/ws/addons/${target.addon}/${target.path}` : `/org/ws/addons?addon=${target.addon}`), {}, {}, {}, resolveNoModelsSetup, {}, {},
     welcomeFirstName, welcomeGreeting, {}, {},
-    () => null, () => revision, aiModelSetupAction, hasChatModelProvider, modelsLoadError, noConfirmedChatModels,
+    () => null, () => revision, chatProviderSummary, modelsLoadError, noConfirmedChatModels,
     () => props,
     () => props,
     () => (event: string, ...args: unknown[]) => emitted.push({ event, args }),
@@ -105,19 +106,51 @@ describe('ThreadsZeroAgentsState', () => {
     expect(view.modelsError.value).toBe('')
     expect(view.noChatModels.value).toBe(true)
     expect(view.setupMode.value).toBe(true)
-    expect(view.hasChatProvider.value).toBe(false)
-    expect(view.setupAction.value).toEqual({ path: 'create/provider', label: 'Connect a model provider' })
+    expect(view.noModelsSetup.value.path).toBe('create/provider')
+    expect(view.noModelsSetup.value.ctaLabel).toBe('Connect provider')
+    expect(view.providerSummary.value).toEqual({
+      hasChatProvider: false,
+      hasReadyChatProvider: false,
+      providerCount: 0,
+      providerState: 'none',
+      providerLabel: '',
+      providerBrand: null,
+    })
+    expect(view.noModelsSetup.value.statusText).toBe('No provider connected')
+    expect(view.noModelsSetup.value.placeholder).toBe('Connect a model provider to start chatting…')
     expect(view.aiModelsHref.value).toBe('/org/ws/addons/ai/create/provider')
 
     const withProvider = mountZeroState({
       models: [],
-      providers: [{ metadata: { name: 'openai' }, spec: { type: 'openai' } }],
+      providers: [{ metadata: { name: 'openai' }, spec: { type: 'openai' }, status: { conditions: [{ type: 'Ready', status: 'True' }] } }],
       modelsHasSnapshot: true,
       modelsLoaded: true,
     })
-    expect(withProvider.hasChatProvider.value).toBe(true)
-    expect(withProvider.setupAction.value).toEqual({ path: 'create/model', label: 'Add a model' })
+    expect(withProvider.providerSummary.value.hasChatProvider).toBe(true)
+    expect(withProvider.providerSummary.value.hasReadyChatProvider).toBe(true)
+    expect(withProvider.providerSummary.value.providerState).toBe('ready')
+    expect(withProvider.providerSummary.value.providerLabel).toBe('OpenAI')
+    expect(withProvider.providerSummary.value.providerBrand).toBe('openai')
+    expect(withProvider.noModelsSetup.value.path).toBe('create/model')
+    expect(withProvider.noModelsSetup.value.ctaLabel).toBe('Add a model')
     expect(withProvider.aiModelsHref.value).toBe('/org/ws/addons/ai/create/model')
+    expect(withProvider.noModelsSetup.value.title).toBe('Add a model to start chatting')
+    expect(withProvider.noModelsSetup.value.statusText).toBe('Ready · 0 models')
+    expect(withProvider.noModelsSetup.value.placeholder).toBe('Add a model from OpenAI to start chatting…')
+
+    const withUnreadyProvider = mountZeroState({
+      models: [],
+      providers: [{ metadata: { name: 'openai' }, spec: { type: 'openai' }, status: { conditions: [{ type: 'Ready', status: 'False' }] } }],
+      modelsHasSnapshot: true,
+      modelsLoaded: true,
+    })
+    expect(withUnreadyProvider.providerSummary.value.hasChatProvider).toBe(true)
+    expect(withUnreadyProvider.providerSummary.value.hasReadyChatProvider).toBe(false)
+    expect(withUnreadyProvider.providerSummary.value.providerState).toBe('unready')
+    expect(withUnreadyProvider.noModelsSetup.value.statusText).toBe('Not ready · 0 models')
+    expect(withUnreadyProvider.noModelsSetup.value.placeholder).toContain('OpenAI')
+    expect(zeroSource).toContain('create an edge CLI agent')
+    expect(zeroSource).not.toContain(':badge=')
 
     const ctaFocus = vi.fn()
     view.primaryCtaRef.value = { focus: ctaFocus }

@@ -5,6 +5,7 @@ import { addonTargetHref } from '@portal/addons/addonLinks'
 import AIComposer from '@portal/agentkit/AIComposer.vue'
 import AIConversationComposer from '@portal/agentkit/AIConversationComposer.vue'
 import AINoModelsSetupCard from '@portal/agentkit/AINoModelsSetupCard.vue'
+import { resolveNoModelsSetup } from '@portal/agentkit/noModelsSetup'
 import AIPrimaryAction from '@portal/agentkit/AIPrimaryAction.vue'
 import AIWelcomeCanvas from '@portal/agentkit/AIWelcomeCanvas.vue'
 import { welcomeFirstName, welcomeGreeting } from '@portal/agentkit/welcome'
@@ -14,8 +15,7 @@ import type { ApiClient } from '../api'
 import type { AppStore } from '../store'
 import { useAgentsRuntime, useStoreRevision } from '../vue/runtime'
 import {
-  aiModelSetupAction,
-  hasChatModelProvider,
+  chatProviderSummary,
   modelsLoadError,
   noConfirmedChatModels,
 } from '../workspaceBootstrap'
@@ -45,9 +45,7 @@ const draft = ref('')
 const composerRef = ref<InstanceType<typeof AIConversationComposer> | null>(null)
 const primaryCtaRef = ref<HTMLElement | null>(null)
 
-const hasChatProvider = computed(() => { revision.value; return hasChatModelProvider(props.store) })
-const setupAction = computed(() => { revision.value; return aiModelSetupAction(props.store) })
-const aiModelsHref = computed(() => addonTargetHref(liveCtx.value, { addon: 'ai', path: setupAction.value.path }))
+const providerSummary = computed(() => { revision.value; return chatProviderSummary(props.store) })
 const modelsError = computed(() => { revision.value; return modelsLoadError(props.store) })
 const noChatModels = computed(() => { revision.value; return noConfirmedChatModels(props.store) })
 const isReady = computed(() => !modelsError.value && !noChatModels.value)
@@ -55,11 +53,13 @@ const setupMode = computed(() => !isReady.value)
 
 const userName = computed(() => welcomeFirstName(null, liveCtx.value?.user?.email))
 const greeting = computed(() => welcomeGreeting(userName.value))
-const noModelsTitle = computed(() => (hasChatProvider.value ? 'Add a workspace model' : 'Configure a model provider'))
-const noModelsBadge = computed(() => (hasChatProvider.value ? 'Provider connected' : 'No models yet'))
-const noModelsDescription = computed(() => (hasChatProvider.value
-  ? 'Your provider connection is ready, but this workspace needs at least one chat model before Workspace Assistant can reply.'
-  : 'Add a model provider (OpenAI, Anthropic, OpenRouter, or Ollama) before Workspace Assistant can reply.'))
+const noModelsSetup = computed(() => resolveNoModelsSetup({
+  hasChatProvider: providerSummary.value.hasChatProvider,
+  hasReadyChatProvider: providerSummary.value.hasReadyChatProvider,
+  providerLabel: providerSummary.value.providerLabel,
+  providerCount: providerSummary.value.providerCount,
+}))
+const aiModelsHref = computed(() => addonTargetHref(liveCtx.value, { addon: 'ai', path: noModelsSetup.value.path }))
 
 const canSend = computed(() => Boolean(draft.value.trim()) && !props.submitting)
 
@@ -123,9 +123,12 @@ defineExpose({ focusComposer })
       <AINoModelsSetupCard
         v-else-if="noChatModels"
         :compact="compact"
-        :title="noModelsTitle"
-        :badge="noModelsBadge"
-        :description="noModelsDescription"
+        :title="noModelsSetup.title"
+        :placeholder="noModelsSetup.placeholder"
+        :status-text="noModelsSetup.statusText"
+        :provider-state="providerSummary.providerState"
+        :provider-label="providerSummary.providerLabel"
+        :provider-brand="providerSummary.providerBrand"
       >
         <template #primary>
           <a
@@ -133,9 +136,9 @@ defineExpose({ focusComposer })
             ref="primaryCtaRef"
             :href="aiModelsHref"
             class="k-btn k-btn--primary"
-            @click="emit('open-models', setupAction.path, $event)"
+            @click="emit('open-models', noModelsSetup.path, $event)"
           >
-            <span>{{ setupAction.label }}</span>
+            <span>{{ noModelsSetup.ctaLabel }}</span>
             <ArrowRight :size="14" :stroke-width="1.75" aria-hidden="true" />
           </a>
           <button
@@ -143,20 +146,34 @@ defineExpose({ focusComposer })
             ref="primaryCtaRef"
             type="button"
             class="k-btn k-btn--primary"
-            @click="emit('open-models', setupAction.path)"
+            @click="emit('open-models', noModelsSetup.path)"
           >
-            <span>{{ setupAction.label }}</span>
+            <span>{{ noModelsSetup.ctaLabel }}</span>
             <ArrowRight :size="14" :stroke-width="1.75" aria-hidden="true" />
           </button>
         </template>
         <template #secondary>
-          <button
-            type="button"
-            class="k-ai-model-setup__link"
-            @click="emit('create-agent')"
-          >
-            Create a Harness agent
-          </button>
+          <template v-if="compact">
+            Or
+            <button
+              type="button"
+              class="k-ai-model-setup__link"
+              @click="emit('create-agent')"
+            >
+              create an edge CLI agent
+            </button>.
+          </template>
+          <template v-else>
+            Or
+            <button
+              type="button"
+              class="k-ai-model-setup__link"
+              @click="emit('create-agent')"
+            >
+              create an edge CLI agent
+            </button>
+            to use Claude Code, Codex, or Antigravity on your machine.
+          </template>
         </template>
       </AINoModelsSetupCard>
 
