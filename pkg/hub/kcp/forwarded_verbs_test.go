@@ -14,7 +14,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-package longrunning
+package kcp
 
 import (
 	"bufio"
@@ -33,7 +33,11 @@ import (
 	"k8s.io/apimachinery/pkg/util/sets"
 	genericapifilters "k8s.io/apiserver/pkg/endpoints/filters"
 	apirequest "k8s.io/apiserver/pkg/endpoints/request"
+	genericapiserver "k8s.io/apiserver/pkg/server"
 	genericfilters "k8s.io/apiserver/pkg/server/filters"
+
+	"github.com/kcp-dev/virtual-workspace-framework/pkg/longrunning"
+	"github.com/kcp-dev/virtual-workspace-framework/pkg/rootapiserver"
 )
 
 // kubeDefault is the check kcp's generic control plane installs
@@ -48,8 +52,14 @@ var infoFactory = &apirequest.RequestInfoFactory{
 	GrouplessAPIPrefixes: sets.NewString("api"),
 }
 
-func TestWithForwardedVerbs(t *testing.T) {
-	check := WithForwardedVerbs(kubeDefault)
+// kcp forwards an add-on's verb to the add-on's server, and must not cut it off
+// at its request timeout: a verb may be a terminal session, a stream, or a
+// command that runs for minutes. The tests in this file hold the pinned kcp to
+// that. It is also the kcp that kcp-operator's shards run
+// (resources.DefaultKCPImage), where the hub has no code of its own to make up
+// for a build that lacks it.
+func TestForwardedVerbsAreLongRunning(t *testing.T) {
+	check := longrunning.WithStreamingCustomSubresources(kubeDefault)
 	for _, tc := range []struct {
 		method, path string
 		want         bool
@@ -96,7 +106,7 @@ func TestWithForwardedVerbs(t *testing.T) {
 			}
 		})
 	}
-	if WithForwardedVerbs(nil)(httptest.NewRequest(http.MethodGet, "/healthz", nil), nil) {
+	if longrunning.WithStreamingCustomSubresources(nil)(httptest.NewRequest(http.MethodGet, "/healthz", nil), nil) {
 		t.Error("a request without request info is long-running")
 	}
 }
@@ -111,7 +121,7 @@ const (
 // TestDeadlineOnForwardedVerbs reproduces, in process, the hops a verb takes
 // on kcp: the deadline filters of kcp's handler chain, and a reverse proxy to
 // the add-on, which streams for twice the deadline. With the stock check the
-// deadline cuts both kinds of stream off; with WithForwardedVerbs both run to
+// deadline cuts both kinds of stream off; with kcp's own check both run to
 // the end, and every tick arrives when it is written, not at the end.
 func TestDeadlineOnForwardedVerbs(t *testing.T) {
 	addon := httptest.NewServer(http.HandlerFunc(streamingAddon))
@@ -123,7 +133,7 @@ func TestDeadlineOnForwardedVerbs(t *testing.T) {
 		cut   bool
 	}{
 		{"stock check", kubeDefault, true},
-		{"forwarded verbs", WithForwardedVerbs(kubeDefault), false},
+		{"forwarded verbs", longrunning.WithStreamingCustomSubresources(kubeDefault), false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			kcp := httptest.NewServer(kcpChain(t, addon.URL, tc.check))
@@ -167,7 +177,7 @@ const vwPrefix = "/services/apiexport/root:addons:infrastructure/infrastructure.
 func TestDeadlineThroughVirtualWorkspace(t *testing.T) {
 	addon := httptest.NewServer(http.HandlerFunc(streamingAddon))
 	t.Cleanup(addon.Close)
-	shard := httptest.NewServer(kcpChain(t, addon.URL, WithForwardedVerbs(kubeDefault)))
+	shard := httptest.NewServer(kcpChain(t, addon.URL, longrunning.WithStreamingCustomSubresources(kubeDefault)))
 	t.Cleanup(shard.Close)
 
 	// The virtual-workspace server's own check: NewRecommendedConfig's.
@@ -178,7 +188,7 @@ func TestDeadlineThroughVirtualWorkspace(t *testing.T) {
 		cut   bool
 	}{
 		{"stock virtual workspace", vwDefault, true},
-		{"forwarded verbs on both", WithForwardedVerbs(vwDefault), false},
+		{"forwarded verbs on both", longrunning.WithStreamingCustomSubresources(vwDefault), false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			vw := httptest.NewServer(vwChain(t, shard.URL, tc.check))
@@ -346,5 +356,28 @@ func assertIncremental(t *testing.T, arrivals []time.Duration) {
 	}
 	if spread := last - first; spread < tickEvery*(ticks-1)/2 {
 		t.Errorf("ticks arrived within %s of each other, want them about %s apart: the response was buffered", spread, tickEvery)
+	}
+}
+
+// The virtual-workspace root server, which an add-on calls another add-on's
+// verb through (sdk/verbcall), has a deadline and a check of its own.
+func TestVirtualWorkspaceServerExemptsForwardedVerbs(t *testing.T) {
+	recommended := genericapiserver.NewRecommendedConfig(serializer.NewCodecFactory(runtime.NewScheme()))
+	config, err := rootapiserver.NewConfig(recommended)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for path, want := range map[string]bool{
+		"/apis/infrastructure.railgrid.ai/v1alpha1/instances/shop-dev/exec": true,
+		"/apis/infrastructure.railgrid.ai/v1alpha1/instances/shop-dev":      false,
+	} {
+		r := httptest.NewRequest(http.MethodPost, path, nil)
+		info, err := infoFactory.NewRequestInfo(r)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := config.Generic.LongRunningFunc(r, info); got != want {
+			t.Errorf("%s: long-running = %t, want %t", path, got, want)
+		}
 	}
 }

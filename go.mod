@@ -45,7 +45,6 @@ require (
 	k8s.io/component-helpers v0.0.0
 	k8s.io/klog/v2 v2.140.0
 	k8s.io/kube-openapi v0.0.0-20260721132016-d427ff9ee9ad
-	k8s.io/kubernetes v1.37.0
 	k8s.io/utils v0.0.0-20260626114624-be93311217bd
 	sigs.k8s.io/controller-runtime v0.24.1
 	sigs.k8s.io/multicluster-runtime v0.24.2-0.20260817130819-087d80cae466
@@ -60,7 +59,7 @@ replace cloud.google.com/go => cloud.google.com/go v0.116.0
 
 // kcp pkg/cache/server imports apimachinery/v2/pkg/util/crypto, which only
 // exists from v2.32.0. Keep this in lock-step with the kcp release.
-replace github.com/kcp-dev/apimachinery/v2 => github.com/railgrid/kcp/staging/src/github.com/kcp-dev/apimachinery/v2 v2.0.0-20261211194647-c3f399c7012b
+replace github.com/kcp-dev/apimachinery/v2 => github.com/railgrid/kcp/staging/src/github.com/kcp-dev/apimachinery/v2 v2.0.0-20261231181035-cfe32aebc5e0
 
 // KCP kubernetes forks - required for cluster-aware API machinery
 replace (
@@ -289,6 +288,7 @@ require (
 	k8s.io/kube-scheduler v0.0.0 // indirect
 	k8s.io/kubectl v0.35.1 // indirect
 	k8s.io/kubelet v0.0.0 // indirect
+	k8s.io/kubernetes v1.37.0 // indirect
 	k8s.io/metrics v0.35.1 // indirect
 	k8s.io/mount-utils v0.0.0 // indirect
 	k8s.io/pod-security-admission v0.0.0 // indirect
@@ -306,14 +306,14 @@ replace github.com/kcp-dev/multicluster-provider/client => github.com/kcp-dev/mu
 
 // kcp v0.34.0 requires code-generator/v3 at a placeholder version (it is a
 // staging module replaced locally upstream); pin the matching release.
-replace github.com/kcp-dev/code-generator/v3 => github.com/railgrid/kcp/staging/src/github.com/kcp-dev/code-generator/v3 v3.0.0-20261211194647-c3f399c7012b
+replace github.com/kcp-dev/code-generator/v3 => github.com/railgrid/kcp/staging/src/github.com/kcp-dev/code-generator/v3 v3.0.0-20261231181035-cfe32aebc5e0
 
-replace github.com/kcp-dev/kcp => github.com/railgrid/kcp v0.0.0-20261211194647-c3f399c7012b
+replace github.com/kcp-dev/kcp => github.com/railgrid/kcp v0.0.0-20261231181035-cfe32aebc5e0
 
-replace github.com/kcp-dev/sdk => github.com/railgrid/kcp/staging/src/github.com/kcp-dev/sdk v0.0.0-20261211194647-c3f399c7012b
+replace github.com/kcp-dev/sdk => github.com/railgrid/kcp/staging/src/github.com/kcp-dev/sdk v0.0.0-20261231181035-cfe32aebc5e0
 
-replace github.com/kcp-dev/cli => github.com/railgrid/kcp/staging/src/github.com/kcp-dev/cli v0.0.0-20261211194647-c3f399c7012b
+replace github.com/kcp-dev/cli => github.com/railgrid/kcp/staging/src/github.com/kcp-dev/cli v0.0.0-20261231181035-cfe32aebc5e0
 
-replace github.com/kcp-dev/client-go => github.com/railgrid/kcp/staging/src/github.com/kcp-dev/client-go v0.0.0-20261211194647-c3f399c7012b
+replace github.com/kcp-dev/client-go => github.com/railgrid/kcp/staging/src/github.com/kcp-dev/client-go v0.0.0-20261231181035-cfe32aebc5e0
 
-replace github.com/kcp-dev/virtual-workspace-framework => github.com/railgrid/kcp/staging/src/github.com/kcp-dev/virtual-workspace-framework v0.0.0-20261211194647-c3f399c7012b
+replace github.com/kcp-dev/virtual-workspace-framework => github.com/railgrid/kcp/staging/src/github.com/kcp-dev/virtual-workspace-framework v0.0.0-20261231181035-cfe32aebc5e0
