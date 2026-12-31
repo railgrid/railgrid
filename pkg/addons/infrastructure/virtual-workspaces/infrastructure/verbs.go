@@ -296,6 +296,7 @@ func (h *Server) serveExec(w http.ResponseWriter, r *http.Request, caller user.I
 	}
 	h.recordActivity(r.Context(), instance)
 	launches := reqBody.Action == ExecActionStart || reqBody.Action == ExecActionRun
+	allowUnsynced := false
 	if launches && reqBody.SourceRevision == 0 && reqBody.SourceDigest == "" {
 		// Default to the revision the component has applied. It is resolved
 		// only after the gates so an unauthorized caller cannot make the
@@ -307,14 +308,18 @@ func (h *Server) serveExec(w http.ResponseWriter, r *http.Request, caller user.I
 		}
 		revision, digest, err := fetchComponentSource(r.Context(), h.runtime, statusTarget)
 		if errors.Is(err, errNoAppliedSource) {
-			http.Error(w, fmt.Sprintf("sourceRevision is required for %s: component %q reports no applied source revision — sync its workspace first (dev_sync, or POST .../instances/<name>/sync?component=%s), wait for any dependency reload to finish, then retry; or pass sourceRevision and sourceDigest explicitly", reqBody.Action, req.Component, req.Component), http.StatusBadRequest)
-			return
-		}
-		if err != nil {
+			if component.Exec.AllowUnsynced {
+				allowUnsynced = true
+			} else {
+				http.Error(w, fmt.Sprintf("sourceRevision is required for %s: component %q reports no applied source revision — sync its workspace first (dev_sync, or POST .../instances/<name>/sync?component=%s), wait for any dependency reload to finish, then retry; or pass sourceRevision and sourceDigest explicitly", reqBody.Action, req.Component, req.Component), http.StatusBadRequest)
+				return
+			}
+		} else if err != nil {
 			http.Error(w, "resolve the component's applied source revision: "+err.Error(), http.StatusBadGateway)
 			return
+		} else {
+			reqBody.SourceRevision, reqBody.SourceDigest = revision, digest
 		}
-		reqBody.SourceRevision, reqBody.SourceDigest = revision, digest
 	}
 	call := ExecCall{
 		Workspace:        req.Cluster,
@@ -328,6 +333,7 @@ func (h *Server) serveExec(w http.ResponseWriter, r *http.Request, caller user.I
 		CallerKey:        execCallerKey(caller),
 		RuntimeNamespace: runtimeNamespace,
 		ControlTarget:    controlTarget,
+		AllowUnsynced:    allowUnsynced,
 		Request:          reqBody,
 		IdempotencyKey:   idempotencyKey,
 	}

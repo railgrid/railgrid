@@ -17,6 +17,7 @@ limitations under the License.
 package infrastructure
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -52,6 +53,8 @@ type execCoordinatorRequest struct {
 	MaxOutputBytes int        `json:"maxOutputBytes,omitempty"`
 	SourceRevision uint64     `json:"sourceRevision,omitempty"`
 	SourceDigest   string     `json:"sourceDigest,omitempty"`
+	AllowUnsynced  bool       `json:"allowUnsynced,omitempty"`
+	Stdin          string     `json:"stdin,omitempty"`
 }
 
 // PersistentExecutor is intentionally stateless. The component coordinator
@@ -82,7 +85,8 @@ func (e *PersistentExecutor) Start(ctx context.Context, call ExecCall) (ExecResu
 		CallerKey: call.CallerKey, Fingerprint: fingerprint, Argv: call.Request.Argv,
 		WorkDir: call.Request.Workdir, TimeoutMS: int(execTimeoutSeconds(call)) * 1000,
 		MaxOutputBytes: limits.outputBytes, SourceRevision: call.Request.SourceRevision,
-		SourceDigest: call.Request.SourceDigest,
+		SourceDigest: call.Request.SourceDigest, AllowUnsynced: call.AllowUnsynced,
+		Stdin: call.Request.Stdin,
 	}
 	return e.execute(ctx, call.ControlTarget, request)
 }
@@ -146,7 +150,7 @@ func (e *PersistentExecutor) execute(ctx context.Context, target ResolvedTarget,
 	if err != nil {
 		return ExecResult{}, fmt.Errorf("control token unavailable: %w", err)
 	}
-	payload, err := json.Marshal(input)
+	payload, err := marshalJSONNoEscapeHTML(input)
 	if err != nil {
 		return ExecResult{}, fmt.Errorf("encode exec coordinator request: %w", err)
 	}
@@ -162,7 +166,7 @@ func (e *PersistentExecutor) execute(ctx context.Context, target ResolvedTarget,
 		}
 		requestURL := *base
 		requestURL.Path = serviceProxyPath(target, "")
-		req, err := http.NewRequestWithContext(ctx, http.MethodPost, requestURL.String(), strings.NewReader(string(payload)))
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, requestURL.String(), bytes.NewReader(payload))
 		if err != nil {
 			return ExecResult{}, err
 		}
@@ -213,6 +217,16 @@ func execCoordinatorStatusError(status int, sessionID, message string) error {
 	}
 }
 
+func marshalJSONNoEscapeHTML(v any) ([]byte, error) {
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(v); err != nil {
+		return nil, err
+	}
+	return bytes.TrimSuffix(buf.Bytes(), []byte("\n")), nil
+}
+
 func validatePersistentExecTarget(call ExecCall) error {
 	if strings.TrimSpace(call.CallerKey) == "" {
 		return fmt.Errorf("persistent executor caller binding is required")
@@ -239,27 +253,44 @@ func validatePersistentExecCall(call ExecCall) error {
 	if !path.IsAbs(call.WorkingDir) || path.Clean(call.WorkingDir) == "/" {
 		return fmt.Errorf("persistent executor working directory must be an absolute non-root path")
 	}
-	if call.Request.SourceRevision == 0 {
-		return fmt.Errorf("sourceRevision is required for persistent execution")
+	if len(call.Request.Stdin) > ExecMaxStdinBytes {
+		return fmt.Errorf("stdin must be at most %d bytes", ExecMaxStdinBytes)
 	}
-	digest := strings.TrimPrefix(strings.TrimSpace(call.Request.SourceDigest), "sha256:")
-	if len(digest) != sha256.Size*2 {
-		return fmt.Errorf("sourceDigest must be a SHA-256 hex digest")
-	}
-	if _, err := hex.DecodeString(digest); err != nil {
-		return fmt.Errorf("sourceDigest must be a SHA-256 hex digest")
+	allowUnsynced := call.AllowUnsynced && call.Capability != nil && call.Capability.AllowUnsynced &&
+		call.Request.SourceRevision == 0 && call.Request.SourceDigest == ""
+	if !allowUnsynced {
+		if call.AllowUnsynced && (call.Capability == nil || !call.Capability.AllowUnsynced) {
+			return fmt.Errorf("unsynced execution is not enabled for this component")
+		}
+		if call.Request.SourceRevision == 0 {
+			return fmt.Errorf("sourceRevision is required for persistent execution")
+		}
+		digest := strings.TrimPrefix(strings.TrimSpace(call.Request.SourceDigest), "sha256:")
+		if len(digest) != sha256.Size*2 {
+			return fmt.Errorf("sourceDigest must be a SHA-256 hex digest")
+		}
+		if _, err := hex.DecodeString(digest); err != nil {
+			return fmt.Errorf("sourceDigest must be a SHA-256 hex digest")
+		}
 	}
 	return nil
 }
 
 func persistentExecCallFingerprint(call ExecCall) (string, error) {
+	var stdinSHA256 string
+	if call.Request.Stdin != "" {
+		sum := sha256.Sum256([]byte(call.Request.Stdin))
+		stdinSHA256 = hex.EncodeToString(sum[:])
+	}
 	payload, err := json.Marshal(struct {
 		Namespace, Resource, Name, Component, WorkingDir, WorkspacePath, Digest string
 		Revision                                                                uint64
+		AllowUnsynced                                                           bool
 		Argv                                                                    []string
 		Workdir                                                                 string
 		Timeout                                                                 int32
-	}{call.RuntimeNamespace, call.Resource, call.Name, call.Component, call.WorkingDir, call.WorkspacePath, call.Request.SourceDigest, call.Request.SourceRevision, call.Request.Argv, call.Request.Workdir, call.Request.TimeoutSeconds})
+		StdinSHA256                                                             string
+	}{call.RuntimeNamespace, call.Resource, call.Name, call.Component, call.WorkingDir, call.WorkspacePath, call.Request.SourceDigest, call.Request.SourceRevision, call.AllowUnsynced, call.Request.Argv, call.Request.Workdir, call.Request.TimeoutSeconds, stdinSHA256})
 	if err != nil {
 		return "", err
 	}

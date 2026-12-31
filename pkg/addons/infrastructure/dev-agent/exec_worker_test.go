@@ -1201,11 +1201,126 @@ func TestCoordinatorCancelTombstonesHaveBoundedCapacityAndRetention(t *testing.T
 			t.Fatalf("age tombstone %s: %v", request.SessionID, err)
 		}
 	}
-	if err := coordinator.gcLocked(time.Now()); err != nil {
+	if err := coordinator.gcLocked(time.Now(), execSessionCapacity); err != nil {
 		t.Fatal(err)
 	}
 	if count, err := coordinator.recordCount(); err != nil || count != 0 {
 		t.Fatalf("records after tombstone retention = %d, %v; want 0", count, err)
+	}
+}
+
+func TestCoordinatorEvictsCompletedSessionsAtCapacity(t *testing.T) {
+	workspace, stateDir := t.TempDir(), t.TempDir()
+	dispatch := &recordingExecDispatcher{
+		startFn: func(_ context.Context, _ persistentExecRequest) (execExecution, error) {
+			return completedExecExecution{response: execResponse{Phase: "completed", ExitCode: 0, Stdout: "ok"}}, nil
+		},
+	}
+	coordinator, err := newExecCoordinator(workspace, stateDir, "token", dispatch, &sync.Mutex{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	const total = execSessionCapacity + 2 // 130 sequential commands
+	for i := range total {
+		req := testWorkerRequest()
+		req.SessionID = fmt.Sprintf("%032x", i+1)
+		req.RequestID = fmt.Sprintf("seq-%d", i+1)
+		req.Fingerprint = fmt.Sprintf("%064x", i+1)
+		started, err := coordinator.start(req)
+		if err != nil {
+			t.Fatalf("command %d start failed: %v", i+1, err)
+		}
+		if started.State != "queued" {
+			t.Fatalf("command %d start state = %q, want queued", i+1, started.State)
+		}
+		poll := workerExecRequest{Action: "poll", SessionID: req.SessionID, RequestID: req.RequestID, CallerKey: req.CallerKey}
+		waitForExecTestState(t, coordinator, poll, "succeeded")
+		waitForExecCoordinatorInactive(t, coordinator, req.SessionID)
+	}
+	count, err := coordinator.recordCount()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if count != execSessionCapacity {
+		t.Fatalf("record count after %d sequential commands = %d, want %d", total, count, execSessionCapacity)
+	}
+	// Oldest two completed sessions should have been evicted; newest must remain.
+	for _, evictedIdx := range []int{1, 2} {
+		if _, found, err := coordinator.readRecord(fmt.Sprintf("%032x", evictedIdx)); err != nil || found {
+			t.Fatalf("oldest session %d still present (found=%t, err=%v)", evictedIdx, found, err)
+		}
+	}
+	if _, found, err := coordinator.readRecord(fmt.Sprintf("%032x", total)); err != nil || !found {
+		t.Fatalf("newest session %d missing (found=%t, err=%v)", total, found, err)
+	}
+}
+
+func TestValidateWorkerIdentityRejectsStartOnlyFieldsOnPollAndCancel(t *testing.T) {
+	workspace, stateDir := t.TempDir(), t.TempDir()
+	dispatch := &recordingExecDispatcher{
+		startFn: func(_ context.Context, _ persistentExecRequest) (execExecution, error) {
+			return completedExecExecution{response: execResponse{Phase: "completed", ExitCode: 0}}, nil
+		},
+	}
+	coordinator, err := newExecCoordinator(workspace, stateDir, "token", dispatch, &sync.Mutex{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sessionID := strings.Repeat("a", 32)
+	send := func(body string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPost, "/exec", strings.NewReader(body))
+		req.Header.Set(controlTokenHeader, "token")
+		rec := httptest.NewRecorder()
+		coordinator.ServeHTTP(rec, req)
+		return rec
+	}
+	for _, tc := range []struct {
+		name       string
+		body       string
+		wantStatus int
+	}{
+		{
+			name:       "poll with stdin rejected",
+			body:       fmt.Sprintf(`{"action":"poll","sessionID":%q,"callerKey":"caller-1","stdin":"secret"}`, sessionID),
+			wantStatus: http.StatusBadRequest,
+		},
+		{
+			name:       "cancel with stdin rejected",
+			body:       fmt.Sprintf(`{"action":"cancel","sessionID":%q,"callerKey":"caller-1","stdin":"secret"}`, sessionID),
+			wantStatus: http.StatusBadRequest,
+		},
+		{
+			name:       "poll with argv rejected",
+			body:       fmt.Sprintf(`{"action":"poll","sessionID":%q,"callerKey":"caller-1","argv":["/bin/true"]}`, sessionID),
+			wantStatus: http.StatusBadRequest,
+		},
+		{
+			name:       "cancel with fingerprint rejected",
+			body:       fmt.Sprintf(`{"action":"cancel","sessionID":%q,"callerKey":"caller-1","fingerprint":%q}`, sessionID, strings.Repeat("b", 64)),
+			wantStatus: http.StatusBadRequest,
+		},
+		{
+			name:       "poll with sourceRevision rejected",
+			body:       fmt.Sprintf(`{"action":"poll","sessionID":%q,"callerKey":"caller-1","sourceRevision":1}`, sessionID),
+			wantStatus: http.StatusBadRequest,
+		},
+		{
+			name:       "valid poll passes validation",
+			body:       fmt.Sprintf(`{"action":"poll","sessionID":%q,"callerKey":"caller-1"}`, sessionID),
+			wantStatus: http.StatusNotFound,
+		},
+		{
+			name:       "valid cancel passes validation",
+			body:       fmt.Sprintf(`{"action":"cancel","sessionID":%q,"callerKey":"caller-1"}`, sessionID),
+			wantStatus: http.StatusNotFound,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rec := send(tc.body)
+			if rec.Code != tc.wantStatus {
+				t.Fatalf("status = %d body %q, want %d", rec.Code, rec.Body.String(), tc.wantStatus)
+			}
+		})
 	}
 }
 

@@ -178,7 +178,7 @@ func (d *httpExecDispatcher) Start(ctx context.Context, req persistentExecReques
 		return nil
 	}
 
-	raw, err := json.Marshal(req)
+	raw, err := marshalJSONNoEscapeHTML(req)
 	if err != nil {
 		return nil, startError(err)
 	}
@@ -401,7 +401,7 @@ func (w *execCoordinator) ServeHTTP(rw http.ResponseWriter, r *http.Request) {
 		http.Error(rw, "unauthorized", http.StatusUnauthorized)
 		return
 	}
-	r.Body = http.MaxBytesReader(rw, r.Body, execRequestMaxBytes)
+	r.Body = http.MaxBytesReader(rw, r.Body, execWorkerInputMaxBytes)
 	var req workerExecRequest
 	dec := json.NewDecoder(r.Body)
 	dec.DisallowUnknownFields()
@@ -463,6 +463,10 @@ func validateWorkerIdentity(req workerExecRequest) error {
 		if len(req.Fingerprint) != 64 || strings.Trim(req.Fingerprint, "0123456789abcdef") != "" {
 			return errors.New("start fingerprint must be 64 lowercase hex characters")
 		}
+	} else if req.Action == "poll" || req.Action == "cancel" {
+		if req.Stdin != "" || len(req.Argv) != 0 || req.WorkDir != "" || req.TimeoutMS != 0 || req.MaxOutputBytes != 0 || req.SourceRevision != 0 || req.SourceDigest != "" || req.AllowUnsynced || req.Fingerprint != "" {
+			return fmt.Errorf("%s must not include start-only execution fields", req.Action)
+		}
 	}
 	return nil
 }
@@ -473,7 +477,7 @@ func (w *execCoordinator) start(req workerExecRequest) (workerExecResult, error)
 	}
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	if err := w.gcLocked(time.Now()); err != nil {
+	if err := w.gcLocked(time.Now(), execSessionCapacity); err != nil {
 		return workerExecResult{}, err
 	}
 	existing, found, err := w.readRecord(req.SessionID)
@@ -513,6 +517,15 @@ func (w *execCoordinator) start(req workerExecRequest) (workerExecResult, error)
 		return workerExecResult{}, err
 	}
 	if count >= execSessionCapacity {
+		if err := w.gcLocked(time.Now(), execSessionCapacity-1); err != nil {
+			return workerExecResult{}, err
+		}
+		count, err = w.recordCount()
+		if err != nil {
+			return workerExecResult{}, err
+		}
+	}
+	if count >= execSessionCapacity {
 		return workerExecResult{}, &workerHTTPError{status: http.StatusServiceUnavailable, message: "exec coordinator session capacity is exhausted"}
 	}
 	now := time.Now().UTC()
@@ -542,7 +555,7 @@ func (w *execCoordinator) poll(req workerExecRequest) (workerExecResult, error) 
 func (w *execCoordinator) cancel(req workerExecRequest) (workerExecResult, error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	if err := w.gcLocked(time.Now()); err != nil {
+	if err := w.gcLocked(time.Now(), execSessionCapacity); err != nil {
 		return workerExecResult{}, err
 	}
 	record, found, err := w.readRecord(req.SessionID)
@@ -563,6 +576,15 @@ func (w *execCoordinator) cancel(req workerExecRequest) (workerExecResult, error
 		count, err := w.recordCount()
 		if err != nil {
 			return workerExecResult{}, err
+		}
+		if count >= execSessionCapacity {
+			if err := w.gcLocked(time.Now(), execSessionCapacity-1); err != nil {
+				return workerExecResult{}, err
+			}
+			count, err = w.recordCount()
+			if err != nil {
+				return workerExecResult{}, err
+			}
 		}
 		if count >= execSessionCapacity {
 			return workerExecResult{}, &workerHTTPError{status: http.StatusServiceUnavailable, message: "exec coordinator session capacity is exhausted"}
@@ -880,10 +902,10 @@ func (w *execCoordinator) recoverSessions() error {
 			}
 		}
 	}
-	return w.gcLocked(time.Now())
+	return w.gcLocked(time.Now(), execSessionCapacity)
 }
 
-func (w *execCoordinator) gcLocked(now time.Time) error {
+func (w *execCoordinator) gcLocked(now time.Time, maxKeep int) error {
 	entries, err := os.ReadDir(w.recordDir)
 	if err != nil {
 		return err
@@ -929,7 +951,7 @@ func (w *execCoordinator) gcLocked(now time.Time) error {
 	}
 	sort.Slice(terminal, func(i, j int) bool { return terminal[i].at.Before(terminal[j].at) })
 	for _, record := range terminal {
-		if count <= execSessionCapacity {
+		if count <= maxKeep {
 			break
 		}
 		if err := os.Remove(record.path); err != nil && !errors.Is(err, os.ErrNotExist) {

@@ -209,8 +209,8 @@ func validateUniversalVerbs(verbs *TemplateVerbs) error {
 			return fmt.Errorf("universal coding sandbox endpoint %q does not match its bounded contract", name)
 		}
 	}
-	if workspace.Exec == nil || workspace.Exec.MaxTimeoutSeconds != 120 || workspace.Exec.MaxOutputBytes != 262144 {
-		return fmt.Errorf("universal coding sandbox exec must be bounded to 120 seconds and 262144 bytes")
+	if workspace.Exec == nil || workspace.Exec.MaxTimeoutSeconds != 120 || workspace.Exec.MaxOutputBytes != 262144 || !workspace.Exec.AllowUnsynced {
+		return fmt.Errorf("universal coding sandbox exec must be bounded to 120 seconds, 262144 bytes, and allowUnsynced=true")
 	}
 	return nil
 }

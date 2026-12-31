@@ -72,6 +72,22 @@ func (e *Error) Error() string {
 	return fmt.Sprintf("%s: %s", e.Verb, e.Code)
 }
 
+// HTTPStatusError is returned when CallWithOptions receives a non-envelope
+// response or a non-2xx HTTP status without a structured Error. It never
+// carries raw request or response bodies.
+type HTTPStatusError struct {
+	Verb        string
+	Status      int
+	NonEnvelope bool
+}
+
+func (e *HTTPStatusError) Error() string {
+	if e.NonEnvelope {
+		return fmt.Sprintf("%s: HTTP %d with an answer that is not an envelope", e.Verb, e.Status)
+	}
+	return fmt.Sprintf("%s: HTTP %d", e.Verb, e.Status)
+}
+
 // Request is a verb that does not speak the envelope: one that answers with
 // what something behind it answered, a stream or a proxied page (the
 // infrastructure add-on's runtime verbs). It is sent as it is.
@@ -126,6 +142,12 @@ func Do(ctx context.Context, config *rest.Config, gvr schema.GroupVersionResourc
 
 // address is the client and the URL of verb on the object name of gvr.
 func address(config *rest.Config, gvr schema.GroupVersionResource, name, verb string) (*http.Client, string, error) {
+	if err := validateVerb(verb); err != nil {
+		return nil, "", err
+	}
+	if err := validateObjectName(name); err != nil {
+		return nil, "", fmt.Errorf("%s: %w", verb, err)
+	}
 	if config == nil {
 		return nil, "", fmt.Errorf("%s: no client config", verb)
 	}
@@ -138,10 +160,101 @@ func address(config *rest.Config, gvr schema.GroupVersionResource, name, verb st
 	return client, endpoint, nil
 }
 
+func validateObjectName(name string) error {
+	if name == "" || name == "." || name == ".." {
+		return fmt.Errorf("invalid object name %q", name)
+	}
+	for _, r := range name {
+		if r == '/' || r == '\\' || r == '?' || r == '#' || r < 0x20 || r == 0x7f {
+			return fmt.Errorf("invalid object name %q", name)
+		}
+	}
+	return nil
+}
+
+func validateVerb(verb string) error {
+	if verb == "" {
+		return fmt.Errorf("verb is required")
+	}
+	if strings.Contains(verb, "\\") {
+		return fmt.Errorf("invalid verb %q", verb)
+	}
+	for _, seg := range strings.Split(verb, "/") {
+		if seg == "" || seg == "." || seg == ".." {
+			return fmt.Errorf("invalid verb %q", verb)
+		}
+		for _, r := range seg {
+			if r <= 0x20 || r == 0x7f || r == '?' || r == '#' {
+				return fmt.Errorf("invalid verb %q", verb)
+			}
+		}
+	}
+	return nil
+}
+
+// CallOption configures a CallWithOptions invocation.
+type CallOption func(*callOptions)
+
+type callOptions struct {
+	timeout          time.Duration
+	timeoutSet       bool
+	maxResponseBytes int64
+	headers          http.Header
+}
+
+// WithTimeout overrides the default Timeout for one call. If d <= 0, no
+// per-call timeout is added and the call relies only on ctx's deadline.
+func WithTimeout(d time.Duration) CallOption {
+	return func(o *callOptions) {
+		o.timeout = d
+		o.timeoutSet = true
+	}
+}
+
+// WithMaxResponseBytes overrides the default MaxResponseBytes response cap
+// for one call. Non-positive values keep the default MaxResponseBytes.
+func WithMaxResponseBytes(n int64) CallOption {
+	return func(o *callOptions) {
+		if n > 0 {
+			o.maxResponseBytes = n
+		}
+	}
+}
+
+// WithHeader sets an extra request header for one call. Authorization is
+// ignored so the credential carried by config cannot be overridden.
+func WithHeader(key, value string) CallOption {
+	return func(o *callOptions) {
+		canonical := http.CanonicalHeaderKey(strings.TrimSpace(key))
+		if canonical == "" || canonical == "Authorization" {
+			return
+		}
+		if o.headers == nil {
+			o.headers = make(http.Header)
+		}
+		o.headers.Set(canonical, value)
+	}
+}
+
 // Call POSTs input to verb on the object name of gvr, in the workspace config
 // addresses, and decodes the result into out (nil discards it). Neither body
 // is ever put into an error: a credential may be in either.
 func Call(ctx context.Context, config *rest.Config, gvr schema.GroupVersionResource, name, verb string, input, out any) error {
+	return CallWithOptions(ctx, config, gvr, name, verb, input, out)
+}
+
+// CallWithOptions behaves like Call with optional per-call overrides for
+// timeout, response size cap, and extra request headers.
+func CallWithOptions(ctx context.Context, config *rest.Config, gvr schema.GroupVersionResource, name, verb string, input, out any, opts ...CallOption) error {
+	options := callOptions{
+		timeout:          Timeout,
+		maxResponseBytes: MaxResponseBytes,
+	}
+	for _, opt := range opts {
+		if opt != nil {
+			opt(&options)
+		}
+	}
 	client, endpoint, err := address(config, gvr, name, verb)
 	if err != nil {
 		return err
@@ -150,39 +263,52 @@ func Call(ctx context.Context, config *rest.Config, gvr schema.GroupVersionResou
 	if err != nil {
 		return err
 	}
-	ctx, cancel := context.WithTimeout(ctx, Timeout)
-	defer cancel()
+	if !options.timeoutSet || options.timeout > 0 {
+		timeout := Timeout
+		if options.timeoutSet {
+			timeout = options.timeout
+		}
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, timeout)
+		defer cancel()
+	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(body))
 	if err != nil {
 		return err
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "application/json")
+	for key, values := range options.headers {
+		if http.CanonicalHeaderKey(key) == "Authorization" {
+			continue
+		}
+		req.Header[http.CanonicalHeaderKey(key)] = values
+	}
 	resp, err := client.Do(req)
 	if err != nil {
 		return fmt.Errorf("%s: %w", verb, err)
 	}
 	defer func() { _ = resp.Body.Close() }()
-	payload, err := io.ReadAll(io.LimitReader(resp.Body, MaxResponseBytes+1))
+	payload, err := io.ReadAll(io.LimitReader(resp.Body, options.maxResponseBytes+1))
 	if err != nil {
 		return fmt.Errorf("%s: %w", verb, err)
 	}
-	if len(payload) > MaxResponseBytes {
-		return fmt.Errorf("%s: the answer exceeds %d bytes", verb, MaxResponseBytes)
+	if int64(len(payload)) > options.maxResponseBytes {
+		return fmt.Errorf("%s: the answer exceeds %d bytes", verb, options.maxResponseBytes)
 	}
 	var envelope struct {
 		Result json.RawMessage `json:"result"`
 		Error  *Error          `json:"error"`
 	}
 	if err := json.Unmarshal(payload, &envelope); err != nil {
-		return fmt.Errorf("%s: HTTP %d with an answer that is not an envelope", verb, resp.StatusCode)
+		return &HTTPStatusError{Verb: verb, Status: resp.StatusCode, NonEnvelope: true}
 	}
 	if envelope.Error != nil && envelope.Error.Code != "" {
 		envelope.Error.Verb, envelope.Error.Status = verb, resp.StatusCode
 		return envelope.Error
 	}
 	if resp.StatusCode/100 != 2 {
-		return fmt.Errorf("%s: HTTP %d", verb, resp.StatusCode)
+		return &HTTPStatusError{Verb: verb, Status: resp.StatusCode}
 	}
 	if out == nil {
 		return nil

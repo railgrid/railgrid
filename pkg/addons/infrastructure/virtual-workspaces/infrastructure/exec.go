@@ -56,6 +56,7 @@ const (
 	ExecMaxTimeoutSeconds     = 600
 	ExecDefaultOutputBytes    = 256 << 10
 	ExecMaxOutputBytes        = 256 << 10
+	ExecMaxStdinBytes         = 64 << 10
 
 	execMaxBodyBytes       = 512 << 10
 	execMaxArgv            = 64
@@ -87,6 +88,10 @@ type ExecRequest struct {
 	Workdir        string     `json:"workdir,omitempty"`
 	TimeoutSeconds int32      `json:"timeoutSeconds,omitempty"`
 	SourceDigest   string     `json:"sourceDigest,omitempty"`
+	// Stdin is ephemeral command input forwarded in memory only to the
+	// executor's cmd.Stdin pipe. It is bounded to ExecMaxStdinBytes and must
+	// never be echoed, logged, or persisted.
+	Stdin string `json:"stdin,omitempty"`
 }
 
 // ExecResult is the bounded response returned by an Executor. Output is
@@ -136,6 +141,7 @@ type ExecCall struct {
 	// resolved from the platform-owned instance status and contract; callers
 	// cannot select or override it. PersistentExecutor uses it for /exec.
 	ControlTarget  ResolvedTarget
+	AllowUnsynced  bool
 	Request        ExecRequest
 	IdempotencyKey string
 }
@@ -277,6 +283,9 @@ func decodeExecRequest(w http.ResponseWriter, r *http.Request, capability *infra
 		if req.TimeoutSeconds < 0 || req.TimeoutSeconds > limits.timeoutSeconds {
 			return ExecRequest{}, "", fmt.Errorf("timeoutSeconds must be between 0 and %d", limits.timeoutSeconds)
 		}
+		if len(req.Stdin) > ExecMaxStdinBytes {
+			return ExecRequest{}, "", fmt.Errorf("stdin must be at most %d bytes", ExecMaxStdinBytes)
+		}
 	} else {
 		if action == ExecActionPoll && req.SessionID == "" {
 			return ExecRequest{}, "", fmt.Errorf("sessionID is required for %s", action)
@@ -284,7 +293,7 @@ func decodeExecRequest(w http.ResponseWriter, r *http.Request, capability *infra
 		if action == ExecActionCancel && req.SessionID == "" && req.RequestID == "" {
 			return ExecRequest{}, "", fmt.Errorf("sessionID or requestID is required for %s", action)
 		}
-		if len(req.Argv) != 0 || req.Workdir != "" || req.TimeoutSeconds != 0 || req.SourceRevision != 0 || req.SourceDigest != "" {
+		if len(req.Argv) != 0 || req.Workdir != "" || req.TimeoutSeconds != 0 || req.SourceRevision != 0 || req.SourceDigest != "" || req.Stdin != "" {
 			return ExecRequest{}, "", fmt.Errorf("%s accepts only sessionID and optional requestID", action)
 		}
 		if action == ExecActionCancel && req.RequestID != "" && key != "" && key != req.RequestID {

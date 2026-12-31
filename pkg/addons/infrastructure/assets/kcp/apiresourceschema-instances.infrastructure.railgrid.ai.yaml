@@ -1,7 +1,7 @@
 apiVersion: apis.kcp.io/v1alpha1
 kind: APIResourceSchema
 metadata:
-  name: v261231-13f9853f5.instances.infrastructure.railgrid.ai
+  name: v261231-4939d90ac.instances.infrastructure.railgrid.ai
 spec:
   group: infrastructure.railgrid.ai
   names:
@@ -96,6 +96,36 @@ spec:
                   type: string
               required:
               - name
+              type: object
+            lifecycle:
+              description: |-
+                Lifecycle optionally tightens the development lifecycle timeouts declared
+                by the Template. Values may only shorten (or match) the Template's own
+                idleTimeoutSeconds / maxLifetimeSeconds; they can never lengthen them or
+                apply when the Template has no development block.
+              properties:
+                idleTimeoutSeconds:
+                  description: |-
+                    IdleTimeoutSeconds shortens the Template's idle timeout for this
+                    Instance. Zero inherits the Template's value.
+                  format: int64
+                  maximum: 604800
+                  minimum: 0
+                  type: integer
+                  x-kubernetes-validations:
+                  - message: idleTimeoutSeconds is 0 or at least 300
+                    rule: self == 0 || self >= 300
+                maxLifetimeSeconds:
+                  description: |-
+                    MaxLifetimeSeconds shortens the Template's max lifetime for this
+                    Instance. Zero inherits the Template's value.
+                  format: int64
+                  maximum: 604800
+                  minimum: 0
+                  type: integer
+                  x-kubernetes-validations:
+                  - message: maxLifetimeSeconds is 0 or at least 300
+                    rule: self == 0 || self >= 300
               type: object
             oidcBridgeSecretRef:
               description: |-

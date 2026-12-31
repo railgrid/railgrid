@@ -17,6 +17,7 @@ limitations under the License.
 package instance
 
 import (
+	"fmt"
 	"time"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -25,25 +26,163 @@ import (
 	infrav1alpha1 "github.com/railgrid/railgrid/pkg/addons/infrastructure/apis/v1alpha1"
 )
 
-// lifecycleDue is deliberately pure so short-lived test templates can prove
-// expiry without sleeping or a controller-runtime harness. A missing activity
-// marker is fail-closed to the Instance creation time.
-func lifecycleDue(now time.Time, created metav1.Time, development *infrav1alpha1.TemplateDevelopment, runtimeObj *unstructured.Unstructured) (string, bool) {
+const (
+	maxLifecycleSeconds int64 = 604800 // 7 days
+	// maxActivityClockSkew bounds how far ahead of the controller clock a
+	// railgrid.ai/last-activity annotation may be before it is ignored. Values
+	// within this window are clamped to now so modest clock drift between the
+	// virtual workspace and controller does not lose recent activity.
+	maxActivityClockSkew = 30 * time.Second
+)
+
+// parseInstanceLifecycle reads spec.lifecycle from an unstructured Instance,
+// rejecting non-object values, non-integer numbers, and out-of-range fields.
+func parseInstanceLifecycle(inst *unstructured.Unstructured) (*infrav1alpha1.InstanceLifecycle, error) {
+	if inst == nil {
+		return nil, nil
+	}
+	raw, found, err := unstructured.NestedFieldNoCopy(inst.Object, "spec", "lifecycle")
+	if err != nil {
+		return nil, fmt.Errorf("spec.lifecycle: %w", err)
+	}
+	if !found || raw == nil {
+		return nil, nil
+	}
+	obj, ok := raw.(map[string]any)
+	if !ok {
+		return nil, fmt.Errorf("spec.lifecycle must be an object")
+	}
+	lc := &infrav1alpha1.InstanceLifecycle{}
+	if v, exists := obj["idleTimeoutSeconds"]; exists && v != nil {
+		n, ok := generationValue(v)
+		if !ok {
+			return nil, fmt.Errorf("spec.lifecycle.idleTimeoutSeconds must be an integer")
+		}
+		lc.IdleTimeoutSeconds = n
+	}
+	if v, exists := obj["maxLifetimeSeconds"]; exists && v != nil {
+		n, ok := generationValue(v)
+		if !ok {
+			return nil, fmt.Errorf("spec.lifecycle.maxLifetimeSeconds must be an integer")
+		}
+		lc.MaxLifetimeSeconds = n
+	}
+	return lc, nil
+}
+
+// validateInstanceLifecycle enforces bounds and tighten-only semantics on
+// InstanceSpec.Lifecycle relative to Template.Spec.Development.
+func validateInstanceLifecycle(lc *infrav1alpha1.InstanceLifecycle, development *infrav1alpha1.TemplateDevelopment) error {
+	if lc == nil {
+		return nil
+	}
+	if err := validateLifecycleBound("idleTimeoutSeconds", lc.IdleTimeoutSeconds); err != nil {
+		return err
+	}
+	if err := validateLifecycleBound("maxLifetimeSeconds", lc.MaxLifetimeSeconds); err != nil {
+		return err
+	}
+	if lc.IdleTimeoutSeconds == 0 && lc.MaxLifetimeSeconds == 0 {
+		return nil
+	}
+	if development == nil {
+		return fmt.Errorf("spec.lifecycle cannot be set for a template without spec.development")
+	}
+	if lc.IdleTimeoutSeconds > 0 && development.IdleTimeoutSeconds > 0 && lc.IdleTimeoutSeconds > development.IdleTimeoutSeconds {
+		return fmt.Errorf("spec.lifecycle.idleTimeoutSeconds (%d) must not exceed template limit (%d)", lc.IdleTimeoutSeconds, development.IdleTimeoutSeconds)
+	}
+	if lc.MaxLifetimeSeconds > 0 && development.MaxLifetimeSeconds > 0 && lc.MaxLifetimeSeconds > development.MaxLifetimeSeconds {
+		return fmt.Errorf("spec.lifecycle.maxLifetimeSeconds (%d) must not exceed template limit (%d)", lc.MaxLifetimeSeconds, development.MaxLifetimeSeconds)
+	}
+	return nil
+}
+
+func validateLifecycleBound(field string, value int64) error {
+	if value == 0 {
+		return nil
+	}
+	if value < infrav1alpha1.MinIdleTimeoutSeconds || value > maxLifecycleSeconds {
+		return fmt.Errorf("spec.lifecycle.%s (%d) must be 0 or between %d and %d", field, value, infrav1alpha1.MinIdleTimeoutSeconds, maxLifecycleSeconds)
+	}
+	return nil
+}
+
+func effectiveTimeoutSeconds(templateValue, instanceValue int64) int64 {
+	switch {
+	case templateValue <= 0 && instanceValue <= 0:
+		return 0
+	case templateValue <= 0:
+		return instanceValue
+	case instanceValue <= 0:
+		return templateValue
+	default:
+		return min(templateValue, instanceValue)
+	}
+}
+
+func effectiveLifecycle(development *infrav1alpha1.TemplateDevelopment, lifecycle *infrav1alpha1.InstanceLifecycle) (maxLifetimeSeconds, idleTimeoutSeconds int64) {
+	if development == nil {
+		return 0, 0
+	}
+	var instIdle, instMax int64
+	if lifecycle != nil {
+		instIdle = lifecycle.IdleTimeoutSeconds
+		instMax = lifecycle.MaxLifetimeSeconds
+	}
+	return effectiveTimeoutSeconds(development.MaxLifetimeSeconds, instMax),
+		effectiveTimeoutSeconds(development.IdleTimeoutSeconds, instIdle)
+}
+
+// maxLifetimeDue checks only the hard maxLifetimeSeconds deadline without
+// reading runtime activity. Callers use it before fetching currentRuntime;
+// idle-timeout checks require the runtime object's last-activity marker and
+// belong solely to lifecycleDue.
+func maxLifetimeDue(now time.Time, created metav1.Time, development *infrav1alpha1.TemplateDevelopment, lifecycle *infrav1alpha1.InstanceLifecycle) (string, bool) {
 	if development == nil || created.IsZero() {
 		return "", false
 	}
-	if development.MaxLifetimeSeconds > 0 && !now.Before(created.Add(time.Duration(development.MaxLifetimeSeconds)*time.Second)) {
+	maxLifetime, _ := effectiveLifecycle(development, lifecycle)
+	if maxLifetime > 0 && !now.Before(created.Add(time.Duration(maxLifetime)*time.Second)) {
 		return "SandboxExpired", true
 	}
+	return "", false
+}
+
+func lastActivityTime(now time.Time, created metav1.Time, runtimeObj *unstructured.Unstructured) time.Time {
 	last := created.Time
-	if runtimeObj != nil {
-		if raw := runtimeObj.GetAnnotations()[infrav1alpha1.RailgridLastActivityAnnotation]; raw != "" {
-			if parsed, err := time.Parse(time.RFC3339Nano, raw); err == nil && parsed.After(last) && !parsed.After(now) {
-				last = parsed
-			}
-		}
+	if runtimeObj == nil {
+		return last
 	}
-	if development.IdleTimeoutSeconds > 0 && !now.Before(last.Add(time.Duration(development.IdleTimeoutSeconds)*time.Second)) {
+	raw := runtimeObj.GetAnnotations()[infrav1alpha1.RailgridLastActivityAnnotation]
+	if raw == "" {
+		return last
+	}
+	parsed, err := time.Parse(time.RFC3339Nano, raw)
+	if err != nil || !parsed.After(last) {
+		return last
+	}
+	if parsed.After(now) {
+		if parsed.Sub(now) <= maxActivityClockSkew {
+			return now
+		}
+		return last
+	}
+	return parsed
+}
+
+// lifecycleDue is deliberately pure so short-lived test templates can prove
+// expiry without sleeping or a controller-runtime harness. A missing activity
+// marker is fail-closed to the Instance creation time.
+func lifecycleDue(now time.Time, created metav1.Time, development *infrav1alpha1.TemplateDevelopment, lifecycle *infrav1alpha1.InstanceLifecycle, runtimeObj *unstructured.Unstructured) (string, bool) {
+	if reason, due := maxLifetimeDue(now, created, development, lifecycle); due {
+		return reason, true
+	}
+	if development == nil || created.IsZero() {
+		return "", false
+	}
+	_, idleTimeout := effectiveLifecycle(development, lifecycle)
+	last := lastActivityTime(now, created, runtimeObj)
+	if idleTimeout > 0 && !now.Before(last.Add(time.Duration(idleTimeout)*time.Second)) {
 		return "SandboxIdle", true
 	}
 	return "", false
@@ -51,30 +190,24 @@ func lifecycleDue(now time.Time, created metav1.Time, development *infrav1alpha1
 
 // lifecycleRequeueAfter returns how long until this Instance's next computed
 // lifecycle deadline — the earlier of its max lifetime and its idle timeout,
-// both derived from the Template's development block and the Instance's own
-// timestamps. This is the third sanctioned RequeueAfter in
+// both derived from the effective min(template, instance) limits and the
+// Instance's own timestamps. This is the third sanctioned RequeueAfter in
 // docs/provider-connectivity-contract.md § "Pillar 1 carve-outs" ("waking at a
 // computed lifecycle deadline — a specific, derived time the object's own
 // spec/status implies"); it is deliberately NOT a fallback resync, so an
 // Instance with no deadline returns 0 and is next reconciled by an event.
-func lifecycleRequeueAfter(now time.Time, created metav1.Time, development *infrav1alpha1.TemplateDevelopment, runtimeObj *unstructured.Unstructured) time.Duration {
+func lifecycleRequeueAfter(now time.Time, created metav1.Time, development *infrav1alpha1.TemplateDevelopment, lifecycle *infrav1alpha1.InstanceLifecycle, runtimeObj *unstructured.Unstructured) time.Duration {
 	if development == nil || created.IsZero() {
 		return 0
 	}
+	maxLifetime, idleTimeout := effectiveLifecycle(development, lifecycle)
 	deadline := time.Time{}
-	if development.MaxLifetimeSeconds > 0 {
-		deadline = created.Add(time.Duration(development.MaxLifetimeSeconds) * time.Second)
+	if maxLifetime > 0 {
+		deadline = created.Add(time.Duration(maxLifetime) * time.Second)
 	}
-	last := created.Time
-	if runtimeObj != nil {
-		if raw := runtimeObj.GetAnnotations()[infrav1alpha1.RailgridLastActivityAnnotation]; raw != "" {
-			if parsed, err := time.Parse(time.RFC3339Nano, raw); err == nil && parsed.After(last) && !parsed.After(now) {
-				last = parsed
-			}
-		}
-	}
-	if development.IdleTimeoutSeconds > 0 {
-		idle := last.Add(time.Duration(development.IdleTimeoutSeconds) * time.Second)
+	last := lastActivityTime(now, created, runtimeObj)
+	if idleTimeout > 0 {
+		idle := last.Add(time.Duration(idleTimeout) * time.Second)
 		if deadline.IsZero() || idle.Before(deadline) {
 			deadline = idle
 		}
@@ -87,10 +220,7 @@ func lifecycleRequeueAfter(now time.Time, created metav1.Time, development *infr
 		// The deadline has already passed; come straight back to expire it.
 		return time.Second
 	}
-	if wait := time.Until(deadline); wait > 0 {
-		return wait
-	}
-	return time.Second
+	return deadline.Sub(now)
 }
 
 func runtimeReady(obj *unstructured.Unstructured) bool {
