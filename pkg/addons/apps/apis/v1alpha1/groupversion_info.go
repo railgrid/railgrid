@@ -44,6 +44,8 @@ func addKnownTypes(scheme *runtime.Scheme) error {
 	scheme.AddKnownTypes(SchemeGroupVersion,
 		&Project{},
 		&ProjectList{},
+		&SourceWorkspace{},
+		&SourceWorkspaceList{},
 		&Studio{},
 		&StudioList{},
 	)

@@ -1,0 +1,423 @@
+/*
+Copyright 2026 The Railgrid Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package workspace
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"path"
+	"strings"
+	"time"
+)
+
+// ErrSyncConflict reports that upstream diverged on paths that also have local
+// modifications, so auto-publish paused instead of force-pushing or
+// overwriting remote changes.
+var ErrSyncConflict = errors.New("source workspace sync conflict")
+
+// SourceWorkspaceScope identifies a shared git-backed SourceWorkspace checkout.
+// Name is the SourceWorkspace CR name; UID pins the incarnation so a recreated
+// CR never inherits a deleted checkout directory.
+type SourceWorkspaceScope struct {
+	Cluster string
+	Name    string
+	UID     string
+}
+
+// ClosureSpec defines the subset of a SourceWorkspace visible to or watched by
+// a single Project.
+type ClosureSpec struct {
+	// Path is the normalized repo-relative owned root (default ".").
+	Path string
+	// IncludePaths lists shared paths/globs included in the closure.
+	IncludePaths []string
+	// WorkflowFile is the optional repo-relative CI workflow path.
+	WorkflowFile string
+	// RootManifests lists extra root manifest paths (e.g. pnpm-workspace.yaml,
+	// package.json, go.mod) included in dev-sandbox closures.
+	RootManifests []string
+}
+
+// OwnershipKind classifies a repo-relative path relative to one Project.
+type OwnershipKind string
+
+const (
+	OwnershipOwned     OwnershipKind = "owned"
+	OwnershipShared    OwnershipKind = "shared"
+	OwnershipSibling   OwnershipKind = "sibling"
+	OwnershipWorkspace OwnershipKind = "workspace"
+)
+
+// CommitSummary is one commit returned by path-scoped git log.
+type CommitSummary struct {
+	SHA        string    `json:"sha"`
+	ShortSHA   string    `json:"shortSHA"`
+	Subject    string    `json:"subject"`
+	Body       string    `json:"body,omitempty"`
+	Author     string    `json:"author,omitempty"`
+	Email      string    `json:"email,omitempty"`
+	AuthoredAt time.Time `json:"authoredAt,omitempty"`
+	Parents    []string  `json:"parents,omitempty"`
+	// Paths lists changed paths within this commit (bounded, optional).
+	Paths []string `json:"paths,omitempty"`
+}
+
+// LogOptions configures path-scoped commit history queries.
+type LogOptions struct {
+	// ClosurePaths restricts history to commits touching any of these
+	// repo-relative paths/globs (typically Path + IncludePaths + WorkflowFile).
+	// Empty returns repo-wide history.
+	ClosurePaths []string
+	// Limit bounds the number of commits returned (default 50, max 200).
+	Limit int
+	// Ref is an optional starting revision (default HEAD).
+	Ref string
+}
+
+// HistoryReader is the git-backed history/restore interface consumed by
+// apps-workflows (commit history, discovery, subpath restore).
+type HistoryReader interface {
+	// HeadCommit returns the local git HEAD commit SHA (empty if unborn).
+	HeadCommit(ctx context.Context, scope SourceWorkspaceScope) (string, error)
+	// Log returns commits touching opts.ClosurePaths in reverse topological order.
+	Log(ctx context.Context, scope SourceWorkspaceScope, opts LogOptions) ([]CommitSummary, error)
+	// ReadAtCommit returns the raw bytes of relPath at commitSHA.
+	ReadAtCommit(ctx context.Context, scope SourceWorkspaceScope, commitSHA, relPath string) ([]byte, error)
+	// ListTreeAtCommit returns repo-relative file entries at commitSHA,
+	// optionally restricted to pathPrefix ("." or "" for full repo).
+	ListTreeAtCommit(ctx context.Context, scope SourceWorkspaceScope, commitSHA, pathPrefix string) ([]FileInfo, error)
+	// RestoreSubpath replaces ONLY files under ownedPath from commitSHA,
+	// leaving sibling apps and paths outside ownedPath untouched.
+	// preservePaths lists paths inside ownedPath that should not be removed.
+	RestoreSubpath(ctx context.Context, scope SourceWorkspaceScope, commitSHA, ownedPath string, preservePaths []string) (ReplaceTreeResult, error)
+}
+
+// ClosureSnapshot is a repo-relative snapshot of files matching a Project's
+// ClosureSpec, consumed by dev-infra for full sandbox syncs.
+type ClosureSnapshot struct {
+	Revision      uint64
+	HeadCommitSHA string
+	Files         []File
+	Paths         []string
+	// Skipped lists paths omitted due to size or safety checks.
+	Skipped []string
+}
+
+// ClosureDelta is an incremental diff of files matching a Project's
+// ClosureSpec since a previous revision/commit, consumed by dev-infra for
+// delta sandbox syncs.
+type ClosureDelta struct {
+	// FullRequired is true when the baseline is unknown/unavailable or too far
+	// behind, signaling the caller to fall back to ReadClosureSnapshot.
+	FullRequired  bool
+	Revision      uint64
+	HeadCommitSHA string
+	// Changed holds complete bytes for added/modified files in the closure.
+	Changed []File
+	// Deleted lists repo-relative paths removed from the closure.
+	Deleted []string
+	// ChangedPaths lists all changed repo-relative paths observed in the delta
+	// (including deletions), useful for triggering cross-project reload rules.
+	ChangedPaths []string
+}
+
+// SnapshotReader is the scoped closure snapshot and delta interface consumed by
+// dev-infra for Tier 2 dev sandbox syncs.
+type SnapshotReader interface {
+	// ReadClosureSnapshot returns all files in the SourceWorkspace matching closure.
+	ReadClosureSnapshot(ctx context.Context, scope SourceWorkspaceScope, closure ClosureSpec) (ClosureSnapshot, error)
+	// ReadClosureDelta returns files added, modified, or deleted within closure
+	// since (sinceRevision, sinceCommitSHA). Sets FullRequired=true when the
+	// baseline cannot be diffed incrementally.
+	ReadClosureDelta(ctx context.Context, scope SourceWorkspaceScope, sinceRevision uint64, sinceCommitSHA string, closure ClosureSpec) (ClosureDelta, error)
+}
+
+// CloneCredentials holds short-lived HTTPS git credentials obtained from the
+// code add-on's mint-clone-token action.
+type CloneCredentials struct {
+	RemoteURL string
+	Username  string
+	Token     string
+	ExpiresAt time.Time
+	Scoped    bool
+}
+
+// CheckoutOptions configures EnsureCheckout.
+type CheckoutOptions struct {
+	// Branch is the target branch; empty uses remote default branch (or "main"
+	// for unattached git-init directories).
+	Branch string
+	// Credentials, when non-nil and RemoteURL is non-empty, clones or attaches
+	// the remote using shallow partial clone (--depth=1 --filter=blob:none).
+	// When nil, EnsureCheckout initializes an unattached local git repo.
+	Credentials *CloneCredentials
+	// DefaultAuthorName / DefaultAuthorEmail configure local git commits.
+	DefaultAuthorName  string
+	DefaultAuthorEmail string
+}
+
+// CheckoutStatus reports the state of a local git checkout after EnsureCheckout.
+type CheckoutStatus struct {
+	Attached          bool
+	Branch            string
+	HeadCommitSHA     string
+	UpstreamCommitSHA string
+	DirtyPaths        []string
+}
+
+// GitStatus summarizes the working tree and index of a SourceWorkspace checkout.
+type GitStatus struct {
+	Attached          bool
+	Branch            string
+	HeadCommitSHA     string
+	UpstreamCommitSHA string
+	DirtyPaths        []string
+	StagedPaths       []string
+	ConflictPaths     []string
+}
+
+// SyncResult reports the outcome of fetching and auto-rebasing upstream changes.
+type SyncResult struct {
+	Updated           bool
+	HeadCommitSHA     string
+	UpstreamCommitSHA string
+	ChangedPaths      []string
+	Conflict          bool
+	ConflictPaths     []string
+}
+
+// PublishOptions configures creating a local commit and publishing it upstream.
+type PublishOptions struct {
+	Message        string
+	AuthorName     string
+	AuthorEmail    string
+	Branch         string
+	ExpectedHead   string
+	PublishMode    string // "direct" | "pullRequest"
+	BaseBranch     string
+	Credentials    *CloneCredentials
+	CommitPaths    []string // optional subset; empty commits all dirty paths
+	AllowEmptyPush bool
+}
+
+// PublishResult reports the outcome of a commit/publish operation.
+type PublishResult struct {
+	CommitSHA         string
+	TreeSHA           string
+	BaseCommitSHA     string
+	Bundle            []byte // git bundle containing CommitSHA (for code stage-snapshot / publish-snapshot)
+	Pushed            bool
+	Conflict          bool
+	ConflictPaths     []string
+	UpstreamCommitSHA string
+}
+
+// SearchOptions configures repo-wide or closure-scoped text search.
+type SearchOptions struct {
+	Query        string
+	PathPrefix   string // "." or "" searches full workspace
+	Closure      *ClosureSpec
+	MaxResults   int
+	CaseFold     bool
+}
+
+// SearchMatch is one matching line returned by SearchFiles.
+type SearchMatch struct {
+	Path    string `json:"path"`
+	Line    int    `json:"line"`
+	Snippet string `json:"snippet"`
+}
+
+// GitWorkspace is the unified interface implemented by the git-backed
+// SourceWorkspace engine.
+type GitWorkspace interface {
+	HistoryReader
+	SnapshotReader
+
+	EnsureCheckout(ctx context.Context, scope SourceWorkspaceScope, opts CheckoutOptions) (CheckoutStatus, error)
+	AttachRemote(ctx context.Context, scope SourceWorkspaceScope, creds CloneCredentials, branch string) (CheckoutStatus, error)
+	Status(ctx context.Context, scope SourceWorkspaceScope) (GitStatus, error)
+	SyncRemote(ctx context.Context, scope SourceWorkspaceScope, creds CloneCredentials, branch string) (SyncResult, error)
+	CommitLocal(ctx context.Context, scope SourceWorkspaceScope, opts PublishOptions) (PublishResult, error)
+	SearchFiles(ctx context.Context, scope SourceWorkspaceScope, opts SearchOptions) ([]SearchMatch, error)
+	DeleteCheckout(ctx context.Context, scope SourceWorkspaceScope) error
+}
+
+// NormalizeRepoPath returns the canonical repo-relative directory path for a
+// Project binding. Empty or "." returns ".".
+func NormalizeRepoPath(raw string) (string, error) {
+	trimmed := strings.TrimSpace(strings.ReplaceAll(raw, "\\", "/"))
+	if trimmed == "" || trimmed == "." || trimmed == "./" {
+		return ".", nil
+	}
+	if strings.HasPrefix(trimmed, "/") || path.IsAbs(trimmed) {
+		return "", fmt.Errorf("repository path %q must be relative", raw)
+	}
+	if strings.ContainsRune(trimmed, '\x00') {
+		return "", fmt.Errorf("repository path %q cannot contain NUL", raw)
+	}
+	for _, seg := range strings.Split(trimmed, "/") {
+		if seg == ".." {
+			return "", fmt.Errorf("repository path %q cannot contain %q", raw, "..")
+		}
+		if strings.EqualFold(seg, ".git") {
+			return "", fmt.Errorf("repository path %q cannot reference .git", raw)
+		}
+	}
+	clean := path.Clean(trimmed)
+	if clean == "." || clean == "" {
+		return ".", nil
+	}
+	clean = strings.TrimPrefix(clean, "./")
+	clean = strings.TrimSuffix(clean, "/")
+	if clean == "" {
+		return ".", nil
+	}
+	return clean, nil
+}
+
+// PathsOverlap reports whether two repository-relative Project owned paths
+// overlap (equal, either is ".", or one is a directory prefix of the other).
+func PathsOverlap(a, b string) (bool, error) {
+	na, err := NormalizeRepoPath(a)
+	if err != nil {
+		return false, err
+	}
+	nb, err := NormalizeRepoPath(b)
+	if err != nil {
+		return false, err
+	}
+	if na == "." || nb == "." || na == nb {
+		return true, nil
+	}
+	if strings.HasPrefix(na, nb+"/") || strings.HasPrefix(nb, na+"/") {
+		return true, nil
+	}
+	return false, nil
+}
+
+// MatchesClosure reports whether relPath falls inside the given Project closure.
+func MatchesClosure(relPath string, closure ClosureSpec) bool {
+	p, err := NormalizeRepoPath(relPath)
+	if err != nil || p == "." {
+		return false
+	}
+	owned, err := NormalizeRepoPath(closure.Path)
+	if err != nil {
+		owned = "."
+	}
+	if owned == "." || p == owned || strings.HasPrefix(p, owned+"/") {
+		return true
+	}
+	if wf := strings.TrimSpace(strings.ReplaceAll(closure.WorkflowFile, "\\", "/")); wf != "" {
+		if nwf, err := NormalizeRepoPath(wf); err == nil && p == nwf {
+			return true
+		}
+	}
+	for _, inc := range closure.IncludePaths {
+		if matchRepoGlob(inc, p) {
+			return true
+		}
+	}
+	for _, rm := range closure.RootManifests {
+		if matchRepoGlob(rm, p) {
+			return true
+		}
+	}
+	return false
+}
+
+// ClassifyPathOwnership classifies relPath relative to a Project's owned path,
+// shared includePaths/workflowFile, and sibling Projects' owned paths.
+func ClassifyPathOwnership(relPath, ownedPath string, includePaths []string, workflowFile string, siblingPaths []string) OwnershipKind {
+	p, err := NormalizeRepoPath(relPath)
+	if err != nil || p == "." {
+		return OwnershipWorkspace
+	}
+	owned, err := NormalizeRepoPath(ownedPath)
+	if err != nil {
+		owned = "."
+	}
+	if owned == "." || p == owned || strings.HasPrefix(p, owned+"/") {
+		return OwnershipOwned
+	}
+	if wf := strings.TrimSpace(strings.ReplaceAll(workflowFile, "\\", "/")); wf != "" {
+		if nwf, err := NormalizeRepoPath(wf); err == nil && p == nwf {
+			return OwnershipShared
+		}
+	}
+	for _, inc := range includePaths {
+		if matchRepoGlob(inc, p) {
+			return OwnershipShared
+		}
+	}
+	for _, sib := range siblingPaths {
+		ns, err := NormalizeRepoPath(sib)
+		if err != nil {
+			continue
+		}
+		if ns == "." || p == ns || strings.HasPrefix(p, ns+"/") {
+			return OwnershipSibling
+		}
+	}
+	return OwnershipWorkspace
+}
+
+// matchRepoGlob matches a repo-relative glob pattern (supporting "*", "?",
+// character classes, and "**" recursive segments) against a normalized
+// repo-relative file path. A bare directory prefix without wildcards matches
+// both the exact path and descendants under it.
+func matchRepoGlob(pattern, relPath string) bool {
+	pat := strings.TrimSpace(strings.ReplaceAll(pattern, "\\", "/"))
+	pat = strings.TrimPrefix(pat, "./")
+	pat = strings.TrimSuffix(pat, "/")
+	if pat == "" {
+		return false
+	}
+	if pat == "." || pat == "**" {
+		return true
+	}
+	if !strings.ContainsAny(pat, "*?[") {
+		return relPath == pat || strings.HasPrefix(relPath, pat+"/")
+	}
+	return matchSegments(strings.Split(pat, "/"), strings.Split(relPath, "/"))
+}
+
+func matchSegments(patSegs, pathSegs []string) bool {
+	if len(patSegs) == 0 {
+		return len(pathSegs) == 0
+	}
+	if patSegs[0] == "**" {
+		// Match zero segments or consume one path segment.
+		if matchSegments(patSegs[1:], pathSegs) {
+			return true
+		}
+		if len(pathSegs) > 0 {
+			return matchSegments(patSegs, pathSegs[1:])
+		}
+		return false
+	}
+	if len(pathSegs) == 0 {
+		return false
+	}
+	ok, err := path.Match(patSegs[0], pathSegs[0])
+	if err != nil || !ok {
+		return false
+	}
+	return matchSegments(patSegs[1:], pathSegs[1:])
+}
