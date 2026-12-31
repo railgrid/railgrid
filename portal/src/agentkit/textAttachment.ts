@@ -8,8 +8,10 @@ export const MAX_TEXT_ATTACHMENT_HOVER_FULL_COUNT_BYTES = 256 << 10
 export const MAX_TEXT_ATTACHMENT_READER_BYTES = 1 << 20
 export const MAX_TEXT_ATTACHMENT_HIGHLIGHT_MATCHES = 500
 
-const PROSE_TEXT_EXTENSIONS = new Set(['.txt', '.md', '.markdown', '.rst', '.adoc', '.org'])
+const PROSE_TEXT_EXTENSIONS = new Set(['.txt', '.md', '.markdown', '.mdown', '.mkd', '.mkdn', '.rst', '.adoc', '.org'])
 const PROSE_TEXT_CONTENT_TYPES = new Set(['text/plain', 'text/markdown', 'text/x-markdown'])
+const MARKDOWN_EXTENSIONS = new Set(['.md', '.markdown', '.mdown', '.mkd', '.mkdn'])
+const MARKDOWN_CONTENT_TYPES = new Set(['text/markdown', 'text/x-markdown'])
 
 export function isPastedTextAttachment(
   receipt: Pick<AgentKitAttachmentReceipt, 'filename' | 'contentType'>,
@@ -24,21 +26,79 @@ export function attachmentDisplayLabel(
   return isPastedTextAttachment(receipt) ? 'Pasted text' : receipt.filename
 }
 
+function normalizeMimeType(contentType?: string): string {
+  return (contentType ?? '').split(';')[0].trim().toLowerCase()
+}
+
+function fileBasename(filename: string): string {
+  const trimmed = filename.trim().toLowerCase()
+  const slash = Math.max(trimmed.lastIndexOf('/'), trimmed.lastIndexOf('\\'))
+  return slash >= 0 ? trimmed.slice(slash + 1) : trimmed
+}
+
+export function isMarkdownTextAttachment(filename: string, contentType?: string): boolean {
+  const cleanName = fileBasename(filename)
+  const dot = cleanName.lastIndexOf('.')
+  if (dot >= 0 && dot < cleanName.length - 1) {
+    return MARKDOWN_EXTENSIONS.has(cleanName.slice(dot))
+  }
+  return MARKDOWN_CONTENT_TYPES.has(normalizeMimeType(contentType))
+}
+
 export function isMonospaceTextAttachment(filename: string, contentType?: string): boolean {
-  const cleanName = filename.trim().toLowerCase()
+  const cleanName = fileBasename(filename)
   const dot = cleanName.lastIndexOf('.')
   if (dot >= 0 && dot < cleanName.length - 1) {
     const ext = cleanName.slice(dot)
     return !PROSE_TEXT_EXTENSIONS.has(ext)
   }
-  const normalizedType = (contentType ?? '').trim().toLowerCase()
-  if (normalizedType === 'text/markdown' || normalizedType === 'text/x-markdown') {
+  const normalizedType = normalizeMimeType(contentType)
+  if (MARKDOWN_CONTENT_TYPES.has(normalizedType)) {
     return false
   }
   if (!cleanName && normalizedType && PROSE_TEXT_CONTENT_TYPES.has(normalizedType)) {
     return false
   }
   return true
+}
+
+export function slugifyMarkdownHeading(text: string): string {
+  return text
+    .trim()
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}\s_-]/gu, '')
+    .replace(/\s/gu, '-')
+}
+
+export function findMarkdownHeadingByAnchor(
+  headingTexts: readonly string[],
+  rawAnchor: string,
+): number {
+  const stripped = rawAnchor.trim().replace(/^#+/u, '')
+  if (!stripped) return -1
+  let decoded = stripped
+  try {
+    decoded = decodeURIComponent(stripped)
+  } catch {
+    decoded = stripped
+  }
+  const target = decoded.trim().toLowerCase()
+  if (!target) return -1
+
+  const seen = new Map<string, number>()
+  const slugs = headingTexts.map((text) => {
+    const base = slugifyMarkdownHeading(text)
+    if (!base) return ''
+    const count = seen.get(base) ?? 0
+    seen.set(base, count + 1)
+    return count === 0 ? base : `${base}-${count}`
+  })
+
+  const exactIdx = slugs.indexOf(target)
+  if (exactIdx >= 0) return exactIdx
+
+  const collapsedTarget = target.replace(/-+/gu, '-')
+  return slugs.findIndex(slug => Boolean(slug) && slug.replace(/-+/gu, '-') === collapsedTarget)
 }
 
 export function formatLineCountLabel(lineCount: number): string {

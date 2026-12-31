@@ -139,9 +139,9 @@ function findUnescapedDollar(src: string): number {
   return -1
 }
 
-function configureMathExtensions(): void {
-  if (typeof markdown.use !== 'function') return
-  markdown.use({
+function configureMathExtensions(instance: Marked): void {
+  if (typeof instance.use !== 'function') return
+  instance.use({
     extensions: [
       {
         name: 'mathBlock',
@@ -251,7 +251,8 @@ function configureMathExtensions(): void {
   })
 }
 
-configureMathExtensions()
+configureMathExtensions(markdown)
+configureMathExtensions(documentMarkdown)
 
 function ensureSanitizerHook(): void {
   if (typeof DOMPurify?.addHook !== 'function') return
@@ -278,8 +279,8 @@ function ensureSanitizerHook(): void {
       node.classList.remove(...FORGED_ENTITY_CLASSES)
     }
     if (node instanceof HTMLAnchorElement && node.hasAttribute('href')) {
-      const href = node.getAttribute('href') || ''
-      if (!href.startsWith('#railgrid-')) {
+      const href = (node.getAttribute('href') || '').trim()
+      if (href && !href.startsWith('#')) {
         node.setAttribute('target', '_blank')
         node.setAttribute('rel', 'noopener noreferrer')
       }
@@ -294,16 +295,9 @@ export function sanitizedMarkdown(source: string): string {
 }
 
 export function sanitizedDocumentMarkdown(source: string): string {
-  if (!source) return ''
-  ensureSanitizerHook()
-  const parsed = documentMarkdown.parse(source)
-  const rawHTML = typeof parsed === 'string' ? parsed : ''
-  const sanitized = DOMPurify.sanitize(rawHTML, { USE_PROFILES: { html: true } })
-  if (sanitized.includes('<table') && typeof DOMParser === 'function') {
-    const doc = new DOMParser().parseFromString(`<body>${sanitized}</body>`, 'text/html')
-    if (wrapScrollableTablesInDoc(doc)) return doc.body.innerHTML
-  }
-  return sanitized
+  const input = source || ''
+  if (!input) return ''
+  return renderWithDecorators(documentMarkdown, input)
 }
 
 // Copy controls are intentionally attached after sanitization rather than
@@ -522,10 +516,92 @@ interface ResolvedFileTokenEntry {
   endLine?: number
 }
 
+interface RenderWithDecoratorsOptions {
+  chatMode?: boolean
+  subagentTargets?: ReadonlyMap<string, string>
+  fileLinks?: FileLinkIndex
+}
+
 function rewriteConversationLinks(
+  instance: Marked,
+  tokens: ReturnType<Marked['lexer']>,
   source: string,
+  renderNonce: string,
+  fileEntries: Map<string, ResolvedFileTokenEntry>,
   subagentTargets?: ReadonlyMap<string, string>,
   fileLinks?: FileLinkIndex,
+): void {
+  const mayHaveSubagents = source.includes(CONVERSATION_LINK_PREFIX)
+  const mayHaveFileLinks = Boolean(fileLinks) || source.includes('file://') || source.includes(FILE_LINK_HASH_PREFIX)
+  const mayHaveImages = source.includes('![') || source.includes(ATTACHMENT_IMAGE_PREFIX)
+  if (!mayHaveSubagents && !mayHaveFileLinks && !mayHaveImages) return
+  let nextFileKey = 0
+  instance.walkTokens(tokens, token => {
+    if (token.type === 'image' && typeof token.href === 'string') {
+      const href = token.href.trim()
+      if (href.startsWith(ATTACHMENT_IMAGE_PREFIX)) {
+        const rawID = href.slice(ATTACHMENT_IMAGE_PREFIX.length)
+        let id = rawID
+        try {
+          id = decodeURIComponent(rawID)
+        } catch {
+          id = ''
+        }
+        token.href = isValidAssistantAttachmentID(id)
+          ? `${ATTACHMENT_IMAGE_HASH_PREFIX}${encodeURIComponent(id)}`
+          : ''
+        return
+      }
+      if (isHostLocalImagePath(href)) {
+        token.href = LOCAL_IMAGE_HASH_SENTINEL
+      }
+      return
+    }
+    if (token.type !== 'link' || typeof token.href !== 'string') return
+    if (token.href.startsWith(FILE_LINK_HASH_PREFIX)) {
+      token.href = FILE_LINK_UNRESOLVED_SENTINEL
+      return
+    }
+    if (mayHaveSubagents && token.href.startsWith(CONVERSATION_LINK_PREFIX)) {
+      const rawRef = token.href.slice(CONVERSATION_LINK_PREFIX.length)
+      let target = subagentTargets?.get(rawRef)
+      if (!target && rawRef) {
+        try {
+          target = subagentTargets?.get(decodeURIComponent(rawRef))
+        } catch {
+          target = undefined
+        }
+      }
+      token.href = target ? `${SUBAGENT_LINK_PREFIX}${encodeURIComponent(target)}` : SUBAGENT_LINK_PREFIX
+      return
+    }
+    if (mayHaveFileLinks) {
+      const parsed = parseFileReference(token.href, { decodePercent: true })
+      if (parsed) {
+        const resolved = fileLinks?.resolve(parsed.rawPath) ?? null
+        if (resolved) {
+          const key = `${renderNonce}-${nextFileKey++}`
+          fileEntries.set(key, {
+            resolved,
+            ...(parsed.startLine !== undefined ? { startLine: parsed.startLine } : {}),
+            ...(parsed.endLine !== undefined ? { endLine: parsed.endLine } : {}),
+          })
+          token.href = `${FILE_LINK_HASH_PREFIX}${key}`
+          return
+        }
+        if (parsed.isFileURL) {
+          token.href = FILE_LINK_UNRESOLVED_SENTINEL
+          return
+        }
+      }
+    }
+  })
+}
+
+function parseMarkdownWithMath(
+  instance: Marked,
+  source: string,
+  options: RenderWithDecoratorsOptions,
 ): { html: string; fileEntries: Map<string, ResolvedFileTokenEntry>; mathEntries: Map<string, MathTokenEntry> } {
   const fileEntries = new Map<string, ResolvedFileTokenEntry>()
   const mathEntries = new Map<string, MathTokenEntry>()
@@ -535,74 +611,19 @@ function rewriteConversationLinks(
   const prevCollector = activeMathCollector
   activeMathCollector = mayHaveMath ? { nonce: renderNonce, nextKey: 0, entries: mathEntries } : null
   try {
-    const tokens = markdown.lexer(source)
-    const mayHaveSubagents = source.includes(CONVERSATION_LINK_PREFIX)
-    const mayHaveFileLinks = Boolean(fileLinks) || source.includes('file://') || source.includes(FILE_LINK_HASH_PREFIX)
-    const mayHaveImages = source.includes('![') || source.includes(ATTACHMENT_IMAGE_PREFIX)
-    if (mayHaveSubagents || mayHaveFileLinks || mayHaveImages) {
-      let nextFileKey = 0
-      markdown.walkTokens(tokens, token => {
-        if (token.type === 'image' && typeof token.href === 'string') {
-          const href = token.href.trim()
-          if (href.startsWith(ATTACHMENT_IMAGE_PREFIX)) {
-            const rawID = href.slice(ATTACHMENT_IMAGE_PREFIX.length)
-            let id = rawID
-            try {
-              id = decodeURIComponent(rawID)
-            } catch {
-              id = ''
-            }
-            token.href = isValidAssistantAttachmentID(id)
-              ? `${ATTACHMENT_IMAGE_HASH_PREFIX}${encodeURIComponent(id)}`
-              : ''
-            return
-          }
-          if (isHostLocalImagePath(href)) {
-            token.href = LOCAL_IMAGE_HASH_SENTINEL
-          }
-          return
-        }
-        if (token.type !== 'link' || typeof token.href !== 'string') return
-        if (token.href.startsWith(FILE_LINK_HASH_PREFIX)) {
-          token.href = FILE_LINK_UNRESOLVED_SENTINEL
-          return
-        }
-        if (mayHaveSubagents && token.href.startsWith(CONVERSATION_LINK_PREFIX)) {
-          const rawRef = token.href.slice(CONVERSATION_LINK_PREFIX.length)
-          let target = subagentTargets?.get(rawRef)
-          if (!target && rawRef) {
-            try {
-              target = subagentTargets?.get(decodeURIComponent(rawRef))
-            } catch {
-              target = undefined
-            }
-          }
-          token.href = target ? `${SUBAGENT_LINK_PREFIX}${encodeURIComponent(target)}` : SUBAGENT_LINK_PREFIX
-          return
-        }
-        if (mayHaveFileLinks) {
-          const parsed = parseFileReference(token.href, { decodePercent: true })
-          if (parsed) {
-            const resolved = fileLinks?.resolve(parsed.rawPath) ?? null
-            if (resolved) {
-              const key = `${renderNonce}-${nextFileKey++}`
-              fileEntries.set(key, {
-                resolved,
-                ...(parsed.startLine !== undefined ? { startLine: parsed.startLine } : {}),
-                ...(parsed.endLine !== undefined ? { endLine: parsed.endLine } : {}),
-              })
-              token.href = `${FILE_LINK_HASH_PREFIX}${key}`
-              return
-            }
-            if (parsed.isFileURL) {
-              token.href = FILE_LINK_UNRESOLVED_SENTINEL
-              return
-            }
-          }
-        }
-      })
+    const tokens = instance.lexer(source)
+    if (options.chatMode) {
+      rewriteConversationLinks(
+        instance,
+        tokens,
+        source,
+        renderNonce,
+        fileEntries,
+        options.subagentTargets,
+        options.fileLinks,
+      )
     }
-    return { html: markdown.parser(tokens), fileEntries, mathEntries }
+    return { html: instance.parser(tokens), fileEntries, mathEntries }
   } finally {
     activeMathCollector = prevCollector
   }
@@ -1478,6 +1499,57 @@ export function clearSanitizedMarkdownCacheForTest(): void {
   sanitizedHTMLCache.clear()
 }
 
+function renderWithDecorators(
+  instance: Marked,
+  input: string,
+  options: RenderWithDecoratorsOptions = {},
+): string {
+  ensureSanitizerHook()
+  const { html: rawHTML, fileEntries, mathEntries } = parseMarkdownWithMath(instance, input, options)
+  const prevMathRenderEntries = activeMathRenderEntries
+  activeMathRenderEntries = typeof DOMParser === 'function' && mathEntries.size > 0 ? mathEntries : null
+  let sanitized: string
+  try {
+    sanitized = DOMPurify.sanitize(rawHTML, { USE_PROFILES: { html: true } })
+  } finally {
+    activeMathRenderEntries = prevMathRenderEntries
+  }
+  const chatMode = Boolean(options.chatMode)
+  const hasMath = mathEntries.size > 0 || sanitized.includes(MATH_PLACEHOLDER_ATTR)
+  const hasAttachmentImages = chatMode && (
+    sanitized.includes(ATTACHMENT_IMAGE_HASH_PREFIX)
+    || sanitized.includes(LOCAL_IMAGE_HASH_SENTINEL)
+    || sanitized.includes('<img')
+  )
+  const hasSubagents = chatMode && sanitized.includes(SUBAGENT_LINK_PREFIX)
+  const hasFileLinks = chatMode && (sanitized.includes(FILE_LINK_HASH_PREFIX) || (Boolean(options.fileLinks) && sanitized.includes('<code')))
+  const hasEntities = chatMode && (sanitized.includes('<code') || sanitized.includes('<a '))
+  const hasCallouts = sanitized.includes('<blockquote') && sanitized.includes('[!')
+  const hasMermaid = sanitized.includes('language-mermaid')
+  const hasPreCode = sanitized.includes('<pre') && sanitized.includes('<code')
+  const hasTaskLists = sanitized.includes('<li') && sanitized.includes('checkbox')
+  const hasTables = sanitized.includes('<table')
+  if (
+    (hasMath || hasAttachmentImages || hasSubagents || hasFileLinks || hasEntities || hasCallouts || hasMermaid || hasPreCode || hasTaskLists || hasTables)
+    && typeof DOMParser === 'function'
+  ) {
+    const doc = new DOMParser().parseFromString(`<body>${sanitized}</body>`, 'text/html')
+    let changed = false
+    if (hasMath) changed = decorateMathInDoc(doc, mathEntries) || changed
+    if (hasAttachmentImages) changed = decorateAttachmentImagesInDoc(doc) || changed
+    if (hasSubagents) changed = decorateSubagentLinksInDoc(doc, options.subagentTargets) || changed
+    if (hasFileLinks) changed = decorateFileLinksInDoc(doc, fileEntries, options.fileLinks) || changed
+    if (hasEntities) changed = decorateInlineEntitiesInDoc(doc) || changed
+    if (hasCallouts) changed = decorateCalloutAlertsInDoc(doc) || changed
+    if (hasMermaid) changed = decorateMermaidBlocksInDoc(doc) || changed
+    if (hasPreCode) changed = decorateDiffCodeBlocksInDoc(doc) || changed
+    if (hasTaskLists) changed = decorateTaskListsInDoc(doc) || changed
+    if (hasTables) changed = wrapScrollableTablesInDoc(doc) || changed
+    if (changed) return doc.body.innerHTML
+  }
+  return sanitized
+}
+
 function renderSanitizedHTML(
   source: string,
   subagentTargets?: ReadonlyMap<string, string>,
@@ -1498,47 +1570,11 @@ function renderSanitizedHTML(
       return cached
     }
   }
-  ensureSanitizerHook()
-  const { html: rawHTML, fileEntries, mathEntries } = rewriteConversationLinks(input, subagentTargets, fileLinks)
-  const prevMathRenderEntries = activeMathRenderEntries
-  activeMathRenderEntries = typeof DOMParser === 'function' && mathEntries.size > 0 ? mathEntries : null
-  let sanitized: string
-  try {
-    sanitized = DOMPurify.sanitize(rawHTML, { USE_PROFILES: { html: true } })
-  } finally {
-    activeMathRenderEntries = prevMathRenderEntries
-  }
-  const hasMath = mathEntries.size > 0 || sanitized.includes(MATH_PLACEHOLDER_ATTR)
-  const hasAttachmentImages = sanitized.includes(ATTACHMENT_IMAGE_HASH_PREFIX)
-    || sanitized.includes(LOCAL_IMAGE_HASH_SENTINEL)
-    || sanitized.includes('<img')
-  const hasSubagents = sanitized.includes(SUBAGENT_LINK_PREFIX)
-  const hasFileLinks = sanitized.includes(FILE_LINK_HASH_PREFIX) || (Boolean(fileLinks) && sanitized.includes('<code'))
-  const hasEntities = sanitized.includes('<code') || sanitized.includes('<a ')
-  const hasCallouts = sanitized.includes('<blockquote') && sanitized.includes('[!')
-  const hasMermaid = sanitized.includes('language-mermaid')
-  const hasPreCode = sanitized.includes('<pre') && sanitized.includes('<code')
-  const hasTaskLists = sanitized.includes('<li') && sanitized.includes('checkbox')
-  const hasTables = sanitized.includes('<table')
-  let rendered = sanitized
-  if (
-    (hasMath || hasAttachmentImages || hasSubagents || hasFileLinks || hasEntities || hasCallouts || hasMermaid || hasPreCode || hasTaskLists || hasTables)
-    && typeof DOMParser === 'function'
-  ) {
-    const doc = new DOMParser().parseFromString(`<body>${sanitized}</body>`, 'text/html')
-    let changed = false
-    if (hasMath) changed = decorateMathInDoc(doc, mathEntries) || changed
-    if (hasAttachmentImages) changed = decorateAttachmentImagesInDoc(doc) || changed
-    if (hasSubagents) changed = decorateSubagentLinksInDoc(doc, subagentTargets) || changed
-    if (hasFileLinks) changed = decorateFileLinksInDoc(doc, fileEntries, fileLinks) || changed
-    if (hasEntities) changed = decorateInlineEntitiesInDoc(doc) || changed
-    if (hasCallouts) changed = decorateCalloutAlertsInDoc(doc) || changed
-    if (hasMermaid) changed = decorateMermaidBlocksInDoc(doc) || changed
-    if (hasPreCode) changed = decorateDiffCodeBlocksInDoc(doc) || changed
-    if (hasTaskLists) changed = decorateTaskListsInDoc(doc) || changed
-    if (hasTables) changed = wrapScrollableTablesInDoc(doc) || changed
-    if (changed) rendered = doc.body.innerHTML
-  }
+  const rendered = renderWithDecorators(markdown, input, {
+    chatMode: true,
+    subagentTargets,
+    fileLinks,
+  })
   if (useCache) {
     sanitizedHTMLCache.set(key, rendered)
     if (sanitizedHTMLCache.size > MAX_SANITIZED_HTML_CACHE) {

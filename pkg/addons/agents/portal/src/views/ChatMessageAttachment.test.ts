@@ -1,6 +1,21 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { computed, effectScope, nextTick, reactive, ref, watch } from 'vue'
+import { computed, effectScope, nextTick, onMounted, reactive, ref, watch } from 'vue'
 import ts from 'typescript'
+
+const { sanitizeSpy } = vi.hoisted(() => ({
+  sanitizeSpy: vi.fn((html: string, _cfg?: unknown) =>
+    html
+      .replace(/<script[\s\S]*?<\/script>/gi, '')
+      .replace(/\son\w+="[^"]*"/gi, ''),
+  ),
+}))
+
+vi.mock('dompurify', () => ({
+  default: {
+    addHook: vi.fn(),
+    sanitize: sanitizeSpy,
+  },
+}))
 import {
   assistantAttachmentContentTypeKind,
   assistantAttachmentMetaLabel,
@@ -9,9 +24,11 @@ import {
 } from '@portal/agentkit/composerAttachments'
 import {
   attachmentDisplayLabel,
+  findMarkdownHeadingByAnchor,
   findTextMatches,
   formatAttachmentReaderStats,
   formatLineCountLabel,
+  isMarkdownTextAttachment,
   isMonospaceTextAttachment,
   isPastedTextAttachment,
   MAX_TEXT_ATTACHMENT_HIGHLIGHT_MATCHES,
@@ -23,6 +40,7 @@ import {
   splitTextAttachmentLines,
   summarizeTextAttachment,
 } from '@portal/agentkit/textAttachment'
+import { sanitizedDocumentMarkdown } from '@portal/agentkit/markdown'
 import { useHoverDetailCard } from '@portal/agentkit/useHoverDetailCard'
 import type { AgentKitAttachmentReceipt } from '@portal/agentkit/composer'
 import receiptsSource from '@portal/agentkit/AIAttachmentReceipts.vue?raw'
@@ -119,6 +137,8 @@ function createReaderHarness(opts: {
   receipt: AgentKitAttachmentReceipt
   loadAttachment: (receipt: AgentKitAttachmentReceipt, signal: AbortSignal) => Promise<Blob>
   copyTextToClipboard: (text: string) => Promise<boolean>
+  attachCodeCopy?: (root: ParentNode, selector?: string) => void
+  richMarkdownHydrator?: { sync: (root: ParentNode) => void; dispose: () => void }
 }) {
   const scope = effectScope()
   const unmountCallbacks: Array<() => void> = []
@@ -132,20 +152,21 @@ function createReaderHarness(opts: {
     variant: 'modal' as const,
   })
   const emit = vi.fn()
+  const hydrator = opts.richMarkdownHydrator ?? { sync: () => {}, dispose: () => {} }
   const state = scope.run(() => {
     const fn = new Function(
-      '__injectedProps', '__injectedEmit', 'computed', 'nextTick', 'ref', 'watch', 'onBeforeUnmount',
+      '__injectedProps', '__injectedEmit', 'computed', 'nextTick', 'onMounted', 'ref', 'useId', 'watch', 'onBeforeUnmount',
       'AlertCircle', 'Check', 'ChevronDown', 'ChevronUp', 'ClipboardType', 'Copy', 'Download', 'FileCode2', 'FileText', 'Hash', 'Loader2', 'RotateCcw', 'Search', 'WrapText', 'X',
-      'assistantAttachmentSizeLabel', 'ensureAgentUIStyles', 'copyTextToClipboard',
-      'attachmentDisplayLabel', 'findTextMatches', 'formatAttachmentReaderStats', 'isMonospaceTextAttachment', 'isPastedTextAttachment',
+      'Tabs', 'assistantAttachmentSizeLabel', 'attachCodeCopy', 'sanitizedDocumentMarkdown', 'createRichMarkdownHydrator', 'ensureAgentUIStyles', 'copyTextToClipboard',
+      'attachmentDisplayLabel', 'findMarkdownHeadingByAnchor', 'findTextMatches', 'formatAttachmentReaderStats', 'isMarkdownTextAttachment', 'isMonospaceTextAttachment', 'isPastedTextAttachment',
       'MAX_TEXT_ATTACHMENT_HIGHLIGHT_MATCHES', 'MAX_TEXT_ATTACHMENT_READER_BYTES', 'saveBlobAsDownload', 'splitLineByMatches', 'splitTextAttachmentLines', 'summarizeTextAttachment',
-      `${outputText}\nreturn { loading, textContent, loadedBlob, truncatedToLimit, copied, actionError, query, effectiveQuery, copying, downloading, copyAll, downloadFile, lines, statsLabel }`,
+      `${outputText}\nreturn { loading, textContent, loadedBlob, truncatedToLimit, copied, actionError, query, effectiveQuery, copying, downloading, copyAll, downloadFile, lines, statsLabel, isMarkdown, viewMode, isFormattedMarkdown, renderedMarkdown, selectViewMode, markdownRef, onMarkdownClick, syncMarkdownEnhancements }`,
     )
     return fn(
-      props, emit, computed, nextTick, ref, watch, (cb: () => void) => { unmountCallbacks.push(cb) },
+      props, emit, computed, nextTick, onMounted, ref, () => 'reader-test-id', watch, (cb: () => void) => { unmountCallbacks.push(cb) },
       {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {},
-      assistantAttachmentSizeLabel, () => {}, opts.copyTextToClipboard,
-      attachmentDisplayLabel, findTextMatches, formatAttachmentReaderStats, isMonospaceTextAttachment, isPastedTextAttachment,
+      {}, assistantAttachmentSizeLabel, opts.attachCodeCopy ?? (() => {}), sanitizedDocumentMarkdown, () => hydrator, () => {}, opts.copyTextToClipboard,
+      attachmentDisplayLabel, findMarkdownHeadingByAnchor, findTextMatches, formatAttachmentReaderStats, isMarkdownTextAttachment, isMonospaceTextAttachment, isPastedTextAttachment,
       MAX_TEXT_ATTACHMENT_HIGHLIGHT_MATCHES, MAX_TEXT_ATTACHMENT_READER_BYTES, saveBlobAsDownload, splitLineByMatches, splitTextAttachmentLines, summarizeTextAttachment,
     )
   }) as {
@@ -163,6 +184,14 @@ function createReaderHarness(opts: {
     downloadFile: () => Promise<void>
     lines: { value: string[] }
     statsLabel: { value: string }
+    isMarkdown: { value: boolean }
+    viewMode: { value: 'formatted' | 'raw' }
+    isFormattedMarkdown: { value: boolean }
+    renderedMarkdown: { value: string }
+    selectViewMode: (id: string) => void
+    markdownRef: { value: HTMLElement | null }
+    onMarkdownClick: (event: MouseEvent) => void
+    syncMarkdownEnhancements: () => void
   }
   return {
     props,
@@ -184,6 +213,7 @@ const sampleReceipt: AgentKitAttachmentReceipt = {
 }
 
 afterEach(() => {
+  sanitizeSpy.mockClear()
   vi.unstubAllGlobals()
   vi.useRealTimers()
 })
@@ -410,5 +440,162 @@ describe('ChatMessage attachment review fixes', () => {
     vi.advanceTimersByTime(30_000)
     expect(revokeObjectURL).toHaveBeenCalledWith('blob:cached')
     hSmall.unmount()
+  })
+
+  it('defaults markdown attachments to formatted GFM, supports raw toggle and raw copy, and resets view mode across receipt switches', async () => {
+    const mdSource = [
+      '# Blueprint',
+      '',
+      '**Railframe** uses `addon-backend`.',
+      '',
+      '- [x] Done task',
+      '- [ ] Open task',
+      '',
+      '| File | Role |',
+      '| --- | --- |',
+      '| `main.go` | Entry |',
+      '',
+      '```mermaid',
+      'flowchart LR',
+      '  A --> B',
+      '```',
+      '',
+      '<script>alert(1)</script><img src="x" onerror="alert(2)">',
+    ].join('\n')
+    const mdReceipt: AgentKitAttachmentReceipt = {
+      ...sampleReceipt,
+      id: 'att-md',
+      filename: 'railframe_blueprint.md',
+      contentType: 'text/markdown',
+      sizeBytes: mdSource.length,
+      sha256: 'c'.repeat(64),
+    }
+    const copiedTexts: string[] = []
+    const h = createReaderHarness({
+      receipt: mdReceipt,
+      loadAttachment: async () => new Blob([mdSource], { type: 'text/markdown' }),
+      copyTextToClipboard: async (text) => {
+        copiedTexts.push(text)
+        return true
+      },
+    })
+    await vi.waitFor(() => {
+      expect(h.state.loading.value).toBe(false)
+    })
+
+    expect(h.state.isMarkdown.value).toBe(true)
+    expect(h.state.viewMode.value).toBe('formatted')
+    expect(h.state.isFormattedMarkdown.value).toBe(true)
+
+    const html = h.state.renderedMarkdown.value
+    expect(html).toContain('<h1>Blueprint</h1>')
+    expect(html).toContain('<strong>Railframe</strong>')
+    expect(html).toContain('<code>addon-backend</code>')
+    expect(html).toContain('<table>')
+    expect(html).toContain('<thead>')
+    expect(html).toContain('<tbody>')
+    expect(html).toContain('type="checkbox"')
+    expect(html).toContain('class="language-mermaid"')
+    expect(html).not.toContain('<script')
+    expect(html).not.toContain('onerror')
+    expect(sanitizeSpy).toHaveBeenCalledWith(expect.any(String), { USE_PROFILES: { html: true } })
+
+    h.state.selectViewMode('raw')
+    expect(h.state.viewMode.value).toBe('raw')
+    expect(h.state.isFormattedMarkdown.value).toBe(false)
+
+    await h.state.copyAll()
+    expect(copiedTexts).toEqual([mdSource])
+
+    h.state.selectViewMode('formatted')
+    expect(h.state.viewMode.value).toBe('formatted')
+    expect(h.state.isFormattedMarkdown.value).toBe(true)
+
+    // Switching to a non-markdown receipt resets viewMode to 'raw'; switching back resets to 'formatted'.
+    h.props.receipt = sampleReceipt
+    await nextTick()
+    expect(h.state.isMarkdown.value).toBe(false)
+    expect(h.state.viewMode.value).toBe('raw')
+
+    h.props.receipt = mdReceipt
+    await nextTick()
+    expect(h.state.isMarkdown.value).toBe(true)
+    expect(h.state.viewMode.value).toBe('formatted')
+    h.unmount()
+  })
+
+  it('wires attachCodeCopy and richMarkdownHydrator when mounted, disposes on unmount, and scrolls in-document heading anchors', async () => {
+    const attachCodeCopy = vi.fn()
+    const hydrator = { sync: vi.fn(), dispose: vi.fn() }
+    const scrollA = vi.fn()
+    const scrollB = vi.fn()
+    const headingA = { textContent: 'Phase 2', scrollIntoView: scrollA }
+    const headingB = { textContent: 'Phase 2', scrollIntoView: scrollB }
+    const fakeContainer = {
+      querySelectorAll: vi.fn(() => [headingA, headingB]),
+    } as unknown as HTMLElement
+
+    class FakeElement {}
+    vi.stubGlobal('Element', FakeElement)
+    const mdReceipt: AgentKitAttachmentReceipt = {
+      ...sampleReceipt,
+      id: 'att-md-2',
+      filename: 'guide.md',
+      contentType: 'text/markdown',
+      sizeBytes: 32,
+      sha256: 'd'.repeat(64),
+    }
+
+    const h = createReaderHarness({
+      receipt: mdReceipt,
+      loadAttachment: async () => new Blob(['# Phase 2\n\n## Phase 2\n'], { type: 'text/markdown' }),
+      copyTextToClipboard: async () => true,
+      attachCodeCopy,
+      richMarkdownHydrator: hydrator,
+    })
+    h.state.markdownRef.value = fakeContainer
+    await vi.waitFor(() => {
+      expect(h.state.loading.value).toBe(false)
+    })
+    await nextTick()
+    expect(attachCodeCopy).toHaveBeenCalledWith(fakeContainer, '.k-ai-markdown pre')
+    expect(hydrator.sync).toHaveBeenCalledWith(fakeContainer)
+
+    // Hash anchor scrolls to the matching duplicate heading and prevents navigation.
+    const preventHash = vi.fn()
+    const hashAnchor = { getAttribute: (name: string) => (name === 'href' ? '#phase-2-1' : null) }
+    const hashTarget = Object.assign(new FakeElement(), { closest: () => hashAnchor })
+    h.state.onMarkdownClick({ target: hashTarget, preventDefault: preventHash } as unknown as MouseEvent)
+    expect(preventHash).toHaveBeenCalledTimes(1)
+    expect(scrollA).not.toHaveBeenCalled()
+    expect(scrollB).toHaveBeenCalledWith({ block: 'start' })
+
+    // External link click is not intercepted.
+    const preventExt = vi.fn()
+    const extAnchor = { getAttribute: (name: string) => (name === 'href' ? 'https://railgrid.ai' : null) }
+    const extTarget = Object.assign(new FakeElement(), { closest: () => extAnchor })
+    h.state.onMarkdownClick({ target: extTarget, preventDefault: preventExt } as unknown as MouseEvent)
+    expect(preventExt).not.toHaveBeenCalled()
+
+    // Toggling Raw -> Formatted re-runs attachCodeCopy and richMarkdownHydrator.sync.
+    attachCodeCopy.mockClear()
+    hydrator.sync.mockClear()
+    h.state.selectViewMode('raw')
+    await nextTick()
+    h.state.selectViewMode('formatted')
+    await nextTick()
+    expect(attachCodeCopy).toHaveBeenCalledTimes(1)
+    expect(attachCodeCopy).toHaveBeenCalledWith(fakeContainer, '.k-ai-markdown pre')
+    expect(hydrator.sync).toHaveBeenCalledTimes(1)
+    expect(hydrator.sync).toHaveBeenCalledWith(fakeContainer)
+
+    // Unmount disposes hydrator and prevents post-unmount calls.
+    attachCodeCopy.mockClear()
+    hydrator.sync.mockClear()
+    h.unmount()
+    expect(hydrator.dispose).toHaveBeenCalledTimes(1)
+    h.state.syncMarkdownEnhancements()
+    expect(attachCodeCopy).not.toHaveBeenCalled()
+    expect(hydrator.sync).not.toHaveBeenCalled()
   })
 })
