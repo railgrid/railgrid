@@ -7,7 +7,7 @@
  */
 :root {
   --railgrid-agent-ui-canonical: 1;
-  --railgrid-agent-ui-version: 107;
+  --railgrid-agent-ui-version: 108;
   --k-ai-composer-action-reserve: 60px; /* 44px touch action + 8px inset + 8px gap. */
   --k-ai-conversation-content-width: 720px;
   --k-ai-pane-enter-duration: 280ms;
@@ -351,6 +351,20 @@ button.k-workbench-tab {
   font-size: 14px;
   font-weight: 600;
   line-height: 20px;
+}
+.k-ai-prose h5,
+.k-ai-prose h6 {
+  margin: 14px 0 6px;
+  color: var(--color-text-primary, #e9e9f2);
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 19px;
+}
+.k-ai-prose h6 {
+  color: var(--color-text-secondary, #a7a9c2);
+}
+.k-ai-prose del {
+  color: var(--color-text-muted, #8587a1);
 }
 .k-ai-prose hr {
   margin: 20px 0;
@@ -5499,6 +5513,14 @@ html.light .k-ai-provider-brand.is-mistral { color: var(--addon-tint-amber, #b45
   color: var(--color-text-muted, #8587a1);
   white-space: nowrap;
 }
+.k-ai-text-reader__mode-tabs {
+  flex: none;
+}
+.k-ai-text-reader__mode-tabs.k-tabs--secondary .k-tab {
+  min-height: 28px;
+  padding: 4px 10px;
+  font-size: 12px;
+}
 .k-ai-text-reader__toggles {
   display: inline-flex;
   align-items: center;
@@ -5535,6 +5557,14 @@ html.light .k-ai-provider-brand.is-mistral { color: var(--addon-tint-amber, #b45
 .k-ai-text-reader__body--mono {
   font-family: var(--font-mono, "IBM Plex Mono", ui-monospace, monospace);
   font-size: 12.5px;
+}
+.k-ai-text-reader__body--markdown {
+  padding: 20px 24px 28px;
+  background: var(--color-surface-raised, #111320);
+}
+.k-ai-text-reader__markdown {
+  font-size: 14px;
+  line-height: 1.65;
 }
 .k-ai-text-reader__table {
   display: table;

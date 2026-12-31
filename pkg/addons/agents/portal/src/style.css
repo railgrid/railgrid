@@ -1231,6 +1231,9 @@ railgrid-addon-agents .agents-code-frame:not(.agents-code-frame--labeled) .agent
 railgrid-addon-agents .agents-code-frame:not(.agents-code-frame--labeled):hover .agents-code-copy,
 railgrid-addon-agents .agents-body pre:hover .agents-code-copy,
 railgrid-addon-agents .agents-code-copy:focus-visible { opacity: 1; }
+@media (hover: none), (any-pointer: coarse) {
+  railgrid-addon-agents .agents-code-frame:not(.agents-code-frame--labeled) .agents-code-copy { opacity: 1; }
+}
 railgrid-addon-agents .k-ai-code-header .agents-code-copy {
   position: static; opacity: 1;
 }

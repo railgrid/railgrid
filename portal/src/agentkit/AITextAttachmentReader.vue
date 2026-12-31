@@ -2,7 +2,7 @@
   Canonical: portal/src/agentkit (the console). Add-on bundles import it from source as @portal/agentkit/...
 -->
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, useId, watch } from 'vue'
 import {
   AlertCircle,
   Check,
@@ -20,13 +20,18 @@ import {
   WrapText,
   X,
 } from 'lucide-vue-next'
+import Tabs from '../portalkit/Tabs.vue'
 import type { AgentKitAttachmentReceipt } from './composer'
 import { assistantAttachmentSizeLabel } from './composerAttachments'
+import { attachCodeCopy, sanitizedDocumentMarkdown } from './markdown'
+import { createRichMarkdownHydrator } from './richMarkdown'
 import { ensureAgentUIStyles } from './styles'
 import {
   attachmentDisplayLabel,
+  findMarkdownHeadingByAnchor,
   findTextMatches,
   formatAttachmentReaderStats,
+  isMarkdownTextAttachment,
   isMonospaceTextAttachment,
   isPastedTextAttachment,
   MAX_TEXT_ATTACHMENT_HIGHLIGHT_MATCHES,
@@ -52,6 +57,12 @@ const emit = defineEmits<{
   close: []
 }>()
 
+const panelId = `${useId()}-panel`
+const viewModeTabs = [
+  { id: 'formatted', label: 'Formatted', controls: panelId },
+  { id: 'raw', label: 'Raw', controls: panelId },
+] as const
+
 const loading = ref(true)
 const error = ref('')
 const textContent = ref('')
@@ -61,6 +72,7 @@ const query = ref('')
 const effectiveQuery = ref('')
 const showLines = ref(isMonospaceTextAttachment(props.receipt.filename, props.receipt.contentType))
 const softWrap = ref(!isMonospaceTextAttachment(props.receipt.filename, props.receipt.contentType))
+const viewMode = ref<'formatted' | 'raw'>(isMarkdownTextAttachment(props.receipt.filename, props.receipt.contentType) ? 'formatted' : 'raw')
 const activeMatchIndex = ref(0)
 const copying = ref(false)
 const copied = ref(false)
@@ -68,6 +80,8 @@ const downloading = ref(false)
 const downloaded = ref(false)
 const actionError = ref('')
 const bodyRef = ref<HTMLElement | null>(null)
+const markdownRef = ref<HTMLElement | null>(null)
+const richMarkdownHydrator = createRichMarkdownHydrator()
 
 let loadController: AbortController | null = null
 let copyController: AbortController | null = null
@@ -78,8 +92,37 @@ let queryDebounceTimer: ReturnType<typeof setTimeout> | undefined
 let unmounted = false
 
 const isPaste = computed(() => isPastedTextAttachment(props.receipt))
+const isMarkdown = computed(() => isMarkdownTextAttachment(props.receipt.filename, props.receipt.contentType))
+const isFormattedMarkdown = computed(() => isMarkdown.value && viewMode.value === 'formatted')
 const isMono = computed(() => isMonospaceTextAttachment(props.receipt.filename, props.receipt.contentType))
 const displayTitle = computed(() => attachmentDisplayLabel(props.receipt))
+const renderedMarkdown = computed(() => (isMarkdown.value && textContent.value ? sanitizedDocumentMarkdown(textContent.value) : ''))
+
+function selectViewMode(id: string): void {
+  viewMode.value = id === 'raw' ? 'raw' : 'formatted'
+}
+
+function syncMarkdownEnhancements(): void {
+  if (unmounted || !isFormattedMarkdown.value || !markdownRef.value) return
+  attachCodeCopy(markdownRef.value, '.k-ai-markdown pre')
+  richMarkdownHydrator.sync(markdownRef.value)
+}
+
+function onMarkdownClick(event: MouseEvent): void {
+  const anchor = event.target instanceof Element
+    ? event.target.closest<HTMLAnchorElement>('a[href]')
+    : null
+  if (!anchor) return
+  const href = (anchor.getAttribute('href') || '').trim()
+  if (!href.startsWith('#')) return
+  event.preventDefault()
+  if (!markdownRef.value) return
+  const headings = Array.from(markdownRef.value.querySelectorAll<HTMLElement>('h1, h2, h3, h4, h5, h6'))
+  const idx = findMarkdownHeadingByAnchor(headings.map(heading => heading.textContent ?? ''), href)
+  if (idx >= 0) {
+    headings[idx].scrollIntoView?.({ block: 'start' })
+  }
+}
 
 const iconComponent = computed(() => {
   if (isPaste.value) return ClipboardType
@@ -149,6 +192,7 @@ function lineHasMatch(lineIndex: number): boolean {
 }
 
 function scrollActiveMatchIntoView(): void {
+  if (isFormattedMarkdown.value) return
   void nextTick(() => {
     const root = bodyRef.value
     if (!root) return
@@ -325,10 +369,19 @@ watch(
     downloaded.value = false
     showLines.value = isMonospaceTextAttachment(props.receipt.filename, props.receipt.contentType)
     softWrap.value = !isMonospaceTextAttachment(props.receipt.filename, props.receipt.contentType)
+    viewMode.value = isMarkdownTextAttachment(props.receipt.filename, props.receipt.contentType) ? 'formatted' : 'raw'
     void fetchContent()
   },
   { immediate: true },
 )
+
+watch([renderedMarkdown, isFormattedMarkdown], () => {
+  void nextTick(syncMarkdownEnhancements)
+})
+
+onMounted(() => {
+  void nextTick(syncMarkdownEnhancements)
+})
 
 onBeforeUnmount(() => {
   unmounted = true
@@ -338,6 +391,7 @@ onBeforeUnmount(() => {
   copyController = null
   downloadController?.abort()
   downloadController = null
+  richMarkdownHydrator.dispose()
   clearTimers()
 })
 </script>
@@ -398,69 +452,81 @@ onBeforeUnmount(() => {
     </header>
 
     <div v-if="!loading && !error" class="k-ai-text-reader__toolbar">
-      <div class="k-ai-text-reader__search">
-        <Search class="k-ai-text-reader__search-icon" :size="14" :stroke-width="1.75" aria-hidden="true" />
-        <input
-          v-model="query"
-          type="text"
-          class="k-ai-text-reader__search-input"
-          placeholder="Find in file…"
-          aria-label="Find in file"
-          @keydown="onSearchKeydown"
-        />
-        <div v-if="effectiveQuery.trim()" class="k-ai-text-reader__search-nav">
-          <span class="k-ai-text-reader__match-count" aria-live="polite">{{ matchCountLabel }}</span>
+      <Tabs
+        v-if="isMarkdown"
+        class="k-ai-text-reader__mode-tabs"
+        :tabs="viewModeTabs"
+        :active="viewMode"
+        variant="secondary"
+        mode="tablist"
+        aria-label="Markdown view mode"
+        @select="selectViewMode"
+      />
+      <template v-if="!isFormattedMarkdown">
+        <div class="k-ai-text-reader__search">
+          <Search class="k-ai-text-reader__search-icon" :size="14" :stroke-width="1.75" aria-hidden="true" />
+          <input
+            v-model="query"
+            type="text"
+            class="k-ai-text-reader__search-input"
+            placeholder="Find in file…"
+            aria-label="Find in file"
+            @keydown="onSearchKeydown"
+          />
+          <div v-if="effectiveQuery.trim()" class="k-ai-text-reader__search-nav">
+            <span class="k-ai-text-reader__match-count" aria-live="polite">{{ matchCountLabel }}</span>
+            <button
+              type="button"
+              class="k-ai-text-reader__nav-btn"
+              :disabled="!matchResult.matches.length"
+              aria-label="Previous match"
+              title="Previous match"
+              @click="stepMatch(-1)"
+            >
+              <ChevronUp :size="14" :stroke-width="1.75" aria-hidden="true" />
+            </button>
+            <button
+              type="button"
+              class="k-ai-text-reader__nav-btn"
+              :disabled="!matchResult.matches.length"
+              aria-label="Next match"
+              title="Next match"
+              @click="stepMatch(1)"
+            >
+              <ChevronDown :size="14" :stroke-width="1.75" aria-hidden="true" />
+            </button>
+            <button
+              type="button"
+              class="k-ai-text-reader__nav-btn"
+              aria-label="Clear search"
+              title="Clear search"
+              @click="query = ''"
+            >
+              <X :size="13" :stroke-width="1.75" aria-hidden="true" />
+            </button>
+          </div>
+        </div>
+        <div class="k-ai-text-reader__toggles">
           <button
             type="button"
-            class="k-ai-text-reader__nav-btn"
-            :disabled="!matchResult.matches.length"
-            aria-label="Previous match"
-            title="Previous match"
-            @click="stepMatch(-1)"
+            class="k-ai-text-reader__toggle"
+            :aria-pressed="showLines"
+            @click="showLines = !showLines"
           >
-            <ChevronUp :size="14" :stroke-width="1.75" aria-hidden="true" />
+            <Hash :size="13" :stroke-width="1.75" aria-hidden="true" />
+            <span>Lines</span>
           </button>
           <button
             type="button"
-            class="k-ai-text-reader__nav-btn"
-            :disabled="!matchResult.matches.length"
-            aria-label="Next match"
-            title="Next match"
-            @click="stepMatch(1)"
+            class="k-ai-text-reader__toggle"
+            :aria-pressed="softWrap"
+            @click="softWrap = !softWrap"
           >
-            <ChevronDown :size="14" :stroke-width="1.75" aria-hidden="true" />
-          </button>
-          <button
-            type="button"
-            class="k-ai-text-reader__nav-btn"
-            aria-label="Clear search"
-            title="Clear search"
-            @click="query = ''"
-          >
-            <X :size="13" :stroke-width="1.75" aria-hidden="true" />
+            <WrapText :size="13" :stroke-width="1.75" aria-hidden="true" />
+            <span>Wrap</span>
           </button>
         </div>
-      </div>
-      <div class="k-ai-text-reader__toggles">
-        <button
-          type="button"
-          class="k-ai-text-reader__toggle"
-          :aria-pressed="showLines"
-          @click="showLines = !showLines"
-        >
-          <Hash :size="13" :stroke-width="1.75" aria-hidden="true" />
-          <span>Lines</span>
-        </button>
-        <button
-          type="button"
-          class="k-ai-text-reader__toggle"
-          :aria-pressed="softWrap"
-          @click="softWrap = !softWrap"
-        >
-          <WrapText :size="13" :stroke-width="1.75" aria-hidden="true" />
-          <span>Wrap</span>
-        </button>
-      </div>
+      </template>
     </div>
 
     <div v-if="truncatedToLimit && !loading && !error" class="k-ai-text-reader__notice" role="status">
@@ -473,14 +539,16 @@ onBeforeUnmount(() => {
     </div>
 
     <div
+      :id="isMarkdown && !loading && !error ? panelId : undefined"
       ref="bodyRef"
       tabindex="0"
-      role="region"
+      :role="isMarkdown && !loading && !error ? 'tabpanel' : 'region'"
       :aria-label="`${displayTitle} contents`"
       class="k-ai-text-reader__body"
       :class="{
-        'k-ai-text-reader__body--mono': isMono || showLines,
-        'k-ai-text-reader__body--nowrap': !softWrap,
+        'k-ai-text-reader__body--mono': !isFormattedMarkdown && (isMono || showLines),
+        'k-ai-text-reader__body--nowrap': !isFormattedMarkdown && !softWrap,
+        'k-ai-text-reader__body--markdown': isFormattedMarkdown,
       }"
     >
       <div v-if="loading" class="k-ai-text-reader__skeleton" role="status" aria-label="Loading attachment">
@@ -510,6 +578,15 @@ onBeforeUnmount(() => {
       </div>
 
       <p v-else-if="!textContent" class="k-ai-text-reader__empty">This text attachment is empty.</p>
+
+      <div
+        v-else-if="isFormattedMarkdown"
+        ref="markdownRef"
+        class="k-ai-markdown k-ai-prose k-ai-text-reader__markdown"
+        data-testid="text-attachment-markdown"
+        @click="onMarkdownClick"
+        v-html="renderedMarkdown"
+      />
 
       <div v-else class="k-ai-text-reader__table">
         <div

@@ -670,6 +670,70 @@ test('renderAssistantReply decorates DOM entities end to end while preserving sa
     assert.equal(forgedCode?.classList.contains('k-ai-entity--file'), false)
     assert.equal(forgedCode?.hasAttribute('data-file-kind'), false)
     assert.equal(forgedSpan?.classList.contains('k-ai-entity__lead'), false)
+
+    // 11. In-document #anchor links do not receive target="_blank", while external links do
+    const anchorDoc = parse(sanitizedMarkdown('[Jump](#phase-2) and [Docs](https://railgrid.ai)'))
+    const anchors = anchorDoc.querySelectorAll('a')
+    assert.equal(anchors.length, 2)
+    assert.equal(anchors[0].getAttribute('href'), '#phase-2')
+    assert.equal(anchors[0].hasAttribute('target'), false)
+    assert.equal(anchors[0].hasAttribute('rel'), false)
+    assert.equal(anchors[1].getAttribute('href'), 'https://railgrid.ai')
+    assert.equal(anchors[1].getAttribute('target'), '_blank')
+    assert.equal(anchors[1].getAttribute('rel'), 'noopener noreferrer')
+  })
+})
+
+test('sanitizedDocumentMarkdown renders rich GFM without chat-only entity decoration or hard line breaks', async () => {
+  const { exports: { sanitizedDocumentMarkdown }, dom } = await loadMarkdownModule([], {
+    withDOM: true,
+    useRealMarked: true,
+  })
+
+  await withGlobals(dom, () => {
+    const parse = html => new dom.DOMParser().parseFromString(`<body>${html}</body>`).body
+
+    const doc = parse(sanitizedDocumentMarkdown([
+      'First line',
+      'with `main.go`',
+      'still one paragraph.',
+      '',
+      '> [!NOTE]',
+      '> Important context.',
+      '',
+      '- [x] Done',
+      '- [ ] Todo',
+      '',
+      '| File | Role |',
+      '| --- | --- |',
+      '| `main.go` | Entry |',
+      '',
+      '```mermaid',
+      'flowchart LR',
+      '  A --> B',
+      '```',
+      '',
+      '```diff',
+      '+ added',
+      '- removed',
+      '```',
+      '',
+      'Inline math: $x^2 + 1$',
+    ].join('\n')))
+
+    // breaks: false keeps wrapped paragraph lines joined without <br>
+    const firstP = doc.querySelector('p')
+    assert.ok(firstP)
+    assert.equal(firstP.querySelector('br'), null)
+    // Chat-only inline file entity decoration is skipped in document mode
+    assert.equal(firstP.querySelector('code')?.classList.contains('k-ai-entity'), false)
+    // Rich GFM features are decorated
+    assert.ok(doc.querySelector('.k-ai-callout--note'))
+    assert.ok(doc.querySelector('ul.k-ai-task-list'))
+    assert.ok(doc.querySelector('.k-ai-table-scroll')?.querySelector('table'))
+    assert.ok(doc.querySelector('.k-ai-mermaid'))
+    assert.ok(doc.querySelector('.k-ai-diff'))
+    assert.ok(doc.querySelector('.k-ai-math--inline'))
   })
 })
 

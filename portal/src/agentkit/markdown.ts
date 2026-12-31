@@ -139,9 +139,9 @@ function findUnescapedDollar(src: string): number {
   return -1
 }
 
-function configureMathExtensions(): void {
-  if (typeof markdown.use !== 'function') return
-  markdown.use({
+function configureMathExtensions(instance: Marked): void {
+  if (typeof instance.use !== 'function') return
+  instance.use({
     extensions: [
       {
         name: 'mathBlock',
@@ -251,7 +251,8 @@ function configureMathExtensions(): void {
   })
 }
 
-configureMathExtensions()
+configureMathExtensions(markdown)
+configureMathExtensions(documentMarkdown)
 
 function ensureSanitizerHook(): void {
   if (typeof DOMPurify?.addHook !== 'function') return
@@ -278,8 +279,8 @@ function ensureSanitizerHook(): void {
       node.classList.remove(...FORGED_ENTITY_CLASSES)
     }
     if (node instanceof HTMLAnchorElement && node.hasAttribute('href')) {
-      const href = node.getAttribute('href') || ''
-      if (!href.startsWith('#railgrid-')) {
+      const href = (node.getAttribute('href') || '').trim()
+      if (href && !href.startsWith('#')) {
         node.setAttribute('target', '_blank')
         node.setAttribute('rel', 'noopener noreferrer')
       }
@@ -294,14 +295,45 @@ export function sanitizedMarkdown(source: string): string {
 }
 
 export function sanitizedDocumentMarkdown(source: string): string {
-  if (!source) return ''
+  const input = source || ''
+  if (!input) return ''
   ensureSanitizerHook()
-  const parsed = documentMarkdown.parse(source)
-  const rawHTML = typeof parsed === 'string' ? parsed : ''
-  const sanitized = DOMPurify.sanitize(rawHTML, { USE_PROFILES: { html: true } })
-  if (sanitized.includes('<table') && typeof DOMParser === 'function') {
+  const mathEntries = new Map<string, MathTokenEntry>()
+  const renderNonce = `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 10)}`
+  const mayHaveMath = input.includes('$')
+  const prevCollector = activeMathCollector
+  activeMathCollector = mayHaveMath ? { nonce: renderNonce, nextKey: 0, entries: mathEntries } : null
+  let rawHTML = ''
+  try {
+    const parsed = documentMarkdown.parse(input)
+    rawHTML = typeof parsed === 'string' ? parsed : ''
+  } finally {
+    activeMathCollector = prevCollector
+  }
+  const prevMathRenderEntries = activeMathRenderEntries
+  activeMathRenderEntries = typeof DOMParser === 'function' && mathEntries.size > 0 ? mathEntries : null
+  let sanitized: string
+  try {
+    sanitized = DOMPurify.sanitize(rawHTML, { USE_PROFILES: { html: true } })
+  } finally {
+    activeMathRenderEntries = prevMathRenderEntries
+  }
+  const hasMath = mathEntries.size > 0 || sanitized.includes(MATH_PLACEHOLDER_ATTR)
+  const hasCallouts = sanitized.includes('<blockquote') && sanitized.includes('[!')
+  const hasMermaid = sanitized.includes('language-mermaid')
+  const hasPreCode = sanitized.includes('<pre') && sanitized.includes('<code')
+  const hasTaskLists = sanitized.includes('<li') && sanitized.includes('checkbox')
+  const hasTables = sanitized.includes('<table')
+  if ((hasMath || hasCallouts || hasMermaid || hasPreCode || hasTaskLists || hasTables) && typeof DOMParser === 'function') {
     const doc = new DOMParser().parseFromString(`<body>${sanitized}</body>`, 'text/html')
-    if (wrapScrollableTablesInDoc(doc)) return doc.body.innerHTML
+    let changed = false
+    if (hasMath) changed = decorateMathInDoc(doc, mathEntries) || changed
+    if (hasCallouts) changed = decorateCalloutAlertsInDoc(doc) || changed
+    if (hasMermaid) changed = decorateMermaidBlocksInDoc(doc) || changed
+    if (hasPreCode) changed = decorateDiffCodeBlocksInDoc(doc) || changed
+    if (hasTaskLists) changed = decorateTaskListsInDoc(doc) || changed
+    if (hasTables) changed = wrapScrollableTablesInDoc(doc) || changed
+    if (changed) return doc.body.innerHTML
   }
   return sanitized
 }
