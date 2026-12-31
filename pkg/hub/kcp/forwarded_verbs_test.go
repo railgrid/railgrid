@@ -383,6 +383,8 @@ func TestServerConfigExemptsForwardedVerbs(t *testing.T) {
 	opts.GenericControlPlane.SecureServing.Listener = listener
 	opts.GenericControlPlane.SecureServing.BindAddress = net.IPv4(127, 0, 0, 1)
 	opts.GenericControlPlane.SecureServing.BindPort = listener.Addr().(*net.TCPAddr).Port
+	// Unset, kcp looks for the host's default route, which a sandbox may lack.
+	opts.GenericControlPlane.GenericServerRunOptions.AdvertiseAddress = net.IPv4(127, 0, 0, 1)
 	completed, err := opts.Complete(ctx, dir)
 	if err != nil {
 		t.Fatal(err)
