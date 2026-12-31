@@ -39,7 +39,9 @@ import (
 
 	appsv1alpha1 "github.com/railgrid/railgrid/pkg/addons/apps/apis/v1alpha1"
 	"github.com/railgrid/railgrid/pkg/addons/apps/utils/bindings"
+	"github.com/railgrid/railgrid/pkg/addons/apps/utils/buildrun"
 	"github.com/railgrid/railgrid/pkg/addons/apps/virtual-workspaces/apps/verbs"
+	"github.com/railgrid/railgrid/pkg/addons/apps/workspace"
 )
 
 // The code add-on's kinds the verbs read.
@@ -92,17 +94,40 @@ type repositoryPlan struct {
 	Ref           string
 	Name          string
 	ConnectionRef string
-	// Adopted is a Repository that exists already (an import): the project
-	// claims it rather than creating one, and releases it rather than
-	// deleting it.
-	Adopted bool
+	// Adopted is a Repository that exists already (an import or shared
+	// monorepo): the project never deletes it.
+	Adopted       bool
+	Branch        string
+	Path          string
+	IncludePaths  []string
+	WorkflowFile  string
+	PackagePrefix string
+	PublishMode   string
+	BaseBranch    string
 }
 
 func (p repositoryPlan) binding() *appsv1alpha1.ProjectRepositoryBinding {
 	if p.Ref == "" {
 		return nil
 	}
-	return &appsv1alpha1.ProjectRepositoryBinding{RepositoryRef: p.Ref, Name: p.Name, ConnectionRef: p.ConnectionRef, Adopted: p.Adopted}
+	b := &appsv1alpha1.ProjectRepositoryBinding{
+		RepositoryRef: p.Ref,
+		Name:          p.Name,
+		ConnectionRef: p.ConnectionRef,
+		Adopted:       p.Adopted,
+		Branch:        p.Branch,
+		IncludePaths:  p.IncludePaths,
+		WorkflowFile:  p.WorkflowFile,
+		PackagePrefix: p.PackagePrefix,
+		PublishMode:   p.PublishMode,
+		BaseBranch:    p.BaseBranch,
+	}
+	if p.Path != "" && p.Path != "." {
+		b.Path = p.Path
+	} else if p.Path == "." {
+		b.Path = "."
+	}
+	return b
 }
 
 func getObject(ctx context.Context, reader client.Reader, gvk schema.GroupVersionKind, name string) (*unstructured.Unstructured, error) {
@@ -162,8 +187,9 @@ func planRepository(ctx context.Context, c client.Client, connection, name, disp
 	return repositoryPlan{Ref: repoName, Name: repoName, ConnectionRef: connectionRef}, nil
 }
 
-// adoptRepository plans the import of an existing Repository, which no
-// other project may have claimed.
+// adoptRepository plans binding a Project to an existing Repository. Under N:1
+// monorepo support, multiple Projects may share the same Repository as long as
+// their (branch, path) bindings do not overlap (checked in create).
 func adoptRepository(ctx context.Context, c client.Client, ref string) (repositoryPlan, error) {
 	ref = strings.TrimSpace(ref)
 	if ref == "" {
@@ -175,9 +201,6 @@ func adoptRepository(ctx context.Context, c client.Client, ref string) (reposito
 			return repositoryPlan{}, verbs.BadRequest("Code repository %q not found", ref)
 		}
 		return repositoryPlan{}, codeRequestError("get Code repository", err)
-	}
-	if claimedBy := strings.TrimSpace(repo.GetLabels()[bindings.ProjectLabel]); claimedBy != "" {
-		return repositoryPlan{}, verbs.BadRequest("Code repository %q already backs project %q", ref, claimedBy)
 	}
 	name, _, _ := unstructured.NestedString(repo.Object, "spec", "name")
 	connectionRef, _, _ := unstructured.NestedString(repo.Object, "spec", "connectionRef")
@@ -345,6 +368,13 @@ type repositoryView struct {
 	Name             string                 `json:"name,omitempty"`
 	ConnectionRef    string                 `json:"connectionRef,omitempty"`
 	HTMLURL          string                 `json:"htmlURL,omitempty"`
+	Branch           string                 `json:"branch,omitempty"`
+	Path             string                 `json:"path,omitempty"`
+	IncludePaths     []string               `json:"includePaths,omitempty"`
+	WorkflowFile     string                 `json:"workflowFile,omitempty"`
+	PackagePrefix    string                 `json:"packagePrefix,omitempty"`
+	PublishMode      string                 `json:"publishMode,omitempty"`
+	BaseBranch       string                 `json:"baseBranch,omitempty"`
 	Status           string                 `json:"status,omitempty"`
 	Message          string                 `json:"message,omitempty"`
 	Ready            bool                   `json:"ready,omitempty"`
@@ -365,17 +395,29 @@ type repositoryCommitView struct {
 }
 
 // projectRepository reads a project's Repository, its Connection and its
-// commit history.
+// commit history (scoped to the Project's closure when available).
 func projectRepository(ctx context.Context, c client.Reader, p *appsv1alpha1.Project) *repositoryView {
+	return projectRepositoryWithHistory(ctx, c, "", nil, p)
+}
+
+func projectRepositoryWithHistory(ctx context.Context, c client.Reader, cluster string, history workspace.HistoryReader, p *appsv1alpha1.Project) *repositoryView {
 	binding := p.Spec.Repository
 	if binding == nil || strings.TrimSpace(binding.RepositoryRef) == "" {
 		return nil
 	}
 	ref := strings.TrimSpace(binding.RepositoryRef)
+	subPath := projectPathOf(p)
 	view := &repositoryView{
 		Ref:           ref,
 		Name:          strings.TrimSpace(binding.Name),
 		ConnectionRef: strings.TrimSpace(binding.ConnectionRef),
+		Branch:        strings.TrimSpace(binding.Branch),
+		Path:          subPath,
+		IncludePaths:  append([]string(nil), binding.IncludePaths...),
+		WorkflowFile:  strings.TrimSpace(binding.WorkflowFile),
+		PackagePrefix: strings.TrimSpace(binding.PackagePrefix),
+		PublishMode:   strings.TrimSpace(binding.PublishMode),
+		BaseBranch:    strings.TrimSpace(binding.BaseBranch),
 		Status:        repositoryProvisioning,
 	}
 	repo, err := getObject(ctx, c, bindings.RepositoryGVK, ref)
@@ -430,12 +472,75 @@ func projectRepository(ctx context.Context, c client.Reader, p *appsv1alpha1.Pro
 	if attempts, _ := strconv.Atoi(p.Annotations[bindings.RepositoryNameAttemptsAnnotation]); view.CanRetryCreation && attempts >= bindings.MaxRepositoryNameAttempts {
 		view.Message = repositoryNameLimitMessage
 	}
-	commits, err := repositoryCommits(ctx, c, ref)
+	commits, err := projectCommits(ctx, c, cluster, history, p)
 	if err != nil {
 		view.CommitsError = "Git commit history is temporarily unavailable."
 	}
 	view.Commits = commits
 	return view
+}
+
+// projectCommits returns path-scoped commits for p, preferring the git-backed
+// SourceWorkspace HistoryReader when available and falling back to
+// RepositoryCommit CRs filtered by branch and closure.
+func projectCommits(ctx context.Context, c client.Reader, cluster string, history workspace.HistoryReader, p *appsv1alpha1.Project) ([]repositoryCommitView, error) {
+	ref := linkedRepository(p)
+	if ref == "" {
+		return nil, nil
+	}
+	closure := projectClosureOf(p)
+	if history != nil {
+		if swScope, _, ok := sourceWorkspaceScope(ctx, c, cluster, p); ok {
+			gitCommits, err := history.Log(ctx, swScope, workspace.LogOptions{
+				ClosurePaths: closure.Patterns(),
+				Limit:        repositoryCommitViewMaxItems,
+			})
+			if err == nil && len(gitCommits) > 0 {
+				out := make([]repositoryCommitView, 0, len(gitCommits))
+				branch := projectBranchOf(p)
+				for _, gc := range gitCommits {
+					created := gc.AuthoredAt
+					var completed *time.Time
+					if !gc.AuthoredAt.IsZero() {
+						t := gc.AuthoredAt
+						completed = &t
+					}
+					out = append(out, repositoryCommitView{
+						Name:        gc.ShortSHA,
+						Phase:       "Succeeded",
+						Branch:      branch,
+						CommitSHA:   gc.SHA,
+						Message:     gc.Subject,
+						FileCount:   int64(len(gc.Paths)),
+						CreatedAt:   created,
+						CompletedAt: completed,
+					})
+				}
+				return out, nil
+			}
+		}
+	}
+	return repositoryCommitsForClosure(ctx, c, ref, projectBranchOf(p), closure.spec())
+}
+
+// repositoryCommitsForClosure returns RepositoryCommit CRs for ref filtered by
+// branch and closure, newest first.
+func repositoryCommitsForClosure(ctx context.Context, c client.Reader, ref, branch string, closure workspace.ClosureSpec) ([]repositoryCommitView, error) {
+	if strings.TrimSpace(ref) == "" {
+		return nil, nil
+	}
+	items, err := buildrun.ListCommitsForClosure(ctx, c, ref, branch, closure)
+	if err != nil {
+		return nil, err
+	}
+	commits := make([]repositoryCommitView, 0, len(items))
+	for i := range items {
+		commits = append(commits, commitView(&items[i]))
+	}
+	if len(commits) > repositoryCommitViewMaxItems {
+		commits = commits[:repositoryCommitViewMaxItems]
+	}
+	return commits, nil
 }
 
 // repositoryAwaitingCreation is a missing Repository the reconciler is
@@ -556,33 +661,67 @@ func (s *Server) createReadiness(w http.ResponseWriter, r *http.Request, call ve
 	verbs.WriteResult(w, r, call, createReadinessView{GitConnection: readiness})
 }
 
-// importRepositoryView is a Repository a new project may be imported from.
+// importRepositoryView is a Repository a new project may be imported from or
+// shared with (N:1 monorepo support).
 type importRepositoryView struct {
-	Ref           string `json:"ref"`
-	Name          string `json:"name,omitempty"`
-	ConnectionRef string `json:"connectionRef,omitempty"`
-	HTMLURL       string `json:"htmlURL,omitempty"`
+	Ref           string                   `json:"ref"`
+	Name          string                   `json:"name,omitempty"`
+	ConnectionRef string                   `json:"connectionRef,omitempty"`
+	HTMLURL       string                   `json:"htmlURL,omitempty"`
+	DefaultBranch string                   `json:"defaultBranch,omitempty"`
+	ProjectCount  int                      `json:"projectCount"`
+	Projects      []existingProjectSummary `json:"projects,omitempty"`
 }
 
-// importRepositories is GET studios/{studio}/import-repositories: the
-// workspace's Repositories no project claims, the candidates for
-// create-project's existingRepositoryRef.
+// importRepositories is GET studios/{studio}/import-repositories: all
+// Repositories in the workspace (N:1 monorepo Projects may share an existing
+// Repository on non-overlapping paths), annotated with Projects already using each.
 func (s *Server) importRepositories(w http.ResponseWriter, r *http.Request, call verbs.Call) {
-	list, err := listObjects(r.Context(), call.Workspace.Client, bindings.RepositoryGVK)
+	ctx := r.Context()
+	list, err := listObjects(ctx, call.Workspace.Client, bindings.RepositoryGVK)
 	if err != nil {
 		verbs.WriteError(w, r, call, codeRequestError("list Code repositories", err))
 		return
 	}
+	projList := &appsv1alpha1.ProjectList{}
+	projectsByRepo := map[string][]existingProjectSummary{}
+	if err := call.Workspace.Client.List(ctx, projList); err == nil {
+		for i := range projList.Items {
+			p := &projList.Items[i]
+			if p.DeletionTimestamp != nil || p.Spec.Repository == nil {
+				continue
+			}
+			ref := strings.TrimSpace(p.Spec.Repository.RepositoryRef)
+			if ref == "" {
+				continue
+			}
+			projectsByRepo[ref] = append(projectsByRepo[ref], existingProjectSummary{
+				Name:        p.Name,
+				DisplayName: p.Spec.DisplayName,
+				Path:        projectPathOf(p),
+				Branch:      strings.TrimSpace(p.Spec.Repository.Branch),
+			})
+		}
+	}
 	out := make([]importRepositoryView, 0, len(list.Items))
 	for i := range list.Items {
 		repo := &list.Items[i]
-		if strings.TrimSpace(repo.GetLabels()[bindings.ProjectLabel]) != "" {
-			continue
-		}
-		view := importRepositoryView{Ref: repo.GetName()}
+		ref := repo.GetName()
+		view := importRepositoryView{Ref: ref}
 		view.Name, _, _ = unstructured.NestedString(repo.Object, "spec", "name")
 		view.ConnectionRef, _, _ = unstructured.NestedString(repo.Object, "spec", "connectionRef")
 		view.HTMLURL, _, _ = unstructured.NestedString(repo.Object, "status", "htmlURL")
+		for _, field := range [][]string{{"status", "defaultBranch"}, {"spec", "defaultBranch"}} {
+			if val, _, _ := unstructured.NestedString(repo.Object, field...); strings.TrimSpace(val) != "" {
+				view.DefaultBranch = strings.TrimSpace(val)
+				break
+			}
+		}
+		if used := projectsByRepo[ref]; len(used) > 0 {
+			sort.Slice(used, func(a, b int) bool { return used[a].Name < used[b].Name })
+			view.Projects = used
+			view.ProjectCount = len(used)
+		}
 		out = append(out, view)
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Ref < out[j].Ref })

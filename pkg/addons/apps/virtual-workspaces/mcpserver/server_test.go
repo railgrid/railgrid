@@ -533,3 +533,76 @@ func TestVerbHTTPErrorExplainsABareGatewayError(t *testing.T) {
 		t.Errorf("bare 418 = %q", got)
 	}
 }
+
+func TestMonorepoCreateProjectAndListFilesScope(t *testing.T) {
+	var (
+		gotCreate map[string]any
+		gotScope  string
+	)
+	kcpStub := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		p := strings.TrimPrefix(r.URL.Path, "/clusters/c1")
+		switch {
+		case r.Method == http.MethodGet && p == "/apis/apps.ai.railgrid.ai/v1alpha1/studios/studio":
+			_ = json.NewEncoder(w).Encode(map[string]any{"apiVersion": "apps.ai.railgrid.ai/v1alpha1", "kind": "Studio", "metadata": map[string]any{"name": "studio"}})
+		case r.Method == http.MethodPost && p == "/apis/apps.ai.railgrid.ai/v1alpha1/studios/studio/create-project":
+			raw, _ := io.ReadAll(r.Body)
+			var env struct {
+				Input map[string]any `json:"input"`
+			}
+			_ = json.Unmarshal(raw, &env)
+			gotCreate = env.Input
+			_ = json.NewEncoder(w).Encode(map[string]any{"result": map[string]any{"name": "web", "phase": "Ready"}})
+		case r.Method == http.MethodGet && p == "/apis/apps.ai.railgrid.ai/v1alpha1/projects/web":
+			_ = json.NewEncoder(w).Encode(map[string]any{"apiVersion": "apps.ai.railgrid.ai/v1alpha1", "kind": "Project", "metadata": map[string]any{"name": "web", "uid": "u1"}})
+		case r.Method == http.MethodGet && p == "/apis/apps.ai.railgrid.ai/v1alpha1/projects/web/files":
+			gotScope = r.URL.Query().Get("scope")
+			_ = json.NewEncoder(w).Encode(map[string]any{"result": map[string]any{
+				"files": []map[string]any{
+					{"path": "apps/web/src/App.tsx", "size": 10, "ownership": "owned"},
+					{"path": "apps/api/main.go", "size": 20, "ownership": "sibling", "ownerProject": "api"},
+				},
+			}})
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer kcpStub.Close()
+
+	session, ctx := connectTestMCP(t, NewHandler(&testCallers{baseURL: kcpStub.URL}), "c1", "alice")
+	createRes, err := session.CallTool(ctx, &mcp.CallToolParams{
+		Name: "create_project",
+		Arguments: map[string]any{
+			"name":                  "web",
+			"displayName":           "Web",
+			"templateName":          "simple-webapp",
+			"existingRepositoryRef": "acme-mono",
+			"branch":                "main",
+			"path":                  "apps/web",
+			"includePaths":          []string{"pnpm-lock.yaml", "packages/ui/**"},
+		},
+	})
+	if err != nil || createRes.IsError {
+		t.Fatalf("create_project failed: err=%v res=%+v", err, createRes)
+	}
+	if gotCreate["existingRepositoryRef"] != "acme-mono" || gotCreate["branch"] != "main" || gotCreate["path"] != "apps/web" {
+		t.Fatalf("unexpected monorepo create payload: %+v", gotCreate)
+	}
+	listRes, err := session.CallTool(ctx, &mcp.CallToolParams{
+		Name: "list_files",
+		Arguments: map[string]any{
+			"project": "web",
+			"scope":   "workspace",
+		},
+	})
+	if err != nil || listRes.IsError {
+		t.Fatalf("list_files failed: err=%v res=%+v", err, listRes)
+	}
+	if gotScope != "workspace" {
+		t.Fatalf("expected scope=workspace query, got %q", gotScope)
+	}
+	raw, _ := json.Marshal(listRes)
+	if !strings.Contains(string(raw), `"ownerProject":"api"`) {
+		t.Fatalf("expected ownerProject preserved in list_files result: %s", raw)
+	}
+}

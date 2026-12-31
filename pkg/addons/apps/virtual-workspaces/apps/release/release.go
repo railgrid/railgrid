@@ -36,6 +36,7 @@ import (
 	"fmt"
 	"net/http"
 	"os"
+	"path"
 	"sort"
 	"strings"
 	"time"
@@ -86,6 +87,8 @@ type Options struct {
 	// Files reads railgrid-embed.json from the project's working copy when
 	// promoting the current commit.
 	Files *workspace.FileStore
+	// History optionally provides git-backed path-scoped commit history.
+	History workspace.HistoryReader
 	// ReadManifest optionally overrides reading railgrid-embed.json during
 	// promote (used by tests).
 	ReadManifest func(ctx context.Context, call verbs.Call, p *appsv1alpha1.Project, commitSHA string, commitSelected bool) ([]byte, bool, error)
@@ -312,17 +315,27 @@ func (s *server) promoteProject(ctx context.Context, call verbs.Call, p *appsv1a
 			return PromoteResponse{}, err
 		}
 	}
-	// The images were built from git: promoting over uncommitted changes
-	// would run production on code nobody is looking at any more.
+	// The images were built from git: promoting over uncommitted changes in
+	// this project's closure would run production on code nobody is looking at
+	// any more. Sibling monorepo projects' uncommitted edits do not block.
 	if !commitSelected && p.Status.Workspace != nil && len(p.Status.Workspace.UncommittedPaths) > 0 {
-		return PromoteResponse{}, &validationError{fmt.Sprintf(
-			"the workspace has %d uncommitted file(s); commit them (or wait for the automatic sync) and rebuild before promoting", len(p.Status.Workspace.UncommittedPaths))}
+		closure := projectClosureOf(p)
+		dirty := 0
+		for _, up := range p.Status.Workspace.UncommittedPaths {
+			if workspace.MatchesClosure(up, closure) {
+				dirty++
+			}
+		}
+		if dirty > 0 {
+			return PromoteResponse{}, &validationError{fmt.Sprintf(
+				"the workspace has %d uncommitted file(s); commit them (or wait for the automatic sync) and rebuild before promoting", dirty)}
+		}
 	}
 
 	var check BuildCheck
 	if commitSelected {
 		selected := strings.TrimSpace(*req.CommitSHA)
-		if _, err := commitForSHA(ctx, c, repositoryRef(p), selected); err != nil {
+		if _, err := commitForSHA(ctx, c, repositoryRef(p), projectBranch(p), projectClosureOf(p), selected); err != nil {
 			return PromoteResponse{}, err
 		}
 		check, err = checkBuildAtCommit(ctx, c, p, selected)
@@ -344,7 +357,7 @@ func (s *server) promoteProject(ctx context.Context, call verbs.Call, p *appsv1a
 	if len(images) == 0 {
 		return PromoteResponse{}, &validationError{"no built component images recorded for this project"}
 	}
-	releaseID := ReleaseID(repositoryRef(p), check.CommitSHA, check.Components)
+	releaseID := ReleaseIDForProject(repositoryRef(p), p.Name, projectPathOf(p), check.CommitSHA, check.Components)
 	if releaseIDGiven && (releaseID == "" || strings.TrimSpace(*req.ReleaseID) != releaseID) {
 		return PromoteResponse{}, &validationError{"release evidence is stale or does not match the current immutable package digests; refresh release history and retry"}
 	}
@@ -636,7 +649,7 @@ func projectReleases(ctx context.Context, reader client.Reader, p *appsv1alpha1.
 	if repository == "" {
 		return resp, nil
 	}
-	all, err := buildrun.ListCommits(ctx, reader, repository)
+	all, err := buildrun.ListCommitsForClosure(ctx, reader, repository, projectBranch(p), projectClosureOf(p))
 	if err != nil {
 		return ReleasesResponse{}, err
 	}
@@ -668,11 +681,12 @@ func projectReleases(ctx context.Context, reader client.Reader, p *appsv1alpha1.
 	for i := range commits {
 		release := releaseOf(&commits[i], components)
 		if len(components) > 0 {
-			images := imagesFromPackages(packages, repository, components, release.CommitSHA)
+			strict := isSubpathProject(p) || (p != nil && p.Spec.Repository != nil && strings.TrimSpace(p.Spec.Repository.PackagePrefix) != "")
+			images := imagesFromPackagesWithPrefix(packages, repository, packagePrefixFor(p), strict, components, release.CommitSHA)
 			release.Components, release.Missing = releaseComponents(components, images)
 			release.Deployable = len(release.Missing) == 0
 			if release.Deployable {
-				release.ReleaseID = ReleaseID(repository, release.CommitSHA, release.Components)
+				release.ReleaseID = ReleaseIDForProject(repository, p.Name, projectPathOf(p), release.CommitSHA, release.Components)
 			}
 			release.Live = release.Deployable && runsInProduction(p, release.Components)
 		}
@@ -723,6 +737,8 @@ func runsInProduction(p *appsv1alpha1.Project, components []BuildComponent) bool
 
 type releaseEvidence struct {
 	RepositoryRef string                     `json:"repositoryRef"`
+	Project       string                     `json:"project,omitempty"`
+	Path          string                     `json:"path,omitempty"`
 	CommitSHA     string                     `json:"commitSHA"`
 	Components    []releaseEvidenceComponent `json:"components"`
 }
@@ -734,10 +750,16 @@ type releaseEvidenceComponent struct {
 	Digest     string `json:"digest"`
 }
 
-// ReleaseID is the content identity of a complete release: repository,
-// commit and every component's image and digest, so a tag moved after
-// releases was read does not keep the identity.
+// ReleaseID is the content identity of a complete root-project release:
+// repository, commit and every component's image and digest.
 func ReleaseID(repository, commit string, components []BuildComponent) string {
+	return ReleaseIDForProject(repository, "", ".", commit, components)
+}
+
+// ReleaseIDForProject is the content identity of a complete release, including
+// project and path identity when projectPath is a subdirectory ("." omits them
+// for backward compatibility with existing root-project release IDs).
+func ReleaseIDForProject(repository, projectName, projectPath, commit string, components []BuildComponent) string {
 	repository, commit = strings.TrimSpace(repository), strings.TrimSpace(commit)
 	if repository == "" || !isFullCommitSHA(commit) || len(components) == 0 {
 		return ""
@@ -761,7 +783,16 @@ func ReleaseID(repository, commit string, components []BuildComponent) string {
 		}
 		return evidence[i].Image < evidence[j].Image
 	})
-	raw, err := json.Marshal(releaseEvidence{RepositoryRef: repository, CommitSHA: commit, Components: evidence})
+	normPath, err := workspace.NormalizeRepoPath(projectPath)
+	if err != nil || normPath == "" {
+		normPath = "."
+	}
+	ev := releaseEvidence{RepositoryRef: repository, CommitSHA: commit, Components: evidence}
+	if normPath != "." {
+		ev.Project = strings.TrimSpace(projectName)
+		ev.Path = normPath
+	}
+	raw, err := json.Marshal(ev)
 	if err != nil {
 		return ""
 	}
@@ -769,9 +800,9 @@ func ReleaseID(repository, commit string, components []BuildComponent) string {
 	return "sha256:" + hex.EncodeToString(sum[:])
 }
 
-// commitForSHA is the project's Succeeded RepositoryCommit of sha, searched
-// over the whole history.
-func commitForSHA(ctx context.Context, reader client.Reader, repository, sha string) (*unstructured.Unstructured, error) {
+// commitForSHA is the project's Succeeded RepositoryCommit of sha touching
+// closure on branch, searched over the whole history.
+func commitForSHA(ctx context.Context, reader client.Reader, repository, branch string, closure workspace.ClosureSpec, sha string) (*unstructured.Unstructured, error) {
 	switch {
 	case strings.TrimSpace(repository) == "":
 		return nil, &validationError{"project has no Code repository"}
@@ -780,7 +811,7 @@ func commitForSHA(ctx context.Context, reader client.Reader, repository, sha str
 	case !isFullCommitSHA(sha):
 		return nil, &validationError{"commitSHA must be a full 40- or 64-character hexadecimal Git object ID"}
 	}
-	commits, err := buildrun.ListCommits(ctx, reader, repository)
+	commits, err := buildrun.ListCommitsForClosure(ctx, reader, repository, branch, closure)
 	if err != nil {
 		return nil, err
 	}
@@ -835,7 +866,18 @@ func (s *server) resolveEmbedSpec(ctx context.Context, call verbs.Call, p *appsv
 	return spec, nil
 }
 
+// embedManifestPath returns "<path>/railgrid-embed.json" for subpath
+// Projects, or "railgrid-embed.json" for root Projects.
+func embedManifestPath(p *appsv1alpha1.Project) string {
+	sub := projectPathOf(p)
+	if sub == "." {
+		return embedmanifest.FileName
+	}
+	return path.Join(sub, embedmanifest.FileName)
+}
+
 func (s *server) readEmbedManifest(ctx context.Context, call verbs.Call, p *appsv1alpha1.Project, commitSHA string, commitSelected bool) (manifestReadResult, error) {
+	manifestPath := embedManifestPath(p)
 	if s.opts.ReadManifest != nil {
 		raw, found, err := s.opts.ReadManifest(ctx, call, p, commitSHA, commitSelected)
 		return manifestReadResult{raw: raw, found: found}, err
@@ -845,7 +887,7 @@ func (s *server) readEmbedManifest(ctx context.Context, call verbs.Call, p *apps
 	}
 	if s.opts.Files != nil {
 		scope := workspace.Scope{Cluster: call.Cluster, ProjectName: p.Name, ProjectUID: string(p.UID)}
-		raw, err := s.opts.Files.ReadFileBytes(ctx, scope, embedmanifest.FileName, embedmanifest.MaxBytes+1)
+		raw, err := s.opts.Files.ReadFileBytes(ctx, scope, manifestPath, embedmanifest.MaxBytes+1)
 		switch {
 		case err == nil:
 			return manifestReadResult{raw: raw, found: true}, nil
@@ -856,7 +898,7 @@ func (s *server) readEmbedManifest(ctx context.Context, call verbs.Call, p *apps
 			if errors.As(err, &tooLarge) {
 				return manifestReadResult{}, &validationError{fmt.Sprintf("invalid %s: manifest exceeds %d bytes", embedmanifest.FileName, embedmanifest.MaxBytes)}
 			}
-			return manifestReadResult{}, fmt.Errorf("reading %s from workspace: %w", embedmanifest.FileName, err)
+			return manifestReadResult{}, fmt.Errorf("reading %s from workspace: %w", manifestPath, err)
 		}
 	}
 	return manifestReadResult{}, nil
@@ -867,7 +909,8 @@ func checkoutManifest(ctx context.Context, call verbs.Call, p *appsv1alpha1.Proj
 	if repoRef == "" || call.Workspace.Config == nil || strings.TrimSpace(commitSHA) == "" {
 		return manifestReadResult{}, nil
 	}
-	logger := klog.FromContext(ctx).WithValues("cluster", call.Cluster, "project", p.Name, "repository", repoRef, "commit", commitSHA)
+	manifestPath := embedManifestPath(p)
+	logger := klog.FromContext(ctx).WithValues("cluster", call.Cluster, "project", p.Name, "repository", repoRef, "commit", commitSHA, "path", manifestPath)
 	repo := &unstructured.Unstructured{}
 	repo.SetGroupVersionKind(codev1alpha1.SchemeGroupVersion.WithKind("Repository"))
 	if err := call.Workspace.Client.Get(ctx, client.ObjectKey{Name: repoRef}, repo); err != nil {
@@ -886,14 +929,14 @@ func checkoutManifest(ctx context.Context, call verbs.Call, p *appsv1alpha1.Proj
 		RepositoryRef: repoRef,
 		RepositoryUID: repoUID,
 		Ref:           commitSHA,
-		Paths:         []string{embedmanifest.FileName},
+		Paths:         []string{manifestPath},
 	})
 	if err != nil {
 		logger.Error(err, "failed to checkout embed manifest; preserving existing Spec.Embed")
 		return manifestReadResult{preserveExisting: true}, nil
 	}
 	for _, f := range out.Files {
-		if f.Path != embedmanifest.FileName {
+		if f.Path != manifestPath {
 			continue
 		}
 		data, err := codecommit.DecodeContent(f.Content, f.Encoding)
@@ -906,7 +949,7 @@ func checkoutManifest(ctx context.Context, call verbs.Call, p *appsv1alpha1.Proj
 		return manifestReadResult{raw: data, found: true}, nil
 	}
 	for _, entry := range out.Skipped {
-		if strings.HasPrefix(entry, embedmanifest.FileName+" ") {
+		if strings.HasPrefix(entry, manifestPath+" ") {
 			if strings.Contains(entry, "(file too large)") {
 				return manifestReadResult{}, &validationError{fmt.Sprintf("invalid %s: manifest exceeds %d bytes", embedmanifest.FileName, embedmanifest.MaxBytes)}
 			}

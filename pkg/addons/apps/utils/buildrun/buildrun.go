@@ -39,6 +39,7 @@ import (
 	appsv1alpha1 "github.com/railgrid/railgrid/pkg/addons/apps/apis/v1alpha1"
 	"github.com/railgrid/railgrid/pkg/addons/apps/utils/bindings"
 	"github.com/railgrid/railgrid/pkg/addons/apps/utils/templateinfo"
+	"github.com/railgrid/railgrid/pkg/addons/apps/workspace"
 	codev1alpha1 "github.com/railgrid/railgrid/pkg/addons/code/apis/v1alpha1"
 )
 
@@ -108,6 +109,105 @@ func CommitSHA(commit *unstructured.Unstructured) string {
 	return strings.TrimSpace(sha)
 }
 
+// CommitBranch is the branch a RepositoryCommit landed on (status.branch or spec.branch).
+func CommitBranch(commit *unstructured.Unstructured) string {
+	if commit == nil {
+		return ""
+	}
+	if branch, _, _ := unstructured.NestedString(commit.Object, "status", "branch"); strings.TrimSpace(branch) != "" {
+		return strings.TrimSpace(branch)
+	}
+	branch, _, _ := unstructured.NestedString(commit.Object, "spec", "branch")
+	return strings.TrimSpace(branch)
+}
+
+// CommitPaths returns the repo-relative paths recorded on a RepositoryCommit,
+// if present (from status.paths or status.files).
+func CommitPaths(commit *unstructured.Unstructured) []string {
+	if commit == nil {
+		return nil
+	}
+	var out []string
+	seen := map[string]bool{}
+	add := func(raw string) {
+		p := strings.TrimSpace(raw)
+		if p != "" && !seen[p] {
+			seen[p] = true
+			out = append(out, p)
+		}
+	}
+	if paths, ok, _ := unstructured.NestedStringSlice(commit.Object, "status", "paths"); ok {
+		for _, p := range paths {
+			add(p)
+		}
+	}
+	if files, ok, _ := unstructured.NestedSlice(commit.Object, "status", "files"); ok {
+		for _, raw := range files {
+			switch v := raw.(type) {
+			case string:
+				add(v)
+			case map[string]any:
+				if p, _ := v["path"].(string); p != "" {
+					add(p)
+				}
+			}
+		}
+	}
+	return out
+}
+
+// BelongsToBranch reports whether commit matches branch. An empty requested
+// branch or a commit that records no branch matches.
+func BelongsToBranch(commit *unstructured.Unstructured, branch string) bool {
+	branch = strings.TrimSpace(branch)
+	if branch == "" {
+		return true
+	}
+	cb := CommitBranch(commit)
+	return cb == "" || cb == branch
+}
+
+// CommitMatchesClosure reports whether commit touched any file in closure.
+// If closure covers root "." with no overrides, or if commit records no path
+// list metadata, it returns true conservatively.
+func CommitMatchesClosure(commit *unstructured.Unstructured, closure workspace.ClosureSpec) bool {
+	normPath, err := workspace.NormalizeRepoPath(closure.Path)
+	if err == nil && normPath == "." {
+		return true
+	}
+	paths := CommitPaths(commit)
+	if len(paths) == 0 {
+		// Commit CR did not record changed paths; cannot exclude safely.
+		return true
+	}
+	for _, p := range paths {
+		if workspace.MatchesClosure(p, closure) {
+			return true
+		}
+	}
+	return false
+}
+
+// ListCommitsForClosure lists RepositoryCommits for repository filtered to
+// branch and closure, newest first.
+func ListCommitsForClosure(ctx context.Context, reader client.Reader, repository, branch string, closure workspace.ClosureSpec) ([]unstructured.Unstructured, error) {
+	all, err := ListCommits(ctx, reader, repository)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]unstructured.Unstructured, 0, len(all))
+	for i := range all {
+		if !BelongsToBranch(&all[i], branch) {
+			continue
+		}
+		if !CommitMatchesClosure(&all[i], closure) {
+			continue
+		}
+		out = append(out, all[i])
+	}
+	return out, nil
+}
+
 // CurrentCommitSHA is the newest Succeeded RepositoryCommit's SHA: the
 // source the user reviewed.
 func CurrentCommitSHA(ctx context.Context, reader client.Reader, repository string) (string, error) {
@@ -123,9 +223,33 @@ func CurrentCommitSHA(ctx context.Context, reader client.Reader, repository stri
 	return "", nil
 }
 
-// WorkflowCandidates is the workflow the project's Template declares, or the
-// default workflow for projects of a Template that declares none.
+// CurrentCommitSHAForClosure returns the newest Succeeded RepositoryCommit SHA
+// touching closure on branch.
+func CurrentCommitSHAForClosure(ctx context.Context, reader client.Reader, repository, branch string, closure workspace.ClosureSpec) (string, error) {
+	commits, err := ListCommitsForClosure(ctx, reader, repository, branch, closure)
+	if err != nil {
+		return "", err
+	}
+	for i := range commits {
+		if CommitPhase(&commits[i]) == "Succeeded" {
+			return CommitSHA(&commits[i]), nil
+		}
+	}
+	return "", nil
+}
+
+// WorkflowCandidates is the workflow the project declares (or its subpath
+// default build-<project>.yaml), else the workflow the project's Template
+// declares, else the default workflow.
 func WorkflowCandidates(ctx context.Context, reader client.Reader, p *appsv1alpha1.Project) ([]string, error) {
+	if p != nil && p.Spec.Repository != nil {
+		if wf := strings.TrimSpace(p.Spec.Repository.WorkflowFile); wf != "" {
+			return []string{path.Base(wf)}, nil
+		}
+		if norm, err := workspace.NormalizeRepoPath(p.Spec.Repository.Path); err == nil && norm != "." && strings.TrimSpace(p.Name) != "" {
+			return []string{"build-" + strings.TrimSpace(p.Name) + ".yaml"}, nil
+		}
+	}
 	if p != nil && p.Spec.Template != nil && strings.TrimSpace(p.Spec.Template.Name) != "" {
 		info, err := templateinfo.Read(ctx, reader, p.Spec.Template.Name)
 		if err != nil {

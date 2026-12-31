@@ -54,6 +54,7 @@ Workflow guidelines:
 - For an existing or imported project that does not have a development template yet, inspect its files (list_files, read_file), check list_templates, and call select_project_template to bind the matching template before syncing or running the development sandbox.
 - After creating or opening a project, inspect its files with list_files and read_file (starting with AGENTS.md and package.json), and implement the application directly inside the project using edit_file, write_file, and delete_file rather than pasting standalone HTML/code blocks into chat.
 - Use sync_development, development_status, development_logs, restart_development, and exec_development to sync, build, test, and verify the live development sandbox.
+- For monorepo Projects sharing a SourceWorkspace, list_files defaults to the Project's closure (pass scope="workspace" to browse the whole repository). Writes are allowed only to the Project's path, includePaths, and workflowFile; if a write fails with OwnedBySiblingProject, target the owning sibling Project named in the error.
 - Consult list_guides and read_guide (such as build-app/SKILL.md, railgrid-auth/SKILL.md, build-addon/SKILL.md, or grill-me/SKILL.md) whenever building apps or integrating Railgrid platform capabilities.`
 
 // NewHandler returns the stateless streamable-HTTP MCP handler for the apps
@@ -99,6 +100,7 @@ type projectInput struct {
 type listFilesInput struct {
 	Project string `json:"project" jsonschema:"the project's name (slug)"`
 	Prefix  string `json:"prefix,omitempty" jsonschema:"optional path prefix filter, e.g. src/"`
+	Scope   string `json:"scope,omitempty" jsonschema:"optional listing scope: omit for the project closure (path + includePaths + workflowFile), or pass 'workspace' to list the full shared SourceWorkspace"`
 }
 
 type readFileInput struct {
@@ -137,12 +139,20 @@ type readGuideOutput struct {
 }
 
 type createProjectInput struct {
-	Name           string `json:"name" jsonschema:"clean kebab-case project slug (e.g. todo-app, expense-hub)"`
-	DisplayName    string `json:"displayName" jsonschema:"human-readable title for the project"`
-	Description    string `json:"description,omitempty" jsonschema:"short description of what the app does"`
-	TemplateName   string `json:"templateName,omitempty" jsonschema:"template name from list_templates: pass 'simple-webapp' (SPA / single-container web app) or 'application' (full-stack web + api + Postgres) for web apps, or 'addon*' only for Railgrid add-ons; if omitted, defaults to a web app preview template"`
-	Prompt         string `json:"prompt,omitempty" jsonschema:"initial application goal or specification"`
-	RepositoryMode string `json:"repositoryMode,omitempty" jsonschema:"auto (default), create, or none"`
+	Name                  string   `json:"name" jsonschema:"clean kebab-case project slug (e.g. todo-app, expense-hub)"`
+	DisplayName           string   `json:"displayName" jsonschema:"human-readable title for the project"`
+	Description           string   `json:"description,omitempty" jsonschema:"short description of what the app does"`
+	TemplateName          string   `json:"templateName,omitempty" jsonschema:"template name from list_templates: pass 'simple-webapp' (SPA / single-container web app) or 'application' (full-stack web + api + Postgres) for web apps, or 'addon*' only for Railgrid add-ons; if omitted, defaults to a web app preview template"`
+	Prompt                string   `json:"prompt,omitempty" jsonschema:"initial application goal or specification"`
+	RepositoryMode        string   `json:"repositoryMode,omitempty" jsonschema:"auto (default), create, or none"`
+	ExistingRepositoryRef string   `json:"existingRepositoryRef,omitempty" jsonschema:"optional existing code Repository CR name to import or share (supports N:1 monorepo Projects on non-overlapping paths)"`
+	Branch                string   `json:"branch,omitempty" jsonschema:"optional repository branch (defaults to repository defaultBranch)"`
+	Path                  string   `json:"path,omitempty" jsonschema:"optional repo-relative project root directory (default '.', e.g. 'apps/web' for a monorepo Project)"`
+	IncludePaths          []string `json:"includePaths,omitempty" jsonschema:"optional shared repo-relative paths or globs included in this project's closure (e.g. ['pnpm-lock.yaml','packages/ui/**'])"`
+	WorkflowFile          string   `json:"workflowFile,omitempty" jsonschema:"optional repo-relative GitHub Actions workflow path (default '.github/workflows/build.yaml' for '.' or '.github/workflows/build-<project>.yaml' for subpaths)"`
+	PackagePrefix         string   `json:"packagePrefix,omitempty" jsonschema:"optional GHCR package prefix disambiguating container packages for monorepo projects"`
+	PublishMode           string   `json:"publishMode,omitempty" jsonschema:"optional SourceWorkspace publish mode: 'direct' (default) or 'pullRequest'"`
+	BaseBranch            string   `json:"baseBranch,omitempty" jsonschema:"optional base branch when publishMode is 'pullRequest'"`
 }
 
 type selectProjectTemplateInput struct {
@@ -307,13 +317,19 @@ func register(srv *mcp.Server, callers Callers, r *http.Request) {
 		}
 		var raw struct {
 			Files []struct {
-				Path string `json:"path"`
-				Size int64  `json:"size,omitempty"`
+				Path         string `json:"path"`
+				Size         int64  `json:"size,omitempty"`
+				Ownership    string `json:"ownership,omitempty"`
+				OwnerProject string `json:"ownerProject,omitempty"`
 			} `json:"files"`
 			Truncated bool `json:"truncated,omitempty"`
 			Limit     int  `json:"limit,omitempty"`
 		}
-		if err := callVerbJSON(ctx, cfg, client, http.MethodGet, "projects", project, "files", nil, nil, nil, &raw); err != nil {
+		var q url.Values
+		if scope := strings.TrimSpace(in.Scope); scope != "" {
+			q = url.Values{"scope": {scope}}
+		}
+		if err := callVerbJSON(ctx, cfg, client, http.MethodGet, "projects", project, "files", q, nil, nil, &raw); err != nil {
 			return nil, nil, err
 		}
 		prefix := strings.TrimPrefix(strings.TrimSpace(in.Prefix), "./")
@@ -322,7 +338,14 @@ func register(srv *mcp.Server, callers Callers, r *http.Request) {
 			if prefix != "" && !strings.HasPrefix(f.Path, prefix) {
 				continue
 			}
-			filtered = append(filtered, map[string]any{"path": f.Path, "size": f.Size})
+			entry := map[string]any{"path": f.Path, "size": f.Size}
+			if f.Ownership != "" {
+				entry["ownership"] = f.Ownership
+			}
+			if f.OwnerProject != "" {
+				entry["ownerProject"] = f.OwnerProject
+			}
+			filtered = append(filtered, entry)
 		}
 		return nil, map[string]any{
 			"project":   project,
@@ -512,6 +535,30 @@ func register(srv *mcp.Server, callers Callers, r *http.Request) {
 		}
 		if p := strings.TrimSpace(in.Prompt); p != "" {
 			payload["prompt"] = p
+		}
+		if ref := strings.TrimSpace(in.ExistingRepositoryRef); ref != "" {
+			payload["existingRepositoryRef"] = ref
+		}
+		if branch := strings.TrimSpace(in.Branch); branch != "" {
+			payload["branch"] = branch
+		}
+		if p := strings.TrimSpace(in.Path); p != "" {
+			payload["path"] = p
+		}
+		if len(in.IncludePaths) > 0 {
+			payload["includePaths"] = in.IncludePaths
+		}
+		if wf := strings.TrimSpace(in.WorkflowFile); wf != "" {
+			payload["workflowFile"] = wf
+		}
+		if pp := strings.TrimSpace(in.PackagePrefix); pp != "" {
+			payload["packagePrefix"] = pp
+		}
+		if pm := strings.TrimSpace(in.PublishMode); pm != "" {
+			payload["publishMode"] = pm
+		}
+		if bb := strings.TrimSpace(in.BaseBranch); bb != "" {
+			payload["baseBranch"] = bb
 		}
 		var query url.Values
 		if turn != "" {
@@ -995,14 +1042,23 @@ func callVerbJSON(ctx context.Context, cfg *rest.Config, client *http.Client, me
 	var env struct {
 		Result json.RawMessage `json:"result"`
 		Error  *struct {
-			Code    string `json:"code"`
-			Message string `json:"message"`
+			Code     string `json:"code"`
+			Message  string `json:"message"`
+			Conflict *struct {
+				Code         string `json:"code"`
+				Path         string `json:"path"`
+				OwnerProject string `json:"ownerProject"`
+			} `json:"conflict"`
 		} `json:"error"`
 	}
 	_ = json.Unmarshal(raw, &env)
 	if resp.StatusCode/100 != 2 || env.Error != nil {
 		if env.Error != nil {
-			return &verbHTTPError{status: resp.StatusCode, code: env.Error.Code, message: env.Error.Message}
+			msg := env.Error.Message
+			if env.Error.Conflict != nil && env.Error.Conflict.OwnerProject != "" && !strings.Contains(msg, env.Error.Conflict.OwnerProject) {
+				msg = fmt.Sprintf("%s (ownerProject=%s)", msg, env.Error.Conflict.OwnerProject)
+			}
+			return &verbHTTPError{status: resp.StatusCode, code: env.Error.Code, message: msg}
 		}
 		var statusObj struct {
 			Reason  string `json:"reason"`
