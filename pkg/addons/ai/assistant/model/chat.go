@@ -107,8 +107,11 @@ type chatChunk struct {
 		} `json:"delta"`
 	} `json:"choices"`
 	Usage *struct {
-		PromptTokens     int64 `json:"prompt_tokens"`
-		CompletionTokens int64 `json:"completion_tokens"`
+		PromptTokens        int64 `json:"prompt_tokens"`
+		CompletionTokens    int64 `json:"completion_tokens"`
+		PromptTokensDetails *struct {
+			CachedTokens int64 `json:"cached_tokens"`
+		} `json:"prompt_tokens_details"`
 	} `json:"usage"`
 	Error *errorBody `json:"error"`
 }
@@ -144,7 +147,7 @@ func chatBody(s resolve.Settings, req Request) chatRequest {
 		}
 	}
 	text := func(s string) *string { return &s }
-	if system := systemText(req.System); system != "" {
+	if system := systemText(append(append([]string(nil), req.System...), req.DynamicSystem...)); system != "" {
 		body.Messages = append(body.Messages, chatMessage{Role: "system", Content: text(system)})
 	}
 	// A tool's answer is text on this wire. The images its call showed
@@ -233,6 +236,9 @@ func (chatWire) call(ctx context.Context, c *http.Client, s resolve.Settings, re
 		}
 		if chunk.Usage != nil {
 			out.Usage.InputTokens, out.Usage.OutputTokens = chunk.Usage.PromptTokens, chunk.Usage.CompletionTokens
+			if chunk.Usage.PromptTokensDetails != nil {
+				out.cache.read = chunk.Usage.PromptTokensDetails.CachedTokens
+			}
 			reported = true
 		}
 		for _, choice := range chunk.Choices {

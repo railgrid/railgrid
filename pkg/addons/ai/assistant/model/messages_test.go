@@ -95,7 +95,7 @@ func TestMessagesWire(t *testing.T) {
 	// Input is every token read, cache included: 100 + 50 + 10. Priced at
 	// $3/M with reads at a tenth and writes at a quarter more: 3 * (100 + 5 +
 	// 12.5) + 15 * 40 = 952.5 micro-dollars.
-	if resp.Usage != (assistant.Usage{InputTokens: 160, OutputTokens: 40, USDMicros: 952, Completeness: assistant.UsageComplete, CostBasis: assistant.CostCatalogEstimate}) {
+	if resp.Usage != (assistant.Usage{InputTokens: 160, OutputTokens: 40, CacheReadTokens: 50, CacheWriteTokens: 10, USDMicros: 952, Completeness: assistant.UsageComplete, CostBasis: assistant.CostCatalogEstimate}) {
 		t.Fatalf("usage %+v", resp.Usage)
 	}
 	var cont continuation
@@ -112,9 +112,19 @@ func TestMessagesWire(t *testing.T) {
 		t.Fatalf("request %s %v", f.paths[0], h)
 	}
 	tools := body["tools"].([]any)
-	if body["model"] != "claude-x" || body["system"] != "be brief" || body["stream"] != true || body["max_tokens"] != float64(defaultMaxTokens) ||
-		body["thinking"] != nil || body["output_config"] != nil || tools[0].(map[string]any)["input_schema"] == nil {
+	systemBlocks, ok := body["system"].([]any)
+	if !ok || len(systemBlocks) != 1 || systemBlocks[0].(map[string]any)["text"] != "be brief" ||
+		systemBlocks[0].(map[string]any)["cache_control"].(map[string]any)["type"] != "ephemeral" {
+		t.Fatalf("system %v", body["system"])
+	}
+	if body["model"] != "claude-x" || body["stream"] != true || body["max_tokens"] != float64(defaultMaxTokens) ||
+		body["thinking"] != nil || body["output_config"] != nil || tools[0].(map[string]any)["input_schema"] == nil ||
+		tools[0].(map[string]any)["cache_control"].(map[string]any)["type"] != "ephemeral" {
 		t.Fatalf("body %v", body)
+	}
+	msgBlocks := body["messages"].([]any)[0].(map[string]any)["content"].([]any)
+	if msgBlocks[0].(map[string]any)["cache_control"].(map[string]any)["type"] != "ephemeral" {
+		t.Fatalf("message block %v missing cache_control", msgBlocks[0])
 	}
 }
 
@@ -294,4 +304,149 @@ func TestAnthropicDefaultsToMessages(t *testing.T) {
 	if w := aiv1alpha1.ModelProviderAnthropic.DefaultWire(); w != aiv1alpha1.ModelWireMessages {
 		t.Fatalf("anthropic's default wire is %q", w)
 	}
+}
+
+func countCacheControl(v any) int {
+	switch x := v.(type) {
+	case map[string]any:
+		n := 0
+		if cc, ok := x["cache_control"].(map[string]any); ok && cc["type"] == "ephemeral" {
+			n++
+		}
+		for _, val := range x {
+			n += countCacheControl(val)
+		}
+		return n
+	case []any:
+		n := 0
+		for _, item := range x {
+			n += countCacheControl(item)
+		}
+		return n
+	default:
+		return 0
+	}
+}
+
+func TestMessagesPromptCaching(t *testing.T) {
+	s := anthropic("claude-x", "https://api.anthropic.com")
+	thinkingCont, _ := json.Marshal(continuation{
+		Model:  "claude-x",
+		Blocks: []json.RawMessage{json.RawMessage(`{"type":"thinking","thinking":"hmm","signature":"sig-1"}`)},
+	})
+
+	t.Run("static system, dynamic system, last tool, and trailing non-thinking block", func(t *testing.T) {
+		req := Request{
+			System:        []string{"static-1"},
+			DynamicSystem: []string{"turn-ts: 123"},
+			Messages: []runtime.Message{
+				{Role: runtime.RoleSystem, Content: "static-2"},
+				{Role: runtime.RoleUser, Content: "first"},
+				{Role: runtime.RoleAssistant, Content: "calling", ToolCalls: []runtime.ToolCall{{ID: "t1", Name: "a", Arguments: "{}"}}},
+				{Role: runtime.RoleTool, ToolCallID: "t1", Name: "a", Content: "result-1"},
+				{Role: runtime.RoleAssistant, Continuation: thinkingCont},
+			},
+			Tools: []ToolSpec{
+				{Name: "a", Schema: json.RawMessage(`{"type":"object"}`)},
+				{Name: "b", Schema: json.RawMessage(`{"type":"object"}`)},
+			},
+		}
+		body, _, err := messagesBody(s, req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		raw, err := json.Marshal(body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var m map[string]any
+		if err := json.Unmarshal(raw, &m); err != nil {
+			t.Fatal(err)
+		}
+		if got := countCacheControl(m); got != 3 || got > 4 {
+			t.Fatalf("cache_control count = %d, want 3 (<=4): %s", got, raw)
+		}
+
+		sys := m["system"].([]any)
+		if len(sys) != 2 {
+			t.Fatalf("system = %v, want 2 blocks", sys)
+		}
+		staticBlock := sys[0].(map[string]any)
+		dynamicBlock := sys[1].(map[string]any)
+		if staticBlock["text"] != "static-1\n\nstatic-2" || staticBlock["cache_control"].(map[string]any)["type"] != "ephemeral" {
+			t.Fatalf("static block = %v", staticBlock)
+		}
+		if dynamicBlock["text"] != "turn-ts: 123" || dynamicBlock["cache_control"] != nil {
+			t.Fatalf("dynamic block = %v", dynamicBlock)
+		}
+
+		tools := m["tools"].([]any)
+		if tools[0].(map[string]any)["cache_control"] != nil || tools[1].(map[string]any)["cache_control"].(map[string]any)["type"] != "ephemeral" {
+			t.Fatalf("tools = %v", tools)
+		}
+
+		msgs := m["messages"].([]any)
+		// msg 2 is tool_result (should be marked), msg 3 is thinking-only assistant (must NOT be marked).
+		toolResult := msgs[2].(map[string]any)["content"].([]any)[0].(map[string]any)
+		if toolResult["type"] != "tool_result" || toolResult["cache_control"].(map[string]any)["type"] != "ephemeral" {
+			t.Fatalf("tool_result = %v", toolResult)
+		}
+		thinkingBlock := msgs[3].(map[string]any)["content"].([]any)[0].(map[string]any)
+		if thinkingBlock["type"] != "thinking" || thinkingBlock["cache_control"] != nil {
+			t.Fatalf("thinking block = %v", thinkingBlock)
+		}
+	})
+
+	t.Run("trailing tool_use and image blocks are cacheable", func(t *testing.T) {
+		for _, tc := range []struct {
+			name     string
+			messages []runtime.Message
+			wantType string
+		}{
+			{
+				name: "tool_use",
+				messages: []runtime.Message{
+					{Role: runtime.RoleUser, Content: "go"},
+					{Role: runtime.RoleAssistant, ToolCalls: []runtime.ToolCall{{ID: "c1", Name: "a", Arguments: "{}"}}},
+				},
+				wantType: "tool_use",
+			},
+			{
+				name: "image",
+				messages: []runtime.Message{
+					{Role: runtime.RoleUser, Content: "look", Images: []runtime.Image{{MediaType: "image/png", Data: []byte("png")}}},
+				},
+				wantType: "image",
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				if tc.name == "image" {
+					tc.messages[0].Content = ""
+				}
+				body, _, err := messagesBody(s, Request{Messages: tc.messages})
+				if err != nil {
+					t.Fatal(err)
+				}
+				raw, _ := json.Marshal(body)
+				var m map[string]any
+				_ = json.Unmarshal(raw, &m)
+				msgs := m["messages"].([]any)
+				lastMsg := msgs[len(msgs)-1].(map[string]any)["content"].([]any)
+				lastBlock := lastMsg[len(lastMsg)-1].(map[string]any)
+				if lastBlock["type"] != tc.wantType || lastBlock["cache_control"].(map[string]any)["type"] != "ephemeral" {
+					t.Fatalf("last block = %v, want %s with cache_control", lastBlock, tc.wantType)
+				}
+			})
+		}
+	})
+
+	t.Run("dynamic system without static system is uncached", func(t *testing.T) {
+		body, _, err := messagesBody(s, Request{DynamicSystem: []string{"volatile"}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(body.System) != 1 || body.System[0].Text != "volatile" || body.System[0].CacheControl != nil {
+			t.Fatalf("system = %+v", body.System)
+		}
+	})
 }

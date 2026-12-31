@@ -603,8 +603,16 @@ func (r *runner) input(ctx context.Context, plan Plan) (runtime.Input, func(), e
 		}
 	}
 	in := runtime.Input{
-		System: append([]string(nil), plan.System...), Limits: plan.Limits,
-		SessionState: r.session.RuntimeState, Config: plan.RuntimeConfig, Hydrate: plan.Hydrate,
+		System:       append([]string(nil), plan.System...),
+		TurnSystem:   append([]string(nil), plan.TurnSystem...),
+		Limits:       plan.Limits,
+		SessionState: r.session.RuntimeState,
+		Config:       plan.RuntimeConfig,
+		Hydrate:      plan.Hydrate,
+	}
+	if r.session.ID != "" {
+		sum := sha256.Sum256([]byte(r.cluster + "\x00" + r.session.ID))
+		in.CacheKey = fmt.Sprintf("%x", sum[:16])
 	}
 	info := tools.TurnInfo{Scope: r.session.Scope, SessionID: r.session.ID, TurnID: r.turnID, Actor: r.rtTurn.Actor}
 	if !r.current().CancelRequested {
@@ -661,6 +669,7 @@ func (r *runner) input(ctx context.Context, plan Plan) (runtime.Input, func(), e
 				claimed[t.Name] = true
 			}
 			in.System = append(in.System, res.set.Instructions...)
+			in.TurnSystem = append(in.TurnSystem, res.set.TurnInstructions...)
 			if len(dropped) > 0 {
 				in.System = append(in.System, fmt.Sprintf("These tools are left out because another tool has their name: %s.", strings.Join(dropped, ", ")))
 			}

@@ -30,6 +30,7 @@ import (
 	llm "github.com/railgrid/railgrid/pkg/addons/ai/assistant/model"
 	"github.com/railgrid/railgrid/pkg/addons/ai/assistant/runtime"
 	"github.com/railgrid/railgrid/pkg/addons/ai/assistant/tools"
+	"github.com/railgrid/railgrid/pkg/addons/ai/resolve"
 )
 
 func compactStep(summary string) func(llm.Request) (llm.Response, error) {
@@ -1018,5 +1019,154 @@ func TestPruneToolResultsClearsStaleShortImageResults(t *testing.T) {
 	// Running again must not re-prune or double-append the notice.
 	if prunedAgain := l.pruneToolResults(1); prunedAgain != 0 {
 		t.Fatalf("expected 0 pruned on second pass, got %d", prunedAgain)
+	}
+}
+
+func TestEstimateIncludesTurnSystemAndCalibration(t *testing.T) {
+	turnPart := strings.Repeat("t", 400) // 100 tokens
+	msgs := []runtime.Message{
+		{Role: runtime.RoleUser, Content: "hello"},
+		{Role: runtime.RoleAssistant, Content: "world"},
+	}
+	l := &loop{
+		in: runtime.Input{
+			System:     []string{strings.Repeat("s", 80)}, // 20 tokens
+			TurnSystem: []string{turnPart},
+		},
+		st: &state{Messages: msgs},
+	}
+
+	baseWithoutTurn := tokens(strings.Repeat("s", 80)) + messagesTokens(msgs)
+	gotWithTurn := l.estimate()
+	if gotWithTurn != baseWithoutTurn+tokens(turnPart) {
+		t.Fatalf("estimate() with TurnSystem = %d, want %d", gotWithTurn, baseWithoutTurn+tokens(turnPart))
+	}
+
+	// Calibration overrides lower runes/4 heuristic and adds new messages after lastMsgCount.
+	l.lastInputTokens = 5000
+	l.lastMsgCount = 1
+	wantCalibrated := 5000 + messagesTokens(msgs[1:])
+	if got := l.estimate(); got != wantCalibrated {
+		t.Fatalf("calibrated estimate() = %d, want %d", got, wantCalibrated)
+	}
+
+	// estimateFixed ignores Messages and lastInputTokens calibration, and restores both.
+	wantFixed := tokens(strings.Repeat("s", 80)) + tokens(turnPart)
+	if got := l.estimateFixed(); got != wantFixed {
+		t.Fatalf("estimateFixed() = %d, want %d", got, wantFixed)
+	}
+	if l.lastInputTokens != 5000 || l.lastMsgCount != 1 || len(l.st.Messages) != 2 {
+		t.Fatalf("estimateFixed did not restore state: lastInputTokens=%d lastMsgCount=%d msgs=%d", l.lastInputTokens, l.lastMsgCount, len(l.st.Messages))
+	}
+
+	// Calibration is ignored when lastMsgCount > len(Messages).
+	l.lastMsgCount = len(l.st.Messages) + 1
+	if got := l.estimate(); got != gotWithTurn {
+		t.Fatalf("estimate() with stale lastMsgCount = %d, want heuristic %d", got, gotWithTurn)
+	}
+}
+
+func TestCalibrationTriggersTier1PruningAndResetsAfterPruneAndCompact(t *testing.T) {
+	// Window=6000 => budget=4500, minPruneSavings=450.
+	// Raw runes/4 heuristic of 5 rounds (~2200 bytes each => ~550 tokens each) is ~2800 < 4500,
+	// so ONLY the provider-reported InputTokens=4400 triggers Tier-1 pruning.
+	big := strings.Repeat("x", 2200)
+	msgs := []runtime.Message{{Role: runtime.RoleUser, Content: "inspect"}}
+	for i := 1; i <= 5; i++ {
+		id := fmt.Sprintf("r%d", i)
+		msgs = append(msgs,
+			runtime.Message{Role: runtime.RoleAssistant, ToolCalls: []runtime.ToolCall{{ID: id, Name: "read", Arguments: fmt.Sprintf(`{"path":"f%d.go"}`, i)}}},
+			runtime.Message{Role: runtime.RoleTool, ToolCallID: id, Name: "read", Content: big},
+		)
+	}
+
+	l := &loop{
+		r:               New(Options{ContextWindow: 6000}),
+		client:          &scripted{window: 6000, steps: []func(llm.Request) (llm.Response, error){say("summary")}},
+		sink:            &sink{},
+		st:              &state{Messages: msgs},
+		lastInputTokens: 4400,
+		lastMsgCount:    len(msgs) - 1,
+	}
+
+	if l.estimate() <= l.budget() {
+		t.Fatalf("expected calibrated estimate %d > budget %d", l.estimate(), l.budget())
+	}
+	if pruned := l.pruneToolResults(l.minPruneSavings()); pruned != 1 {
+		t.Fatalf("pruneToolResults = %d, want 1", pruned)
+	}
+	if l.lastInputTokens != 0 || l.lastMsgCount != 0 {
+		t.Fatalf("expected calibration reset after pruneToolResults, got input=%d count=%d", l.lastInputTokens, l.lastMsgCount)
+	}
+
+	// Verify calibration also resets after compact().
+	l.lastInputTokens = 4400
+	l.lastMsgCount = len(l.st.Messages)
+	if err := l.compact(context.Background(), false); err != nil {
+		t.Fatal(err)
+	}
+	if l.lastInputTokens != 0 || l.lastMsgCount != 0 {
+		t.Fatalf("expected calibration reset after compact, got input=%d count=%d", l.lastInputTokens, l.lastMsgCount)
+	}
+}
+
+type usageScriptedClient struct {
+	window int64
+	steps  []func(llm.Request) (llm.Response, error)
+	reqs   []llm.Request
+}
+
+func (c *usageScriptedClient) Stream(_ context.Context, req llm.Request, _ func(llm.Delta)) (llm.Response, error) {
+	req.Messages = append([]runtime.Message(nil), req.Messages...)
+	c.reqs = append(c.reqs, req)
+	if len(c.steps) == 0 {
+		return llm.Response{}, errors.New("script exhausted")
+	}
+	step := c.steps[0]
+	c.steps = c.steps[1:]
+	return step(req)
+}
+
+func (c *usageScriptedClient) ContextWindow() int64 { return c.window }
+
+func TestCalibratedUsageFromStreamTriggersTier1Pruning(t *testing.T) {
+	var runs atomic.Int32
+	big := strings.Repeat("d", 2500) // ~625 tokens; > pruneMinToolBytes and >= minPruneSavings (450)
+	ts := ledgered(t, tool("read", assistant.ToolRead, tools.ApprovalNever, &runs, func(json.RawMessage) (string, error) {
+		return big, nil
+	}))
+	// window=6000 => budget=4500. Heuristic for 5 rounds is ~3200 < 4500.
+	// Step 5 reports InputTokens=4400; adding round 5's tool reply pushes calibrated estimate > 4500.
+	client := &usageScriptedClient{window: 6000, steps: []func(llm.Request) (llm.Response, error){
+		func(llm.Request) (llm.Response, error) {
+			return llm.Response{ToolCalls: []runtime.ToolCall{{ID: "r1", Name: "read", Arguments: `{"path":"1.go"}`}}, Usage: assistant.Usage{InputTokens: 500, Completeness: assistant.UsageComplete}}, nil
+		},
+		func(llm.Request) (llm.Response, error) {
+			return llm.Response{ToolCalls: []runtime.ToolCall{{ID: "r2", Name: "read", Arguments: `{"path":"2.go"}`}}, Usage: assistant.Usage{InputTokens: 1200, Completeness: assistant.UsageComplete}}, nil
+		},
+		func(llm.Request) (llm.Response, error) {
+			return llm.Response{ToolCalls: []runtime.ToolCall{{ID: "r3", Name: "read", Arguments: `{"path":"3.go"}`}}, Usage: assistant.Usage{InputTokens: 2000, Completeness: assistant.UsageComplete}}, nil
+		},
+		func(llm.Request) (llm.Response, error) {
+			return llm.Response{ToolCalls: []runtime.ToolCall{{ID: "r4", Name: "read", Arguments: `{"path":"4.go"}`}}, Usage: assistant.Usage{InputTokens: 2800, Completeness: assistant.UsageComplete}}, nil
+		},
+		func(llm.Request) (llm.Response, error) {
+			return llm.Response{ToolCalls: []runtime.ToolCall{{ID: "r5", Name: "read", Arguments: `{"path":"5.go"}`}}, Usage: assistant.Usage{InputTokens: 4400, Completeness: assistant.UsageComplete}}, nil
+		},
+		func(req llm.Request) (llm.Response, error) {
+			if !strings.HasPrefix(req.Messages[2].Content, prunedToolOutputPrefix) {
+				return llm.Response{}, fmt.Errorf("expected r1 pruned via calibrated estimate, got len=%d", len(req.Messages[2].Content))
+			}
+			return llm.Response{Content: "pruned via usage calibration", Usage: assistant.Usage{InputTokens: 2600, Completeness: assistant.UsageComplete}}, nil
+		},
+	}}
+	rt := New(Options{NewClient: func([]resolve.Settings) (Client, error) { return client, nil }})
+	s := &sink{}
+	out, err := rt.Start(context.Background(), turn, input(ts), s)
+	if err != nil || out.Status != runtime.StatusCompleted || out.Final != "pruned via usage calibration" {
+		t.Fatalf("outcome %+v err=%v", out, err)
+	}
+	if len(s.compacted) != 0 {
+		t.Fatalf("expected Tier-1 pruning without full compaction, got %d compactions", len(s.compacted))
 	}
 }

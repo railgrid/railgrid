@@ -192,6 +192,9 @@ func Model(ctx context.Context, c client.Reader, name string) (Settings, error) 
 		SecretKey:       secretKey,
 		APIKey:          credential,
 	}
+	if settings.ContextWindow <= 0 {
+		settings.ContextWindow = DefaultContextWindow(provider.Spec.Type, model.Spec.Model)
+	}
 	if settings.Wire == "" || provider.Spec.Type.Harness() {
 		settings.Wire = provider.Spec.Type.DefaultWire()
 	}

@@ -2413,3 +2413,106 @@ func TestRunnerInputConcurrentSourcesPrecedenceAndDedupDropped(t *testing.T) {
 		t.Fatalf("expected system prompt to contain %q, got %+v", wantNotice, in.System)
 	}
 }
+
+func TestRunnerInputTurnSystemAndCacheKey(t *testing.T) {
+	ctx := context.Background()
+	h := newHarness(t, Policy{})
+
+	makeRunner := func(cluster, sessionID, turnID string) *runner {
+		scope := h.scope
+		scope.Cluster = cluster
+		sess := assistant.Session{Scope: scope, ID: sessionID, CreatedBy: "alice", Visibility: assistant.VisibilityPrivate}
+		turn := assistant.Turn{ID: turnID, Cluster: cluster, SessionID: sessionID, Trigger: "chat", Status: assistant.TurnRunning, Actor: "alice"}
+		return h.a.newRunner(sess, turn)
+	}
+
+	src1 := funcToolSource(func(context.Context, tools.TurnInfo) (tools.Set, error) {
+		time.Sleep(30 * time.Millisecond)
+		return tools.Set{
+			Instructions:     []string{"src1-static"},
+			TurnInstructions: []string{"src1-turn"},
+		}, nil
+	})
+	src2 := funcToolSource(func(context.Context, tools.TurnInfo) (tools.Set, error) {
+		return tools.Set{
+			Instructions:     []string{"src2-static"},
+			TurnInstructions: []string{"src2-turn"},
+		}, nil
+	})
+
+	planTurnSys := []string{"plan-turn"}
+	plan := Plan{
+		System:     []string{"plan-static"},
+		TurnSystem: planTurnSys,
+		Sources:    []tools.Source{src1, src2},
+	}
+
+	r1 := makeRunner("c1", "sess-a", "turn-1")
+	defer r1.close()
+	in1, close1, err := r1.input(ctx, plan)
+	defer close1()
+	if err != nil {
+		t.Fatalf("r1.input: %v", err)
+	}
+	// Mutate caller slice to verify defensive copy.
+	planTurnSys[0] = "mutated"
+
+	wantSystem := []string{"plan-static", "src1-static", "src2-static"}
+	if strings.Join(in1.System, "|") != strings.Join(wantSystem, "|") {
+		t.Fatalf("in1.System = %v, want %v", in1.System, wantSystem)
+	}
+	wantTurnSystem := []string{"plan-turn", "src1-turn", "src2-turn"}
+	if strings.Join(in1.TurnSystem, "|") != strings.Join(wantTurnSystem, "|") {
+		t.Fatalf("in1.TurnSystem = %v, want %v", in1.TurnSystem, wantTurnSystem)
+	}
+	if len(in1.CacheKey) != 32 {
+		t.Fatalf("in1.CacheKey = %q (len %d), want 32 hex chars", in1.CacheKey, len(in1.CacheKey))
+	}
+
+	// Same cluster + session across a second turn produces identical CacheKey.
+	r2 := makeRunner("c1", "sess-a", "turn-2")
+	defer r2.close()
+	in2, close2, err := r2.input(ctx, Plan{System: []string{"plan-static"}})
+	defer close2()
+	if err != nil {
+		t.Fatalf("r2.input: %v", err)
+	}
+	if in2.CacheKey != in1.CacheKey {
+		t.Fatalf("CacheKey changed across turns in same session: %q vs %q", in2.CacheKey, in1.CacheKey)
+	}
+
+	// Different session ID or different cluster produces distinct CacheKeys.
+	rOtherSess := makeRunner("c1", "sess-b", "turn-1")
+	defer rOtherSess.close()
+	inOtherSess, close3, err := rOtherSess.input(ctx, Plan{})
+	defer close3()
+	if err != nil {
+		t.Fatalf("rOtherSess.input: %v", err)
+	}
+	if inOtherSess.CacheKey == in1.CacheKey {
+		t.Fatalf("expected distinct CacheKey for different session, both %q", in1.CacheKey)
+	}
+
+	rOtherCluster := makeRunner("c2", "sess-a", "turn-1")
+	defer rOtherCluster.close()
+	inOtherCluster, close4, err := rOtherCluster.input(ctx, Plan{})
+	defer close4()
+	if err != nil {
+		t.Fatalf("rOtherCluster.input: %v", err)
+	}
+	if inOtherCluster.CacheKey == in1.CacheKey {
+		t.Fatalf("expected distinct CacheKey for different cluster, both %q", in1.CacheKey)
+	}
+
+	// Empty session ID leaves CacheKey empty.
+	rEmpty := makeRunner("c1", "", "turn-1")
+	defer rEmpty.close()
+	inEmpty, close5, err := rEmpty.input(ctx, Plan{})
+	defer close5()
+	if err != nil {
+		t.Fatalf("rEmpty.input: %v", err)
+	}
+	if inEmpty.CacheKey != "" {
+		t.Fatalf("expected empty CacheKey for empty session ID, got %q", inEmpty.CacheKey)
+	}
+}

@@ -477,3 +477,163 @@ func TestGoogleNilIndexStreamingAndFirstParallelFallback(t *testing.T) {
 		t.Fatalf("parallel fallback mismatch: tc0=%v tc1=%v", tcs[0], tcs[1])
 	}
 }
+
+func TestResponsesPromptCaching(t *testing.T) {
+	f := &fake{replies: []func(http.ResponseWriter){sse(
+		`{"type":"response.output_text.delta","delta":"cached"}`,
+		`{"type":"response.completed","response":{"usage":{"input_tokens":1000,"output_tokens":100,"input_tokens_details":{"cached_tokens":600}}}}`,
+	)}}
+	s := settings("gpt-5", serve(t, f), aiv1alpha1.ModelWireResponses)
+	s.Type = aiv1alpha1.ModelProviderOpenAI
+	s.InputPerMillion, s.OutputPerMillion = "2", "10"
+	c, err := New([]resolve.Settings{s}, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := request()
+	req.DynamicSystem = []string{"turn-context"}
+	req.CacheKey = "session-abc"
+	resp, err := c.Stream(context.Background(), req, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body := f.bodies[0]
+	if body["prompt_cache_key"] != "session-abc" || body["instructions"] != "be brief\n\nturn-context" {
+		t.Fatalf("body = %v", body)
+	}
+	// uncached=400, cached=600 at 1/2 => billed input = 400 + 300 = 700.
+	// 700 * 2 + 100 * 10 = 1400 + 1000 = 2400 micro-dollars.
+	wantUsage := assistant.Usage{
+		InputTokens:     1000,
+		OutputTokens:    100,
+		CacheReadTokens: 600,
+		USDMicros:       2400,
+		Completeness:    assistant.UsageComplete,
+		CostBasis:       assistant.CostCatalogEstimate,
+	}
+	if resp.Usage != wantUsage {
+		t.Fatalf("usage = %+v, want %+v", resp.Usage, wantUsage)
+	}
+
+	// Empty CacheKey omits prompt_cache_key.
+	reqNoKey := responsesBody(s, Request{System: []string{"s"}})
+	raw, _ := json.Marshal(reqNoKey)
+	if strings.Contains(string(raw), "prompt_cache_key") {
+		t.Fatalf("expected prompt_cache_key to be omitted, got %s", raw)
+	}
+}
+
+func TestChatPromptCaching(t *testing.T) {
+	f := &fake{replies: []func(http.ResponseWriter){sse(
+		`{"choices":[{"delta":{"content":"hi"}}]}`,
+		`{"choices":[],"usage":{"prompt_tokens":1000,"completion_tokens":50,"prompt_tokens_details":{"cached_tokens":400}}}`,
+		`[DONE]`,
+	)}}
+	s := googleSettings("gemini-2.5", serve(t, f))
+	s.InputPerMillion, s.OutputPerMillion = "4", "10"
+	c, err := New([]resolve.Settings{s}, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := request()
+	req.DynamicSystem = []string{"dynamic-part"}
+	resp, err := c.Stream(context.Background(), req, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sysMsg := f.bodies[0]["messages"].([]any)[0].(map[string]any)
+	if sysMsg["role"] != "system" || sysMsg["content"] != "be brief\n\ndynamic-part" {
+		t.Fatalf("system message = %v", sysMsg)
+	}
+	// Google: uncached=600, cached=400 at 1/4 => billed input = 600 + 100 = 700.
+	// 700 * 4 + 50 * 10 = 2800 + 500 = 3300 micro-dollars.
+	wantUsage := assistant.Usage{
+		InputTokens:     1000,
+		OutputTokens:    50,
+		CacheReadTokens: 400,
+		USDMicros:       3300,
+		Completeness:    assistant.UsageComplete,
+		CostBasis:       assistant.CostCatalogEstimate,
+	}
+	if resp.Usage != wantUsage {
+		t.Fatalf("usage = %+v, want %+v", resp.Usage, wantUsage)
+	}
+}
+
+func TestPrice(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		settings  resolve.Settings
+		usage     assistant.Usage
+		cache     cacheTokens
+		wantMicro int64
+		wantBasis assistant.CostBasis
+	}{
+		{
+			name:      "anthropic wire read 1/10 write 5/4",
+			settings:  resolve.Settings{Wire: aiv1alpha1.ModelWireMessages, InputPerMillion: "10", OutputPerMillion: "20"},
+			usage:     assistant.Usage{InputTokens: 1000, OutputTokens: 100, Completeness: assistant.UsageComplete},
+			cache:     cacheTokens{read: 500, write: 200},
+			wantMicro: 10*(300+50+250) + 20*100,
+			wantBasis: assistant.CostCatalogEstimate,
+		},
+		{
+			name:      "anthropic provider type read 1/10 write 5/4",
+			settings:  resolve.Settings{Type: aiv1alpha1.ModelProviderAnthropic, InputPerMillion: "10", OutputPerMillion: "0"},
+			usage:     assistant.Usage{InputTokens: 1000, Completeness: assistant.UsageComplete},
+			cache:     cacheTokens{read: 400, write: 400},
+			wantMicro: 10 * (200 + 40 + 500),
+			wantBasis: assistant.CostCatalogEstimate,
+		},
+		{
+			name:      "google read 1/4 write 1",
+			settings:  resolve.Settings{Type: aiv1alpha1.ModelProviderGoogle, InputPerMillion: "4", OutputPerMillion: "8"},
+			usage:     assistant.Usage{InputTokens: 1000, OutputTokens: 50, Completeness: assistant.UsageComplete},
+			cache:     cacheTokens{read: 400, write: 200},
+			wantMicro: 4*(400+100+200) + 8*50,
+			wantBasis: assistant.CostCatalogEstimate,
+		},
+		{
+			name:      "openai read 1/2 write 1",
+			settings:  resolve.Settings{Type: aiv1alpha1.ModelProviderOpenAI, Wire: aiv1alpha1.ModelWireResponses, InputPerMillion: "2", OutputPerMillion: "10"},
+			usage:     assistant.Usage{InputTokens: 1000, OutputTokens: 10, Completeness: assistant.UsageComplete},
+			cache:     cacheTokens{read: 600, write: 100},
+			wantMicro: 2*(300+300+100) + 10*10,
+			wantBasis: assistant.CostCatalogEstimate,
+		},
+		{
+			name:      "other provider read 1/2 write 1",
+			settings:  resolve.Settings{Type: aiv1alpha1.ModelProviderOpenAICompatible, Wire: aiv1alpha1.ModelWireChat, InputPerMillion: "2", OutputPerMillion: "0"},
+			usage:     assistant.Usage{InputTokens: 1000, Completeness: assistant.UsageComplete},
+			cache:     cacheTokens{read: 500, write: 0},
+			wantMicro: 2 * (500 + 250),
+			wantBasis: assistant.CostCatalogEstimate,
+		},
+		{
+			name:      "negative uncached clamped to zero",
+			settings:  resolve.Settings{Type: aiv1alpha1.ModelProviderOpenAI, InputPerMillion: "2", OutputPerMillion: "0"},
+			usage:     assistant.Usage{InputTokens: 100, Completeness: assistant.UsageComplete},
+			cache:     cacheTokens{read: 120, write: 40},
+			wantMicro: 2 * (0 + 60 + 40),
+			wantBasis: assistant.CostCatalogEstimate,
+		},
+		{
+			name:      "records cache counts even when cost unavailable",
+			settings:  resolve.Settings{Type: aiv1alpha1.ModelProviderOpenAI},
+			usage:     assistant.Usage{InputTokens: 100, Completeness: assistant.UsageUnavailable},
+			cache:     cacheTokens{read: 30, write: 10},
+			wantMicro: 0,
+			wantBasis: assistant.CostUnavailable,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := price(tc.usage, tc.cache, tc.settings)
+			if got.CacheReadTokens != tc.cache.read || got.CacheWriteTokens != tc.cache.write {
+				t.Fatalf("cache counts = (%d, %d), want (%d, %d)", got.CacheReadTokens, got.CacheWriteTokens, tc.cache.read, tc.cache.write)
+			}
+			if got.USDMicros != tc.wantMicro || got.CostBasis != tc.wantBasis {
+				t.Fatalf("price = (%d, %q), want (%d, %q)", got.USDMicros, got.CostBasis, tc.wantMicro, tc.wantBasis)
+			}
+		})
+	}
+}

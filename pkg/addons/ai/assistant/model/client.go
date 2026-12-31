@@ -45,8 +45,14 @@ import (
 
 // Request is one model request.
 type Request struct {
-	// System is the system prompt in parts, joined with blank lines.
-	System   []string
+	// System is the static system prompt in parts, joined with blank lines.
+	System []string
+	// DynamicSystem is volatile per-turn system prompt parts placed after
+	// System so providers can cache the static prefix.
+	DynamicSystem []string
+	// CacheKey is an opaque session-scoped routing hint for prompt caching
+	// (e.g. OpenAI's prompt_cache_key).
+	CacheKey string
 	Messages []runtime.Message
 	Tools    []ToolSpec
 	// MaxOutputTokens caps the response; 0 is the model's own cap, or the
@@ -236,19 +242,33 @@ func withCap(req Request, s resolve.Settings) Request {
 
 // price fills the cost of u at the model's price. Tokens times dollars per
 // million tokens is exactly micro-dollars, computed in rationals so a price
-// string never passes through a float. Of the input, cache reads cost a tenth
-// of the input price and cache writes a quarter more, as Anthropic bills
-// them; the Model states one input price only.
+// string never passes through a float. Cache read and write counts are always
+// recorded on u. Of the input, uncached tokens are clamped at zero, and cache
+// discounts follow the provider/wire: Anthropic bills reads at 1/10 and writes
+// at 5/4; Google bills reads at 1/4 with no write surcharge; OpenAI and other
+// providers bill reads at 1/2 with no write surcharge.
 func price(u assistant.Usage, cache cacheTokens, s resolve.Settings) assistant.Usage {
+	u.CacheReadTokens = cache.read
+	u.CacheWriteTokens = cache.write
 	in, inOK := new(big.Rat).SetString(strings.TrimSpace(s.InputPerMillion))
 	out, outOK := new(big.Rat).SetString(strings.TrimSpace(s.OutputPerMillion))
 	if u.Completeness == assistant.UsageUnavailable || !inOK || !outOK {
 		u.CostBasis = assistant.CostUnavailable
 		return u
 	}
-	billed := new(big.Rat).SetInt64(u.InputTokens - cache.read - cache.write)
-	billed.Add(billed, big.NewRat(cache.read, 10))
-	billed.Add(billed, big.NewRat(cache.write*5, 4))
+	uncached := max(u.InputTokens-cache.read-cache.write, 0)
+	billed := new(big.Rat).SetInt64(uncached)
+	switch {
+	case s.Wire == aiv1alpha1.ModelWireMessages || s.Type == aiv1alpha1.ModelProviderAnthropic:
+		billed.Add(billed, big.NewRat(cache.read, 10))
+		billed.Add(billed, big.NewRat(cache.write*5, 4))
+	case s.Type == aiv1alpha1.ModelProviderGoogle:
+		billed.Add(billed, big.NewRat(cache.read, 4))
+		billed.Add(billed, new(big.Rat).SetInt64(cache.write))
+	default:
+		billed.Add(billed, big.NewRat(cache.read, 2))
+		billed.Add(billed, new(big.Rat).SetInt64(cache.write))
+	}
 	total := new(big.Rat).Mul(in, billed)
 	total.Add(total, new(big.Rat).Mul(out, new(big.Rat).SetInt64(u.OutputTokens)))
 	micros := new(big.Int).Quo(total.Num(), total.Denom())

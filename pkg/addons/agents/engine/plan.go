@@ -127,13 +127,14 @@ func (a *Adapter) prepare(ctx context.Context, tc assistantengine.TurnContext) (
 			}
 			return settings, nil
 		},
-		System:   append(systemPrompt(tp, tc.Turn.Trigger, true), a.parentContextSystemPrompts(ctx, tc)...),
-		Approver: Approver(tp.Autonomy, tp.RequireApproval),
-		Limits:   runtime.Limits{MaxToolRounds: effectiveMaxToolTurns(tp)},
-		Timeout:  tp.Timeout,
+		System:     append(systemPrompt(tp, tc.Turn.Trigger, false), a.parentContextSystemPrompts(ctx, tc)...),
+		TurnSystem: []string{"The current time is " + time.Now().UTC().Format(time.RFC3339) + "."},
+		Approver:   Approver(tp.Autonomy, tp.RequireApproval),
+		Limits:     runtime.Limits{MaxToolRounds: effectiveMaxToolTurns(tp)},
+		Timeout:    tp.Timeout,
 	}
 	if anns := annotationsFromTurnData(tc.Input.Data); len(anns) > 0 {
-		plan.System = append(plan.System, annotationPrompt(anns, nil))
+		plan.TurnSystem = append(plan.TurnSystem, annotationPrompt(anns, nil))
 	}
 
 	// The turn's tools, in priority order: when sources open concurrently,
@@ -166,7 +167,7 @@ func (a *Adapter) prepare(ctx context.Context, tc assistantengine.TurnContext) (
 	if err != nil {
 		return assistantengine.Plan{}, err
 	}
-	add(skillSrc)
+	add(tools.SourceFunc(skillSrc.OpenPartitioned))
 	var spillOutput tools.OutputSpiller
 	if a.hooks.Attachments != nil && strings.TrimSpace(tc.Session.ID) != "" && strings.TrimSpace(tc.Turn.ID) != "" {
 		spillOutput = func(ctx context.Context, _ tools.TurnInfo, prefix, toolName string, data []byte) (string, int, error) {
