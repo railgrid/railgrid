@@ -287,6 +287,16 @@ func systemText(parts []string) string {
 	return strings.Join(kept, "\n\n")
 }
 
+// turnContextText wraps volatile per-turn instructions so they can be
+// appended after the cacheable conversation prefix on every wire protocol.
+func turnContextText(parts []string) string {
+	text := systemText(parts)
+	if text == "" {
+		return ""
+	}
+	return "<turn_context>\n" + text + "\n</turn_context>"
+}
+
 // bearer authenticates a request the way every supported provider's
 // OpenAI-shaped API takes it.
 func bearer(s resolve.Settings) func(*http.Request) {

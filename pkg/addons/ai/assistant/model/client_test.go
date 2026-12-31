@@ -498,8 +498,21 @@ func TestResponsesPromptCaching(t *testing.T) {
 		t.Fatal(err)
 	}
 	body := f.bodies[0]
-	if body["prompt_cache_key"] != "session-abc" || body["instructions"] != "be brief\n\nturn-context" {
+	if body["prompt_cache_key"] != "session-abc" || body["instructions"] != "be brief" {
 		t.Fatalf("body = %v", body)
+	}
+	inputItems := body["input"].([]any)
+	lastInput := inputItems[len(inputItems)-1].(map[string]any)
+	if lastInput["role"] != "user" || lastInput["content"] != "<turn_context>\nturn-context\n</turn_context>" {
+		t.Fatalf("trailing turn context = %v", lastInput)
+	}
+	// Changing DynamicSystem leaves instructions and prior input byte-identical.
+	req2 := req
+	req2.DynamicSystem = []string{"turn-context-2"}
+	b1, _ := json.Marshal(responsesBody(s, req).Input[:len(responsesBody(s, req).Input)-1])
+	b2, _ := json.Marshal(responsesBody(s, req2).Input[:len(responsesBody(s, req2).Input)-1])
+	if string(b1) != string(b2) || responsesBody(s, req).Instructions != responsesBody(s, req2).Instructions {
+		t.Fatalf("responses prefix changed when DynamicSystem changed")
 	}
 	// uncached=400, cached=600 at 1/2 => billed input = 400 + 300 = 700.
 	// 700 * 2 + 100 * 10 = 1400 + 1000 = 2400 micro-dollars.
@@ -541,9 +554,22 @@ func TestChatPromptCaching(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	sysMsg := f.bodies[0]["messages"].([]any)[0].(map[string]any)
-	if sysMsg["role"] != "system" || sysMsg["content"] != "be brief\n\ndynamic-part" {
+	msgs := f.bodies[0]["messages"].([]any)
+	sysMsg := msgs[0].(map[string]any)
+	if sysMsg["role"] != "system" || sysMsg["content"] != "be brief" {
 		t.Fatalf("system message = %v", sysMsg)
+	}
+	lastMsg := msgs[len(msgs)-1].(map[string]any)
+	if lastMsg["role"] != "user" || lastMsg["content"] != "<turn_context>\ndynamic-part\n</turn_context>" {
+		t.Fatalf("trailing turn context = %v", lastMsg)
+	}
+	// Changing DynamicSystem leaves system and prior messages byte-identical.
+	req2 := req
+	req2.DynamicSystem = []string{"dynamic-part-2"}
+	cm1, _ := json.Marshal(chatBody(s, req).Messages[:len(chatBody(s, req).Messages)-1])
+	cm2, _ := json.Marshal(chatBody(s, req2).Messages[:len(chatBody(s, req2).Messages)-1])
+	if string(cm1) != string(cm2) {
+		t.Fatalf("chat prefix changed when DynamicSystem changed")
 	}
 	// Google: uncached=600, cached=400 at 1/4 => billed input = 600 + 100 = 700.
 	// 700 * 4 + 50 * 10 = 2800 + 500 = 3300 micro-dollars.

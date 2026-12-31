@@ -333,9 +333,6 @@ func messagesBody(s resolve.Settings, req Request) (messagesRequest, string, err
 	if staticText := systemText(system); staticText != "" {
 		body.System = append(body.System, systemTextBlock{Type: "text", Text: staticText, CacheControl: ephemeralCache})
 	}
-	if dynamicText := systemText(req.DynamicSystem); dynamicText != "" {
-		body.System = append(body.System, systemTextBlock{Type: "text", Text: dynamicText})
-	}
 	for _, t := range req.Tools {
 		body.Tools = append(body.Tools, messagesTool{Name: t.Name, Description: t.Description, InputSchema: t.Schema})
 	}
@@ -343,6 +340,9 @@ func messagesBody(s resolve.Settings, req Request) (messagesRequest, string, err
 		body.Tools[len(body.Tools)-1].CacheControl = ephemeralCache
 	}
 	markLastCacheableMessageBlock(body.Messages)
+	if tc := turnContextText(req.DynamicSystem); tc != "" {
+		add("user", textBlock{Type: "text", Text: tc})
+	}
 	return body, beta, nil
 }
 

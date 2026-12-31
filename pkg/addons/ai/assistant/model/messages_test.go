@@ -368,16 +368,12 @@ func TestMessagesPromptCaching(t *testing.T) {
 		}
 
 		sys := m["system"].([]any)
-		if len(sys) != 2 {
-			t.Fatalf("system = %v, want 2 blocks", sys)
+		if len(sys) != 1 {
+			t.Fatalf("system = %v, want 1 static block", sys)
 		}
 		staticBlock := sys[0].(map[string]any)
-		dynamicBlock := sys[1].(map[string]any)
 		if staticBlock["text"] != "static-1\n\nstatic-2" || staticBlock["cache_control"].(map[string]any)["type"] != "ephemeral" {
 			t.Fatalf("static block = %v", staticBlock)
-		}
-		if dynamicBlock["text"] != "turn-ts: 123" || dynamicBlock["cache_control"] != nil {
-			t.Fatalf("dynamic block = %v", dynamicBlock)
 		}
 
 		tools := m["tools"].([]any)
@@ -386,7 +382,8 @@ func TestMessagesPromptCaching(t *testing.T) {
 		}
 
 		msgs := m["messages"].([]any)
-		// msg 2 is tool_result (should be marked), msg 3 is thinking-only assistant (must NOT be marked).
+		// msg 2 is tool_result (should be marked), msg 3 is thinking-only assistant (must NOT be marked),
+		// msg 4 is trailing volatile <turn_context> user message (must NOT be marked).
 		toolResult := msgs[2].(map[string]any)["content"].([]any)[0].(map[string]any)
 		if toolResult["type"] != "tool_result" || toolResult["cache_control"].(map[string]any)["type"] != "ephemeral" {
 			t.Fatalf("tool_result = %v", toolResult)
@@ -394,6 +391,34 @@ func TestMessagesPromptCaching(t *testing.T) {
 		thinkingBlock := msgs[3].(map[string]any)["content"].([]any)[0].(map[string]any)
 		if thinkingBlock["type"] != "thinking" || thinkingBlock["cache_control"] != nil {
 			t.Fatalf("thinking block = %v", thinkingBlock)
+		}
+		if len(msgs) != 5 {
+			t.Fatalf("messages = %v, want 5", msgs)
+		}
+		turnCtxMsg := msgs[4].(map[string]any)
+		turnCtxBlock := turnCtxMsg["content"].([]any)[0].(map[string]any)
+		if turnCtxMsg["role"] != "user" || turnCtxBlock["text"] != "<turn_context>\nturn-ts: 123\n</turn_context>" || turnCtxBlock["cache_control"] != nil {
+			t.Fatalf("turn context block = %v", turnCtxMsg)
+		}
+
+		// Changing DynamicSystem between turns leaves [tools, system, prior messages] byte-identical.
+		req2 := req
+		req2.DynamicSystem = []string{"turn-ts: 456"}
+		body2, _, err := messagesBody(s, req2)
+		if err != nil {
+			t.Fatal(err)
+		}
+		raw2, _ := json.Marshal(body2)
+		var m2 map[string]any
+		_ = json.Unmarshal(raw2, &m2)
+		b1Sys, _ := json.Marshal(m["system"])
+		b2Sys, _ := json.Marshal(m2["system"])
+		b1Tools, _ := json.Marshal(m["tools"])
+		b2Tools, _ := json.Marshal(m2["tools"])
+		b1Prior, _ := json.Marshal(m["messages"].([]any)[:4])
+		b2Prior, _ := json.Marshal(m2["messages"].([]any)[:4])
+		if string(b1Sys) != string(b2Sys) || string(b1Tools) != string(b2Tools) || string(b1Prior) != string(b2Prior) {
+			t.Fatalf("prefix changed when DynamicSystem changed")
 		}
 	})
 
@@ -440,13 +465,20 @@ func TestMessagesPromptCaching(t *testing.T) {
 		}
 	})
 
-	t.Run("dynamic system without static system is uncached", func(t *testing.T) {
+	t.Run("dynamic system without static system goes to uncached trailing turn_context", func(t *testing.T) {
 		body, _, err := messagesBody(s, Request{DynamicSystem: []string{"volatile"}})
 		if err != nil {
 			t.Fatal(err)
 		}
-		if len(body.System) != 1 || body.System[0].Text != "volatile" || body.System[0].CacheControl != nil {
-			t.Fatalf("system = %+v", body.System)
+		if len(body.System) != 0 {
+			t.Fatalf("system = %+v, want empty", body.System)
+		}
+		if len(body.Messages) != 1 || body.Messages[0].Role != "user" {
+			t.Fatalf("messages = %+v, want 1 trailing user message", body.Messages)
+		}
+		tb, ok := body.Messages[0].Content[0].(textBlock)
+		if !ok || tb.Text != "<turn_context>\nvolatile\n</turn_context>" || tb.CacheControl != nil {
+			t.Fatalf("turn context block = %+v", body.Messages[0].Content[0])
 		}
 	})
 }

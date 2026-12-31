@@ -90,7 +90,7 @@ type responsesEvent struct {
 func responsesBody(s resolve.Settings, req Request) responsesRequest {
 	body := responsesRequest{
 		Model:           s.ModelID,
-		Instructions:    systemText(append(append([]string(nil), req.System...), req.DynamicSystem...)),
+		Instructions:    systemText(req.System),
 		Stream:          true,
 		MaxOutputTokens: req.MaxOutputTokens,
 		PromptCacheKey:  req.CacheKey,
@@ -142,6 +142,9 @@ func responsesBody(s resolve.Settings, req Request) responsesRequest {
 		}
 	}
 	flush()
+	if tc := turnContextText(req.DynamicSystem); tc != "" {
+		body.Input = append(body.Input, responsesItem{Type: "message", Role: "user", Content: tc})
+	}
 	for _, t := range req.Tools {
 		body.Tools = append(body.Tools, responsesTool{Type: "function", Name: t.Name, Description: t.Description, Parameters: t.Schema})
 	}

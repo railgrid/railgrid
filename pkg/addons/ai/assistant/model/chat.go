@@ -147,7 +147,7 @@ func chatBody(s resolve.Settings, req Request) chatRequest {
 		}
 	}
 	text := func(s string) *string { return &s }
-	if system := systemText(append(append([]string(nil), req.System...), req.DynamicSystem...)); system != "" {
+	if system := systemText(req.System); system != "" {
 		body.Messages = append(body.Messages, chatMessage{Role: "system", Content: text(system)})
 	}
 	// A tool's answer is text on this wire. The images its call showed
@@ -201,6 +201,9 @@ func chatBody(s resolve.Settings, req Request) chatRequest {
 		body.Messages = append(body.Messages, cm)
 	}
 	flush()
+	if tc := turnContextText(req.DynamicSystem); tc != "" {
+		body.Messages = append(body.Messages, chatMessage{Role: "user", Content: text(tc)})
+	}
 	for _, t := range req.Tools {
 		var ct chatTool
 		ct.Type = "function"
