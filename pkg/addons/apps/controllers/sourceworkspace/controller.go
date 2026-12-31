@@ -452,11 +452,15 @@ func (r *Reconciler) Reconcile(ctx context.Context, req mcreconcile.Request) (ct
 				}
 			}
 			if !skipPublish {
+				msg := strings.TrimSpace(pub.Message)
+				if msg == "" {
+					msg = commitSubject(st.DirtyPaths)
+				}
 				bundleRef, err := code.StageSnapshot(ctx, id, SnapshotPayload{
 					BaseCommit: pub.BaseCommitSHA,
 					Commit:     pub.CommitSHA,
 					Tree:       pub.TreeSHA,
-					Message:    commitSubject(st.DirtyPaths),
+					Message:    msg,
 					Bundle:     pub.Bundle,
 				})
 				if err != nil {

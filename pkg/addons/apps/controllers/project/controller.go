@@ -495,11 +495,16 @@ func (r *Reconciler) Reconcile(ctx context.Context, req mcreconcile.Request) (ct
 		log.Info("SourceWorkspace not converged; retrying", "err", err.Error())
 		retry = true
 	}
+	// Recompute scope after ensureSourceWorkspace so brand-new Projects seed
+	// into their shared SourceWorkspace directory instead of the orphan
+	// per-Project directory.
+	scope = bindings.ResolveProjectScope(ctx, c, string(req.ClusterName), &p)
 
 	// The working copy seeded with what the project was created with: the
 	// scaffold, or the imported tree, before its first commit.
 	var seeded seedResult
-	if swsRes.condition == nil || swsRes.condition.Reason != "PathOverlap" {
+	swsScopeReady := !r.SourceWorkspaceOwnsPublishing || strings.TrimSpace(p.Spec.SourceWorkspaceRef) == "" || scope.SourceWorkspaceUID != ""
+	if err == nil && swsScopeReady && (swsRes.condition == nil || swsRes.condition.Reason != "PathOverlap") {
 		seedCtx, cancelSeed := context.WithTimeout(ctx, seedBound)
 		seeded, err = r.seed(seedCtx, c, string(req.ClusterName), scope, &p, repo, claimed)
 		cancelSeed()
@@ -507,6 +512,8 @@ func (r *Reconciler) Reconcile(ctx context.Context, req mcreconcile.Request) (ct
 			log.Info("Working copy not seeded; retrying", "err", err.Error())
 			retry = true
 		}
+	} else if !swsScopeReady {
+		retry = true
 	}
 
 	// The CI run of the current commit, for promotion.

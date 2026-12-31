@@ -556,10 +556,12 @@ func (g *GitFileStore) CommitLocal(ctx context.Context, scope SourceWorkspaceSco
 			if berr != nil {
 				return PublishResult{}, berr
 			}
+			subject, _, _ := g.runGit(ctx, dir, nil, "log", "-1", "--format=%s", head)
 			return PublishResult{
 				CommitSHA:     head,
 				TreeSHA:       tree,
 				BaseCommitSHA: expectedHead,
+				Message:       strings.TrimSpace(subject),
 				Bundle:        bundle,
 			}, nil
 		}
@@ -608,6 +610,7 @@ func (g *GitFileStore) CommitLocal(ctx context.Context, scope SourceWorkspaceSco
 		CommitSHA:     commitSHA,
 		TreeSHA:       treeSHA,
 		BaseCommitSHA: baseSHA,
+		Message:       message,
 		Bundle:        bundle,
 	}, nil
 }

@@ -220,6 +220,7 @@ type PublishResult struct {
 	CommitSHA         string
 	TreeSHA           string
 	BaseCommitSHA     string
+	Message           string
 	Bundle            []byte // git bundle containing CommitSHA (for code stage-snapshot / publish-snapshot)
 	Pushed            bool
 	Conflict          bool
