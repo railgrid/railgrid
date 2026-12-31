@@ -88,7 +88,29 @@ func ValidateWorkflowFile(raw string) (string, error) {
 	return ".github/workflows/" + name, nil
 }
 
-var validWorkflowFilenameRE = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]*\.(ya?ml)$`)
+var (
+	validWorkflowFilenameRE = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]*\.(ya?ml)$`)
+	validPackagePrefixRE    = regexp.MustCompile(`^[a-z0-9]+([._/-][a-z0-9]+)*$`)
+	invalidPkgSegmentChars  = regexp.MustCompile(`[^a-z0-9._/-]+`)
+)
+
+// ValidatePackagePrefix restricts packagePrefix strictly to lowercase
+// path-safe segments matching ^[a-z0-9]+([._/-][a-z0-9]+)*$ without "..",
+// whitespace, control characters, or YAML/expression metacharacters.
+// Empty input returns "", nil.
+func ValidatePackagePrefix(raw string) (string, error) {
+	if raw == "" {
+		return "", nil
+	}
+	if strings.ContainsAny(raw, " \t\r\n") {
+		return "", fmt.Errorf("packagePrefix %q must not contain whitespace", raw)
+	}
+	trimmed := strings.Trim(raw, "/")
+	if trimmed == "" || strings.Contains(trimmed, "..") || !validPackagePrefixRE.MatchString(trimmed) {
+		return "", fmt.Errorf("packagePrefix %q must match ^[a-z0-9]+([._/-][a-z0-9]+)*$ without '..'", raw)
+	}
+	return trimmed, nil
+}
 
 // EffectiveWorkflowFile returns the workflow path for the Project.
 // Root projects keep ".github/workflows/build.yaml"; subpath projects default
@@ -113,11 +135,18 @@ func (o SubpathOptions) EffectiveWorkflowFile(templateDefault string) string {
 
 // EffectivePackagePrefix returns the lowercased GHCR package prefix (under owner/).
 // Root projects use "<repo>"; subpath projects default to "<repo>/<project>".
+// Any owner/ prefix on Repository is stripped, and an invalid PackagePrefix is
+// ignored so untrusted CR patches can never leak into generated workflows.
 func (o SubpathOptions) EffectivePackagePrefix() string {
-	if p := strings.Trim(strings.TrimSpace(o.PackagePrefix), "/"); p != "" {
-		return strings.ToLower(p)
+	if p := strings.TrimSpace(o.PackagePrefix); p != "" {
+		if validated, err := ValidatePackagePrefix(p); err == nil && validated != "" {
+			return validated
+		}
 	}
 	repo := strings.Trim(strings.TrimSpace(o.Repository), "/")
+	if i := strings.LastIndex(repo, "/"); i >= 0 {
+		repo = repo[i+1:]
+	}
 	if o.IsSubpath() && strings.TrimSpace(o.ProjectName) != "" {
 		if repo != "" {
 			return strings.ToLower(repo + "/" + strings.TrimSpace(o.ProjectName))
@@ -196,8 +225,8 @@ func RewriteScaffoldForSubpath(files []workspace.File, opts SubpathOptions, temp
 var (
 	dockerContextRE = regexp.MustCompile(`^(\s*context:\s*)("[^"]*"|'[^']*'|[^#\r\n]+?)(\s*(?:#.*)?)$`)
 	dockerFileRE    = regexp.MustCompile(`^(\s*file:\s*)("[^"]*"|'[^']*'|[^#\r\n]+?)(\s*(?:#.*)?)$`)
-	ghcrRepoVarRE   = regexp.MustCompile(`ghcr\.io/\$\{\{\s*github\.repository\s*\}\}/([^\s"']+)`)
-	ghcrRepoNameRE  = regexp.MustCompile(`ghcr\.io/\$\{\{\s*github\.repository_owner\s*\}\}/\$\{\{\s*github\.event\.repository\.name\s*\}\}/([^\s"']+)`)
+	ghcrRepoVarRE   = regexp.MustCompile(`ghcr\.io/\$\{\{\s*github\.repository\s*\}\}/([^\s"',]+)`)
+	ghcrRepoNameRE  = regexp.MustCompile(`ghcr\.io/\$\{\{\s*github\.repository_owner\s*\}\}/\$\{\{\s*github\.event\.repository\.name\s*\}\}/([^\s"',]+)`)
 )
 
 const (
@@ -224,14 +253,37 @@ func lowercaseImageRef(rest string) string {
 }
 
 func sanitizePkgSegment(seg string) string {
-	var b strings.Builder
-	for _, r := range seg {
-		if r < 0x20 || r == 0x7f || r == ' ' || r == '\t' {
-			continue
+	seg = strings.ToLower(strings.TrimSpace(seg))
+	seg = invalidPkgSegmentChars.ReplaceAllString(seg, "")
+	seg = strings.ReplaceAll(seg, "..", "")
+	return strings.Trim(seg, "/")
+}
+
+// stripYAMLComment removes an unquoted trailing "# ..." comment from a single
+// YAML line while preserving "#" inside single- or double-quoted strings.
+func stripYAMLComment(s string) string {
+	inSingle, inDouble := false, false
+	for i := 0; i < len(s); i++ {
+		switch s[i] {
+		case '\\':
+			if inDouble {
+				i++
+			}
+		case '\'':
+			if !inDouble {
+				inSingle = !inSingle
+			}
+		case '"':
+			if !inSingle {
+				inDouble = !inDouble
+			}
+		case '#':
+			if !inSingle && !inDouble {
+				return strings.TrimSpace(s[:i])
+			}
 		}
-		b.WriteRune(r)
 	}
-	return b.String()
+	return strings.TrimSpace(s)
 }
 
 // RewriteWorkflowForSubpath rewrites a scaffold's GitHub Actions build workflow
@@ -242,6 +294,15 @@ func sanitizePkgSegment(seg string) string {
 func RewriteWorkflowForSubpath(rawYAML string, opts SubpathOptions, workflowPath string) string {
 	if !opts.IsSubpath() {
 		return rawYAML
+	}
+	// Strictly validate PackagePrefix so direct CR patches or direct callers
+	// can never inject YAML or GitHub Actions expressions into workflows.
+	if opts.PackagePrefix != "" {
+		if validated, err := ValidatePackagePrefix(opts.PackagePrefix); err == nil {
+			opts.PackagePrefix = validated
+		} else {
+			opts.PackagePrefix = ""
+		}
 	}
 	sub := normalizePath(opts.Path)
 	prefix := opts.EffectivePackagePrefix()
@@ -321,35 +382,40 @@ func RewriteWorkflowForSubpath(rawYAML string, opts SubpathOptions, workflowPath
 			if trimmed == "" {
 				continue
 			}
-			if len(leading) > len(pathsListIndent) && strings.HasPrefix(trimmed, "-") {
+			if len(leading) >= len(pathsListIndent) && strings.HasPrefix(trimmed, "-") {
 				continue
 			}
 			skippingPathsList = false
 		}
 
-		// Handle inline `on: [push]` / `on: [push, pull_request]` by expanding to block form.
-		if strings.HasPrefix(trimmed, "on:") && !inOn && len(leading) == 0 {
-			rest := strings.TrimSpace(strings.TrimPrefix(trimmed, "on:"))
+		// Handle scalar `on: push` and inline `on: [push]` / `on: [push, pull_request]`
+		// (with optional trailing YAML comments) by expanding to block form.
+		trimmedNoComment := stripYAMLComment(trimmed)
+		if strings.HasPrefix(trimmedNoComment, "on:") && !inOn && len(leading) == 0 {
+			rest := strings.TrimSpace(strings.TrimPrefix(trimmedNoComment, "on:"))
+			if rest == "push" {
+				out = append(out, "on:", "  push:")
+				if len(filters) > 0 {
+					out = append(out, formatPaths("    ")...)
+				}
+				continue
+			}
 			if strings.HasPrefix(rest, "[") && strings.HasSuffix(rest, "]") {
 				events := strings.Split(strings.TrimSuffix(strings.TrimPrefix(rest, "["), "]"), ",")
 				out = append(out, "on:")
-				sawPush := false
 				for _, ev := range events {
 					evName := strings.Trim(strings.TrimSpace(ev), `"'`)
 					if evName == "" {
 						continue
 					}
 					if evName == "push" {
-						sawPush = true
 						out = append(out, "  push:")
-						out = append(out, formatPaths("    ")...)
+						if len(filters) > 0 {
+							out = append(out, formatPaths("    ")...)
+						}
 					} else {
 						out = append(out, "  "+evName+":")
 					}
-				}
-				if !sawPush {
-					out = append(out, "  push:")
-					out = append(out, formatPaths("    ")...)
 				}
 				continue
 			}
@@ -360,7 +426,7 @@ func RewriteWorkflowForSubpath(rawYAML string, opts SubpathOptions, workflowPath
 			out = append(out, line)
 			continue
 		}
-		if inOn && trimmed != "" && len(leading) <= len(onIndent) {
+		if inOn && trimmed != "" && !strings.HasPrefix(trimmed, "#") && len(leading) <= len(onIndent) {
 			if inOnPush && !hasPushPaths && !injectedPaths && len(filters) > 0 {
 				out = append(out, formatPaths(pushIndent+"  ")...)
 				injectedPaths = true
@@ -369,13 +435,13 @@ func RewriteWorkflowForSubpath(rawYAML string, opts SubpathOptions, workflowPath
 			inOn = false
 		}
 
-		// Track `on: -> push:` block (including `push: {}`) to inject/replace `paths:`.
-		if inOn && (trimmed == "push:" || trimmed == "push: {}") {
+		// Track `on: -> push:` block (including `push: {}` and trailing comments) to inject/replace `paths:`.
+		if inOn && (trimmedNoComment == "push:" || trimmedNoComment == "push: {}") {
 			inOnPush = true
 			pushIndent = leading
 			hasPushPaths = false
 			injectedPaths = false
-			if trimmed == "push: {}" {
+			if trimmedNoComment == "push: {}" {
 				out = append(out, leading+"push:")
 				if len(filters) > 0 {
 					out = append(out, formatPaths(leading+"  ")...)
@@ -388,16 +454,16 @@ func RewriteWorkflowForSubpath(rawYAML string, opts SubpathOptions, workflowPath
 			continue
 		}
 		if inOnPush {
-			if trimmed != "" && len(leading) <= len(pushIndent) {
+			if trimmed != "" && !strings.HasPrefix(trimmed, "#") && len(leading) <= len(pushIndent) {
 				if !hasPushPaths && !injectedPaths && len(filters) > 0 {
 					out = append(out, formatPaths(pushIndent+"  ")...)
 					injectedPaths = true
 				}
 				inOnPush = false
-			} else if strings.HasPrefix(trimmed, "paths:") {
+			} else if strings.HasPrefix(trimmedNoComment, "paths:") {
 				hasPushPaths = true
 				injectedPaths = true
-				rest := strings.TrimSpace(strings.TrimPrefix(trimmed, "paths:"))
+				rest := strings.TrimSpace(strings.TrimPrefix(trimmedNoComment, "paths:"))
 				out = append(out, leading+"paths:")
 				for _, f := range filters {
 					out = append(out, fmt.Sprintf("%s  - %q", leading, f))
@@ -434,7 +500,8 @@ func RewriteWorkflowForSubpath(rawYAML string, opts SubpathOptions, workflowPath
 		// Disambiguate and lowercase GHCR image references without `$` backref expansion.
 		if ghcrRepoVarRE.MatchString(line) {
 			line = rewriteGHCR(ghcrRepoVarRE, line)
-		} else if ghcrRepoNameRE.MatchString(line) {
+		}
+		if ghcrRepoNameRE.MatchString(line) {
 			line = rewriteGHCR(ghcrRepoNameRE, line)
 		}
 
@@ -466,18 +533,20 @@ func injectLowercaseStep(doc string) string {
 		}
 		stepsIndent := lines[i][:len(lines[i])-len(strings.TrimLeft(lines[i], " \t"))]
 		itemIndent := stepsIndent + "  "
+		hasItemIndent := false
 		usesNeedle := false
 		for j := i + 1; j < len(lines); j++ {
 			t := strings.TrimSpace(lines[j])
-			if t == "" {
+			if t == "" || strings.HasPrefix(t, "#") {
 				continue
 			}
 			ind := lines[j][:len(lines[j])-len(strings.TrimLeft(lines[j], " \t"))]
 			if len(ind) <= len(stepsIndent) && !strings.HasPrefix(t, "-") {
 				break
 			}
-			if j == i+1 || (strings.HasPrefix(t, "-") && len(ind) >= len(stepsIndent) && itemIndent == stepsIndent+"  ") {
+			if !hasItemIndent && strings.HasPrefix(t, "-") && len(ind) >= len(stepsIndent) {
 				itemIndent = ind
+				hasItemIndent = true
 			}
 			if strings.Contains(lines[j], needle) {
 				usesNeedle = true

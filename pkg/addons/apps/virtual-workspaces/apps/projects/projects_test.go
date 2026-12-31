@@ -121,7 +121,8 @@ func newFixture(t *testing.T, objects ...client.Object) *fixture {
 	}
 	f.files.RequireContextLedger()
 	f.server = New(Options{
-		Files: f.files,
+		Files:    f.files,
+		Reviewer: &staticReviewer{allow: true},
 		Fetch: func(context.Context, string, string) ([]workspace.File, error) {
 			return []workspace.File{
 				{Path: "index.html", Content: "<h1>hello</h1>\n"},

@@ -249,30 +249,34 @@ const (
 	ownershipWorkspace = string(workspace.OwnershipWorkspace)
 )
 
-func siblingOwnsFile(sib siblingProject, filePath string) bool {
-	if fileUnderPath(sib.Path, filePath) {
-		return true
+func siblingOwnsWorkflow(sib siblingProject, filePath string) bool {
+	if sib.WorkflowFile == "" {
+		return false
 	}
-	if sib.WorkflowFile != "" {
-		clean := path.Clean(strings.TrimPrefix(strings.TrimSpace(filePath), "./"))
-		sibWF := path.Clean(strings.TrimPrefix(strings.TrimSpace(sib.WorkflowFile), "./"))
-		if clean == sibWF {
-			return true
-		}
-	}
-	return false
+	clean := path.Clean(strings.TrimPrefix(strings.TrimSpace(filePath), "./"))
+	sibWF := path.Clean(strings.TrimPrefix(strings.TrimSpace(sib.WorkflowFile), "./"))
+	return clean == sibWF
 }
 
 // classifyOwnership determines a file's relationship to the active Project.
-// Sibling owned paths (and sibling WorkflowFiles) take precedence over
-// shared/workspace so UI and write checks always identify sibling ownership clearly.
+// Sibling owned paths are checked BEFORE closure.Owns so direct CR patches
+// creating overlaps cannot bypass sibling ownership. When closure.IsWorkflow
+// matches filePath, sibling WorkflowFile matches are ignored so siblings
+// intentionally sharing one CI workflow file never deadlock each other.
 func classifyOwnership(closure projectClosure, siblings []siblingProject, filePath string) (ownership, ownerProject string) {
+	for _, sib := range siblings {
+		if fileUnderPath(sib.Path, filePath) {
+			return ownershipSibling, sib.Name
+		}
+	}
 	if closure.Owns(filePath) {
 		return ownershipOwned, ""
 	}
-	for _, sib := range siblings {
-		if siblingOwnsFile(sib, filePath) {
-			return ownershipSibling, sib.Name
+	if !closure.IsWorkflow(filePath) {
+		for _, sib := range siblings {
+			if siblingOwnsWorkflow(sib, filePath) {
+				return ownershipSibling, sib.Name
+			}
 		}
 	}
 	if closure.Includes(filePath) || closure.IsWorkflow(filePath) {
@@ -282,13 +286,17 @@ func classifyOwnership(closure projectClosure, siblings []siblingProject, filePa
 }
 
 // checkSiblingWriteOwner returns the owning sibling Project name if filePath
-// targets a sibling's owned path or WorkflowFile, or "" if allowed.
+// targets a sibling's owned path or (unless filePath is this Project's own
+// workflowFile) a sibling's WorkflowFile, or "" if allowed.
+// Sibling owned paths are checked BEFORE closure.Owns so direct CR patches
+// setting path: "." or overlapping a sibling cannot bypass write boundaries.
 func checkSiblingWriteOwner(closure projectClosure, siblings []siblingProject, filePath string) string {
-	if closure.Owns(filePath) {
-		return ""
-	}
+	isOwnWorkflow := closure.IsWorkflow(filePath)
 	for _, sib := range siblings {
-		if siblingOwnsFile(sib, filePath) {
+		if fileUnderPath(sib.Path, filePath) {
+			return sib.Name
+		}
+		if !isOwnWorkflow && siblingOwnsWorkflow(sib, filePath) {
 			return sib.Name
 		}
 	}

@@ -19,6 +19,7 @@ package projects
 import (
 	"context"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 
@@ -177,6 +178,18 @@ type sourceWorkspaceView struct {
 	AttachedProjects  []string `json:"attachedProjects,omitempty"`
 }
 
+func safeExternalURL(raw string) string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return ""
+	}
+	u, err := url.Parse(raw)
+	if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" {
+		return ""
+	}
+	return raw
+}
+
 func sourceWorkspaceViewOf(ctx context.Context, r client.Reader, cluster string, p *appsv1alpha1.Project) (string, *sourceWorkspaceView) {
 	ref := strings.TrimSpace(p.Spec.SourceWorkspaceRef)
 	_, sw, ok := sourceWorkspaceScope(ctx, r, cluster, p)
@@ -201,7 +214,7 @@ func sourceWorkspaceViewOf(ctx context.Context, r client.Reader, cluster string,
 		UpstreamCommitSHA: sw.Status.UpstreamCommitSHA,
 		UncommittedPaths:  append([]string(nil), sw.Status.UncommittedPaths...),
 		PullRequestRef:    sw.Status.PullRequestRef,
-		PullRequestURL:    sw.Status.PullRequestURL,
+		PullRequestURL:    safeExternalURL(sw.Status.PullRequestURL),
 		AttachedProjects:  append([]string(nil), sw.Status.AttachedProjects...),
 	}
 }

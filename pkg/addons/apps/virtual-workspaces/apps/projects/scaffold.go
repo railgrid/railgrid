@@ -102,6 +102,12 @@ func (s *Server) reseedScaffold(w http.ResponseWriter, r *http.Request, call ver
 		verbs.WriteError(w, r, call, verbs.Errorf(http.StatusUnprocessableEntity, "NoScaffold", "template %q ships no scaffold", t.Name))
 		return
 	}
+	if p.Spec.Repository != nil {
+		if _, err := normalizeIncludePaths(p.Spec.Repository.IncludePaths); err != nil {
+			verbs.WriteError(w, r, call, verbs.BadRequest("includePaths: %v", err))
+			return
+		}
+	}
 	seeded, err := s.seedScaffold(ctx, call, p, t)
 	if err != nil {
 		verbs.WriteError(w, r, call, err)

@@ -25,6 +25,7 @@ package projects
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"io/fs"
 	"mime"
@@ -33,6 +34,8 @@ import (
 	"strconv"
 	"strings"
 
+	apimeta "k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	appsv1alpha1 "github.com/railgrid/railgrid/pkg/addons/apps/apis/v1alpha1"
@@ -134,7 +137,9 @@ func (s *Server) listFiles(w http.ResponseWriter, r *http.Request, call verbs.Ca
 	closure := projectClosureOf(p)
 	listOpts := workspace.ListOptions{Limit: workspace.MaxListLimit}
 	if listScope != "workspace" && closure.Path != "." {
-		listOpts.Filter = closure.InClosure
+		listOpts.Filter = func(rel string) bool {
+			return closure.InClosure(rel) || workspace.IsRootWorkspaceManifest(rel)
+		}
 	}
 	list, err := files.ListFiles(ctx, scope, listOpts)
 	if err != nil {
@@ -530,11 +535,26 @@ func (s *Server) uploadFiles(w http.ResponseWriter, r *http.Request, call verbs.
 	verbs.WriteResult(w, r, call, map[string]any{"files": results})
 }
 
+func checkSourceWorkspaceWritable(p *appsv1alpha1.Project) *verbs.Error {
+	if p == nil {
+		return nil
+	}
+	cond := apimeta.FindStatusCondition(p.Status.Conditions, appsv1alpha1.ProjectConditionSourceWorkspaceReady)
+	if cond != nil && cond.Status == metav1.ConditionFalse {
+		switch cond.Reason {
+		case "PathOverlap", "InvalidPath", "InvalidIncludePath":
+			msg := strings.TrimSpace(cond.Message)
+			if msg == "" {
+				msg = fmt.Sprintf("project source workspace is not ready (%s)", cond.Reason)
+			}
+			return verbs.Errorf(http.StatusConflict, cond.Reason, "%s", msg)
+		}
+	}
+	return nil
+}
+
 func loadWriteBoundary(ctx context.Context, reader client.Reader, p *appsv1alpha1.Project) (projectClosure, []siblingProject, error) {
 	closure := projectClosureOf(p)
-	if closure.Path == "." {
-		return closure, nil, nil
-	}
 	siblings, err := listSiblingProjects(ctx, reader, p)
 	if err != nil {
 		return closure, nil, err
@@ -543,7 +563,7 @@ func loadWriteBoundary(ctx context.Context, reader client.Reader, p *appsv1alpha
 }
 
 func checkWriteBoundaryWith(closure projectClosure, siblings []siblingProject, filePath string) *verbs.Error {
-	if closure.Path == "." {
+	if closure.Path == "." && len(siblings) == 0 {
 		return nil
 	}
 	allowed, owner, reason := closure.allowsWrite(siblings, filePath)
@@ -597,8 +617,8 @@ func (s *Server) fileCall(w http.ResponseWriter, r *http.Request, call verbs.Cal
 	return p, files, withLedger(r.Context(), call.Workspace.Client), true
 }
 
-// fileWriteCall is fileCall for a write: a project on its way out takes
-// none.
+// fileWriteCall is fileCall for a write: a project on its way out or blocked
+// by SourceWorkspace path/overlap errors takes none.
 func (s *Server) fileWriteCall(w http.ResponseWriter, r *http.Request, call verbs.Call) (*appsv1alpha1.Project, *workspace.FileStore, context.Context, bool) {
 	p, files, ctx, ok := s.fileCall(w, r, call)
 	if !ok {
@@ -606,6 +626,10 @@ func (s *Server) fileWriteCall(w http.ResponseWriter, r *http.Request, call verb
 	}
 	if p.DeletionTimestamp != nil {
 		verbs.WriteError(w, r, call, conflict("project is being deleted"))
+		return nil, nil, nil, false
+	}
+	if verr := checkSourceWorkspaceWritable(p); verr != nil {
+		verbs.WriteError(w, r, call, verr)
 		return nil, nil, nil, false
 	}
 	return p, files, ctx, true
