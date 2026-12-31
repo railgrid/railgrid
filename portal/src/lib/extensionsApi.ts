@@ -37,9 +37,9 @@ export interface AddonSpec {
     group?: string
     version?: string
     section?: string
-    resourceRoutes?: { group?: string; version?: string; resource?: string; pathTemplate?: string }[] | null
+    resourceRoutes?: { group?: string; version?: string; resource?: string; pathTemplate?: string; fullBleed?: boolean }[] | null
     // pages are the add-on's sections, as the navigation lists them.
-    pages?: { displayName?: string; path?: string }[] | null
+    pages?: { displayName?: string; path?: string; fullBleed?: boolean }[] | null
     // dock says the console mounts the add-on's element over every page.
     dock?: boolean
   } | null
@@ -75,10 +75,10 @@ export interface AddonRow {
   // the pages there that show one object of a resource: where a resource
   // citation in an assistant's reply links (addons/addonResourceRoutes.ts).
   api: { group: string; version: string }
-  resourceRoutes: { group?: string; version?: string; resource: string; pathTemplate: string }[]
+  resourceRoutes: { group?: string; version?: string; resource: string; pathTemplate: string; fullBleed?: boolean }[]
   // pages are the add-on's sections the navigation lists below it: a name
   // and a path below the add-on's own page.
-  pages: { displayName: string; path: string }[]
+  pages: { displayName: string; path: string; fullBleed?: boolean }[]
   // dock says the add-on's element is also mounted over every page of a
   // workspace that bound it (components/AddonDocks.vue), not only on its own.
   dock: boolean
@@ -182,10 +182,15 @@ export function addonRow(object: AddonObject): AddonRow {
         ...(route.version ? { version: route.version } : {}),
         resource: route.resource ?? '',
         pathTemplate: route.pathTemplate ?? '',
+        ...(route.fullBleed === true ? { fullBleed: true } : {}),
       }))
       .filter(route => !!route.resource),
     pages: (object.spec?.ui?.pages ?? [])
-      .map(page => ({ displayName: (page.displayName ?? '').trim(), path: page.path ?? '' }))
+      .map(page => ({
+        displayName: (page.displayName ?? '').trim(),
+        path: page.path ?? '',
+        ...(page.fullBleed === true ? { fullBleed: true } : {}),
+      }))
       .filter(page => !!page.displayName && PAGE_PATH.test(page.path)),
     dock: object.spec?.ui?.dock === true,
   }

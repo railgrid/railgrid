@@ -16,6 +16,8 @@ Rules:
 2. **Reuse console components and tokens.** Import from `@portal/portalkit/...`:
    `ResourcePage`, `Tabs`, `ResourceTable`, `StatusBadge`, `ConditionsPanel`,
    `ResourceSectionCard`, `ResourceBackLink`, `InlineNotification`,
+   `WorkbenchHeader`, `ToolbarButton`, `PanelToggle`, `SaveStatus`,
+   `provideWorkbenchChrome` (`@portal/portalkit/workbenchChrome`),
    `ConfirmDialog`/`confirmDialog` (no `window.confirm`),
    `<ToastHost owner="fallback" />`/`toast`, `provideAgentThreadReturn`
    (`@portal/portalkit/agentThreadReturn`, `() => props.ctx?.agentThreadReturn`
@@ -66,6 +68,13 @@ and `UI.Pages` in `main.go`. Add a kind: update `addon.ts`, `api.ts`, and
   `lucide-vue-next` icons, `href`) in `App.vue` on top-level routes matching
   `UI.Pages`, hidden on detail/create views (`build-addon/ui-guide.md`). Never
   put section switchers in `ResourcePage` `#actions`.
+- **Full-bleed workbenches (`<WorkbenchHeader>`):** For editors, canvases, or
+  studios calling `ctx.setFullBleed?.(true)`, use `<WorkbenchHeader>` (48px,
+  `provideWorkbenchChrome(() => props.ctx)`) with `<ToolbarButton>`,
+  `<PanelToggle>`, `<SaveStatus>`, and set `FullBleed: true` on the matching
+  `UI.Pages` or `UI.ResourceRoutes` entry in `main.go`. `<WorkbenchHeader>`
+  emits `back: []` with no event payload; on `<ResourceBackLink>`, write
+  `@back="go('items')"` instead of forwarding `$event` into `isPlainClick()`.
 - **Header icon (`Spec.Logo`):** Set `Spec.Logo: addon.SVGLogo(...)` in
   `main.go` with a 24×24 stroke-only SVG so the header and sidebar show an
   accent icon instead of muted fallback blocks.

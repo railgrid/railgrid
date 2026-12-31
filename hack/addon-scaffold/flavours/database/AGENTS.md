@@ -221,14 +221,16 @@ whether the caller may do what the tool is about to do (`call.Allowed`, as
 
 {{PART:pages}}
 
-The assistant (`context.ts`): `canAskAssistant(ctx)` says the console's
-assistant is there; `ctx.askAssistant?.(message)` opens it with `message`
-drafted for the person to send (see "Ask the assistant" in
-`views/GuestbookDetail.vue`). `subscribeAssistant(ctx, handler)` in
+The assistant (`context.ts`): publish bounded passive context via
+`ctx.publishViewState?.(...)` (see `views/GuestbookDetail.vue`) so the
+floating Workspace Assistant overlay knows what the person is viewing — do
+not add generic `"Ask the assistant"` buttons to headers or toolbars.
+`canAskAssistant(ctx)` / `ctx.askAssistant?.(draft)` are reserved for
+explicit, contextual domain actions. `subscribeAssistant(ctx, handler)` in
 `App.vue` hears when the person opens one of your objects from the
 assistant's reply: return `true` when the page shows it itself, `false` to
-let the console navigate to its route. Both are absent on an older console:
-always go through these helpers.
+let the console navigate to its route. All are absent on an older console:
+use optional chaining or these helpers.
 
 Rows are not objects: there is no watch on them. A page reads them when it
 opens and again after it changed them (see `loadEntries` in

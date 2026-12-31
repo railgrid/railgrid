@@ -91,8 +91,69 @@ styles track both Light (default) and Dark Console themes seamlessly:
 - **Selects, pickers, badges, typography:** For agent & conversation pickers or full-page chat chrome, use `<AgentThreadWorkspace>`, `<AgentPicker>`, and `<AgentSessionPicker>` from `@portal/agentkit/` rather than hand-wiring `<FormSelect>` into headers. Use `<FormSelect>` (`@portal/portalkit/FormSelect.vue`) for other dropdown pickers (workspace kinds, filters, forms) so menus match native Console styling rather than raw `<select>` controls. Use `.k-input` on text `<input>` / `<textarea>`, `.k-badge` for tags (`border-radius: 3px`), `.k-eyebrow` + `.k-kpi` for metric summary tiles, and wrap data tables in `.k-table` or `<ResourceTable>`.
 - **Responsive layouts with `@container` queries:** Add-on views render beside the 220px Console sidebar (`1060px` usable width at `1280×800`), so viewport `@media` breakpoints trigger too late. Put `container-type: inline-size` on your content root and switch grid columns and toolbars with `@container` queries instead of `@media`.
 - **Scoped styles in teleported `<ModalDialog>`:** `<ModalDialog>` teleports to `body`, which escapes an add-on's root wrapper class and drops scoped CSS rules. Call `provideModalPanelClass('<your-addon-root-class>')` (from `@portal/portalkit/modal-scope`) once in `App.vue` so every descendant `<ModalDialog>` merges that class onto its panel automatically, and use `panel-class` for dialog-specific overrides.
+
+### Add-on UI Archetypes
+
+Choose one of the three standardized shells before building pages:
+
+| Archetype | Use when | Outer chrome & header | `UI.Pages` / `UI.ResourceRoutes` |
+| --- | --- | --- | --- |
+| **1. Standard CRUD / Resource** | Managing lists, forms, configs, and object details | `AddonPage` header + primary `<Tabs>` + `<ResourcePage>` / `<ResourceTable>` | `FullBleed: false` (default) |
+| **2. Chat-Native Full-Bleed** | Dedicated conversational assistants (`Uses: agents`) | `<AgentThreadWorkspace>` (56px `AIConversationHeader`, hides host FAB) | `FullBleed: true` on thread route(s) |
+| **3. Non-Chat Full-Bleed Workbench** | Editors, canvases, visual studios, timelines, builders | `<WorkbenchHeader>` (48px) + `<ToolbarButton>` / `<PanelToggle>` / `<SaveStatus>` + `provideWorkbenchChrome` | `FullBleed: true` on editor routes or studio pages |
+
+Archetype 3 supports **two navigation modes** using the same `<WorkbenchHeader>`:
+
+- **Library → Full-Bleed Editor (default for multi-item tools like Docs/Sheets/Slides):** Collection routes stay on Archetype 1 (`AddonPage` header + `<Tabs>` + `<ResourcePage variant="collection">`). Opening an item calls `ctx.setFullBleed?.(true)` and mounts `<WorkbenchHeader>` with `back-label` (`<- Documents`) — automatically claiming `agentThreadReturn` — plus an inline-editable `title`, `<SaveStatus>`, calm panel toggles, and at most one primary CTA (`primary-label`). Set `FullBleed: true` on the item's `UI.ResourceRoutes` entry so deep links render a neutral `48px` workbench skeleton with zero header flash.
+- **Top-Level Persistent Workbench (for studio/canvas apps where users live in the workspace):** Set `FullBleed: true` on the top-level `UI.Pages` entry, omit `back-label` so `<WorkbenchHeader>` automatically renders the `< 768px` mobile drawer button (`mobile-nav="auto"`, calling `ctx.openNavigation()`), place a compact switcher or section tabs in `#center`, and pass `:focus-mode` when entering distraction-free mode (restore affordance such as `Esc` or a canvas button remains caller-owned).
+
+### `<WorkbenchHeader>` & "Button-Calm" Topbar Contract
+
+Call `provideWorkbenchChrome(() => props.ctx)` once in `App.vue` (from `@portal/portalkit/workbenchChrome`) to wire `agentThreadReturn`, workspace dock buttons, and `ctx.openNavigation()` into descendant headers without prop drilling. Never hand-build a custom `.my-topbar` or manual `<button @click="ctx.openNavigation()">`.
+
+- **Geometry & tokens:** `48px` minimum height, `--color-surface-raised`, `1px solid var(--color-border-subtle)` bottom hairline, `13px / 600` title, `@container workbench-header (max-width: 640px)` collapse, and automatic `ResizeObserver`-driven compact mode (icon-only back link).
+- **Button-calm hierarchy:** Group icon-only or compact `32px` borderless `<ToolbarButton>` / `<PanelToggle>` controls inside `<div class="k-workbench-header__group">` (auto-divided by `1px` vertical hairlines), render **at most one** `.k-btn--primary` button via `primary-label` / `primary-icon` (or `#primary`), and fold secondary actions into the quiet `<ActionMenu>` via `overflow-items` — never a row of bordered `.k-btn--ghost` boxes.
+- **Back-link event contract:** `<WorkbenchHeader>` emits `back: []` with **zero arguments**. When using `<ResourceBackLink>` directly, write `@back="go('items')"` — never forward its already-`preventDefault()`ed `$event` into an `isPlainClick()`-guarded `go(path, $event)` handler, or clicks are silently swallowed.
+
+```vue
+<script setup lang="ts">
+import WorkbenchHeader from '@portal/portalkit/WorkbenchHeader.vue'
+import PanelToggle from '@portal/portalkit/PanelToggle.vue'
+import SaveStatus from '@portal/portalkit/SaveStatus.vue'
+import { History, MessageSquare, Share2 } from 'lucide-vue-next'
+</script>
+
+<template>
+  <WorkbenchHeader
+    :title="doc.title"
+    back-label="Projects"
+    :back-href="href('projects')"
+    editable-title
+    primary-label="Share"
+    :primary-icon="Share2"
+    :overflow-items="overflowItems"
+    dock-subject="project"
+    @back="go('projects')"
+    @rename="renameProject"
+    @primary="openShare"
+    @select-overflow="handleOverflow"
+  >
+    <template #status>
+      <SaveStatus :state="saveState" />
+    </template>
+    <template #actions>
+      <div class="k-workbench-header__group" role="group" aria-label="Panels">
+        <PanelToggle :icon="MessageSquare" label="Comments" :active="commentsOpen" :count="openCount" @click="toggleComments" />
+        <PanelToggle :icon="History" label="History" :active="historyOpen" @click="toggleHistory" />
+      </div>
+    </template>
+  </WorkbenchHeader>
+</template>
+```
+
+- **Declarative `FullBleed` metadata:** Declare `FullBleed: true` on `extensionsv1alpha1.AddonPage` (for top-level full-bleed sections) or `extensionsv1alpha1.AddonResourceRoute` (for full-bleed deep-linked item editors) in `main.go`. `AddonPage.vue` uses this before the bundle mounts to hide standard padded chrome and display a neutral `48px` workbench skeleton.
 - **Full-bleed workspace pages:** For dedicated conversational pages or split-pane workbenches that should fill the viewport edge-to-edge (hiding the redundant outer padding and top add-on header bar, just like **Agents → Threads**), use `<AgentThreadWorkspace :thread="thread" ...>` (`full-bleed` by default) or pass `full-bleed` to `<AgentThread :thread="thread" full-bleed ...>` (or call `props.ctx?.setFullBleed?.(true)` on mount and reset `false` on unmount for custom non-thread workbenches). Framed (non-full-bleed) `<AgentThread>` panels work best when embedded below page filters or summary cards (`height: calc(100vh - 168px); min-height: 540px; max-height: 860px;`).
-- **Floating assistant clearance:** The Console floats the Assistant trigger in the bottom-right corner. On chat-native pages (`<AgentThreadWorkspace>` / `<AgentThread full-bleed>` or custom views calling `ctx.setAssistantOverlay?.('hidden')`), the host hides its floating Workspace Assistant overlay automatically (resetting to `'default'` on unmount), eliminating competing chat triggers and reclaiming the `72px` bottom reserve; framed non-full-bleed views also keep the FAB available for workspace questions. On older hosts without `setAssistantOverlay`, reserve clearance (`margin-bottom: 64px` or `padding-bottom: 72px`) on standard outer wrappers rather than inside framed `<AgentThread>`.
+- **Floating assistant & `publishViewState`:** The Console floats the Assistant trigger in the bottom-right corner. **Do not add generic `"Ask the assistant"` buttons to page headers or toolbars** — publish bounded passive context with `ctx.publishViewState?.({ mode, location })` (clearing to `null` on unmount) so the floating Workspace Assistant overlay knows what the person is looking at. Reserve `ctx.askAssistant(...)` for explicit, contextual domain actions (such as quoting a selected range or diagnosing a failed action). On chat-native pages (`<AgentThreadWorkspace>` / `<AgentThread full-bleed>` or custom views calling `ctx.setAssistantOverlay?.('hidden')`), the host hides its floating Workspace Assistant overlay automatically (resetting to `'default'` on unmount), eliminating competing chat triggers and reclaiming the `72px` bottom reserve; framed non-full-bleed views also keep the FAB available for workspace questions. On older hosts without `setAssistantOverlay`, reserve clearance (`margin-bottom: 64px` or `padding-bottom: 72px`) on standard outer wrappers rather than inside framed `<AgentThread>`.
 
 ---
 
@@ -183,5 +244,7 @@ Before reporting any `portal/` change as complete, audit every CSS and Vue file 
 3. **Readable source formatting:** Keep `style.css` and Vue templates properly formatted and multi-line (never minified one-line dumps).
 4. **No raw transcript leakage:** Verify no raw `JSON.stringify(item)` message dumps or empty commentary `ASSISTANT` cards can render; format structured tool arguments/outputs inside collapsed disclosures.
 5. **Pickers & selects for referenced workspace kinds:** Agent/session chrome uses `<AgentThreadWorkspace>`, `<AgentPicker>`, or `<AgentSessionPicker>`. Other forms referencing workspace resources (`SemanticModel`, etc.) use `<FormSelect>` (or `<select class="k-input">` when a native element is specifically needed, with a fallback note when none are Ready) over raw free-text inputs.
-6. **Header icon & section tabs:** Verify `main.go` sets a custom 24×24 stroke-only SVG via `Spec.Logo: addon.SVGLogo(...)`, and whenever the add-on declares 2+ top-level `UI.Pages`, `App.vue` renders primary `<Tabs>` (`@portal/portalkit/Tabs.vue`, with Lucide icons and `href`) hidden on detail/create routes.
-7. **Live sanity check:** Confirm `make portal-test` and `make portal` pass, verify on the live development add-on in the Console when available, and check for bottom-right FAB clearance and zero console/network errors.
+6. **Header icon & section tabs:** Verify `main.go` sets a custom 24×24 stroke-only SVG via `Spec.Logo: addon.SVGLogo(...)`, and whenever the add-on declares 2+ top-level `UI.Pages`, `App.vue` renders primary `<Tabs>` (`@portal/portalkit/Tabs.vue`, with Lucide icons and `href`) hidden on detail/create/editor routes.
+7. **Full-bleed workbench topbars:** Every non-chat full-bleed editor or studio uses `<WorkbenchHeader>` (`@portal/portalkit/WorkbenchHeader.vue`) with `provideWorkbenchChrome(() => props.ctx)`, button-calm controls (`<ToolbarButton>`, `<PanelToggle>`, `<SaveStatus>`, max 1 primary CTA, `<ActionMenu>` overflow), `FullBleed: true` declared on its `UI.Pages` / `UI.ResourceRoutes` entry, and no hand-rolled `.my-topbar` or manual `openNavigation()` buttons.
+8. **No generic `"Ask the assistant"` header buttons & safe `@back` handlers:** Use passive `ctx.publishViewState(...)` for the floating Assistant overlay (reserve `ctx.askAssistant(...)` for explicit contextual domain actions). Never forward `ResourceBackLink`'s already-prevented `$event` into `isPlainClick()`-guarded `go(path, $event)` handlers.
+9. **Live sanity check:** Confirm `make portal-test` and `make portal` pass, verify on the live development add-on in the Console when available, and check for bottom-right FAB clearance and zero console/network errors.

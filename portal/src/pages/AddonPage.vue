@@ -35,6 +35,7 @@ import { Loader2 } from 'lucide-vue-next'
 import type { AddonContext, AddonTarget, AssistantOverlayMode } from '@/addons/addonContext'
 import { useAddonContextUser } from '@/addons/useAddonContextUser'
 import { createAddonFetch } from '@/addons/addonFetch'
+import { expectsAddonFullBleed } from '@/addons/addonFullBleed'
 import { resolveAddonTarget } from '@/addons/addonNavigation'
 import { pointKubeconfigAt, withToken, workspaceSubPath } from '@/addons/addonKubeconfig'
 import { buildID, coreAddonScript, isOrganizationAddon, loadAddonScript, organizationAddonScript, type AddonScript } from '@/addons/addonScript'
@@ -47,6 +48,7 @@ import { addonUIStatus, approveAddonUIRequest, buildChange, isUnavailableEscalat
 import { authFetch, notifySessionExpired } from '@/auth/session'
 import { loadAuth } from '@/auth/token'
 import AddonLogo from '@/components/AddonLogo.vue'
+import AddonWorkbenchSkeleton from '@/components/addons/AddonWorkbenchSkeleton.vue'
 import AppLayout from '@/components/AppLayout.vue'
 import AIThreadsSkeleton from '@/agentkit/AIThreadsSkeleton.vue'
 import { useAgentThreadReturn } from '@/composables/useAgentThreadReturn'
@@ -152,12 +154,6 @@ function goBackToThread(): void {
   if (agentThreadReturn.value) void router.push(agentThreadReturn.value)
 }
 
-function expectsFullBleed(addonName: string, path: string): boolean {
-  if (addonName !== AGENTS_ADDON) return false
-  const [head, second] = path.replace(/^\/+|\/+$/g, '').split('/').filter(Boolean)
-  return head === 'threads' || (head === 'projects' && Boolean(second))
-}
-
 const attachedAddon = ref('')
 const unmounting = ref(false)
 const attachedForCurrentAddon = computed(() =>
@@ -170,7 +166,10 @@ const pendingFullBleed = computed(() =>
   !gateBlocked.value &&
   !addons.error &&
   (!catalogReady.value || (!!addon.value && !!cluster.value)) &&
-  expectsFullBleed(name.value, subPath.value),
+  expectsAddonFullBleed(name.value, subPath.value, addon.value),
+)
+const pendingNeutralWorkbenchSkeleton = computed(() =>
+  pendingFullBleed.value && name.value !== AGENTS_ADDON,
 )
 const pendingThreadsSkeleton = computed(() =>
   name.value === AGENTS_ADDON &&
@@ -768,6 +767,7 @@ onBeforeUnmount(() => {
     <div class="addon-page" :class="isFullBleed ? 'flex h-full min-h-0 min-w-0 flex-col' : ''">
       <p class="sr-only" role="status">{{ buildNotice }}</p>
       <AIThreadsSkeleton v-if="!catalogReady && !addons.error && pendingFullBleed && pendingThreadsSkeleton" label="Loading threads…" />
+      <AddonWorkbenchSkeleton v-else-if="!catalogReady && !addons.error && pendingNeutralWorkbenchSkeleton" label="Loading…" />
       <div v-else-if="!catalogReady && !addons.error && pendingFullBleed" class="flex h-full min-h-0 flex-1 overflow-hidden bg-surface-raised/70" role="status" aria-busy="true">
         <span class="sr-only">Loading…</span>
         <div class="flex min-h-0 flex-1 flex-col border-r border-border-subtle">
@@ -847,6 +847,7 @@ onBeforeUnmount(() => {
           @action="attach"
         />
         <AIThreadsSkeleton v-else-if="loading && !attached && pendingFullBleed && pendingThreadsSkeleton" :label="`Opening ${addon.displayName}…`" />
+        <AddonWorkbenchSkeleton v-else-if="loading && !attached && pendingNeutralWorkbenchSkeleton" :label="`Opening ${addon.displayName}…`" />
         <div v-else-if="loading && !attached && pendingFullBleed" class="flex h-full min-h-0 flex-1 overflow-hidden bg-surface-raised/70" role="status" aria-busy="true">
           <span class="sr-only">Opening {{ addon.displayName }}…</span>
           <div class="flex min-h-0 flex-1 flex-col border-r border-border-subtle">

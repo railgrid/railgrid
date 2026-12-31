@@ -5,6 +5,12 @@ import ts from 'typescript'
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, shallowRef, watch } from 'vue'
 
 const source = readFileSync(new URL('./AddonPage.vue', import.meta.url), 'utf8')
+const fullBleedSource = readFileSync(new URL('../addons/addonFullBleed.ts', import.meta.url), 'utf8')
+const fullBleedMod = { exports: {} }
+new Function('module', 'exports', ts.transpileModule(fullBleedSource.replace(/^import .*$/gm, ''), {
+  compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 },
+}).outputText)(fullBleedMod, fullBleedMod.exports)
+const { expectsAddonFullBleed } = fullBleedMod.exports
 const contextUserSource = readFileSync(new URL('../addons/useAddonContextUser.ts', import.meta.url), 'utf8')
 const contextUserMod = { exports: {} }
 new Function('module', 'exports', 'require', ts.transpileModule(contextUserSource, {
@@ -83,25 +89,25 @@ function setup(overrides = {}) {
     'useAddonsStore', 'useAddonDocksStore', 'useAgentsOverlayStore', 'useTerminalSessionsStore', 'useScopedNavigation',
     'useAgentThreadReturn', 'useExpectedObjectCheck', 'requestOpenShellNavigation',
     'isOrganizationAddon', 'coreAddonScript', 'organizationAddonScript', 'loadAddonScript',
-    'createAddonFetch', 'resolveAddonTarget', 'resourceRouteCatalog', 'useAddonContextUser',
+    'createAddonFetch', 'expectsAddonFullBleed', 'resolveAddonTarget', 'resourceRouteCatalog', 'useAddonContextUser',
     'AssistantHandlers', 'showAssistantPage', 'chatHandoffKey', 'takeChatHandoff', 'takeChatHandoffPayload',
     'setActiveAddonViewState', 'clearActiveAddonViewState',
     'buildDevServerFixDraft', 'fetchDevServerProcess', 'findDevAddonProject', 'isDevServerStopped',
     'addonUIStatus', 'approveAddonUIRequest', 'buildChange', 'isUnavailableEscalated', 'nextPollIntervalMs', 'buildID',
     'authFetch', 'notifySessionExpired', 'loadAuth', 'kubeconfigURL', 'statusMessage', 'addonBindingsURL',
     'workspaceSubPath', 'pointKubeconfigAt', 'withToken', 'confirmDialog', 'toast',
-    'AddonLogo', 'AIThreadsSkeleton', 'ResourceBackLink', 'StatusBadge', 'addonTrack', 'PROJECTS_PATH',
+    'AddonLogo', 'AddonWorkbenchSkeleton', 'AIThreadsSkeleton', 'ResourceBackLink', 'StatusBadge', 'addonTrack', 'PROJECTS_PATH',
     'AGENTS_ADDON', 'MAX_ASSISTANT_DRAFT', 'document', 'window', 'customElements', 'setTimeout', 'clearTimeout', 'onAppendChildArg',
     `${compiled}
     mount.value = { appendChild(el) { onAppendChildArg?.(el) } }
-    return { attached, attachedAddon, fullBleed, pendingFullBleed, pendingThreadsSkeleton, isFullBleed, overlayMode, effectiveOverlayMode, assistantAvailable, loading, approving, failure, gate, showAddonHeader, addonOwnsThreadReturn, isDevUnavailable, unavailableSince, unavailableEscalated, devProject, devServer, serverStopped, devServerLog, projectHref, buildNotice, checking, context, attach, detach, poll, checkNow, askAssistantToFix, getEpoch: () => epoch }`,
+    return { attached, attachedAddon, fullBleed, pendingFullBleed, pendingNeutralWorkbenchSkeleton, pendingThreadsSkeleton, isFullBleed, overlayMode, effectiveOverlayMode, assistantAvailable, loading, approving, failure, gate, showAddonHeader, addonOwnsThreadReturn, isDevUnavailable, unavailableSince, unavailableEscalated, devProject, devServer, serverStopped, devServerLog, projectHref, buildNotice, checking, context, attach, detach, poll, checkNow, askAssistantToFix, getEpoch: () => epoch }`,
   )(
     ref, shallowRef, computed, overrides.watch ?? (() => {}), () => {}, overrides.onBeforeUnmount ?? (() => {}),
     () => route.value, () => router, () => auth, () => tenant, () => ({ resolved: 'dark' }),
     () => addons.value, () => docksStore, () => overlayStore, () => ({ openSession() {} }), () => ({ scopePath: p => `/org-1/ws-1${p}` }),
     overrides.useAgentThreadReturn ?? (() => ref(null)), () => ref(null), overrides.requestOpenShellNavigation ?? (() => {}),
     overrides.isOrganizationAddon ?? (() => false), () => ({ tag: `railgrid-addon-${route.value.params.addon}` }), overrides.organizationAddonScript ?? (() => null), loadAddonScript,
-    () => async () => new Response(), () => null, () => [], useAddonContextUser,
+    () => async () => new Response(), expectsAddonFullBleed, () => null, () => [], useAddonContextUser,
     class { clear() {} add() { return () => {} } deliver() {} }, () => () => {}, () => 'k', () => undefined, () => undefined,
     overrides.setActiveAddonViewState ?? (() => {}), overrides.clearActiveAddonViewState ?? (() => {}),
     overrides.buildDevServerFixDraft ?? ((d, p, l) => `${d}:${p}:${l}`),
@@ -114,7 +120,7 @@ function setup(overrides = {}) {
     () => '',
     overrides.authFetch ?? (async () => new Response()), () => {}, () => null, () => '', async () => '', () => '',
     () => '', () => null, t => t, async () => true, overrides.toast ?? (() => {}),
-    {}, {}, {}, {}, () => () => {}, '/addons/agents/projects',
+    {}, {}, {}, {}, {}, () => () => {}, '/addons/agents/projects',
     'agents', 8000, overrides.document ?? { visibilityState: 'visible', addEventListener() {}, removeEventListener() {}, createElement: () => mountNode }, {}, customElementsObj,
     overrides.setTimeout ?? (() => 1), overrides.clearTimeout ?? (() => {}), onAppendChild,
   )
@@ -227,6 +233,24 @@ test('AddonPage enables full-bleed skeleton before mount on Agents threads and p
     assert.equal(standalone.pendingFullBleed.value, false)
     assert.equal(standalone.showAddonHeader.value, false)
   }
+
+  const studio = setup({
+    addon: 'railframe',
+    subPath: ['studio'],
+    loaded: true,
+    extraAddons: [{
+      name: 'railframe',
+      displayName: 'Railframe',
+      logo: '',
+      exportName: 'railframe.example.dev',
+      pages: [{ displayName: 'Studio', path: 'studio', fullBleed: true }],
+      resourceRoutes: [],
+    }],
+  })
+  studio.loading.value = true
+  assert.equal(studio.pendingFullBleed.value, true)
+  assert.equal(studio.pendingNeutralWorkbenchSkeleton.value, true)
+  assert.equal(studio.showAddonHeader.value, false)
 })
 
 test('AddonPage captures mounted addon scope so detach clears outgoing viewState after route change', () => {
@@ -463,14 +487,14 @@ test('AddonPage does not push destination subPath or assistantAvailable onto out
     'useAddonsStore', 'useAddonDocksStore', 'useAgentsOverlayStore', 'useTerminalSessionsStore', 'useScopedNavigation',
     'useAgentThreadReturn', 'useExpectedObjectCheck', 'requestOpenShellNavigation',
     'isOrganizationAddon', 'coreAddonScript', 'organizationAddonScript', 'loadAddonScript',
-    'createAddonFetch', 'resolveAddonTarget', 'resourceRouteCatalog', 'useAddonContextUser',
+    'createAddonFetch', 'expectsAddonFullBleed', 'resolveAddonTarget', 'resourceRouteCatalog', 'useAddonContextUser',
     'AssistantHandlers', 'showAssistantPage', 'chatHandoffKey', 'takeChatHandoff', 'takeChatHandoffPayload',
     'setActiveAddonViewState', 'clearActiveAddonViewState',
     'buildDevServerFixDraft', 'fetchDevServerProcess', 'findDevAddonProject', 'isDevServerStopped',
     'addonUIStatus', 'approveAddonUIRequest', 'buildChange', 'isUnavailableEscalated', 'nextPollIntervalMs', 'buildID',
     'authFetch', 'notifySessionExpired', 'loadAuth', 'kubeconfigURL', 'statusMessage', 'addonBindingsURL',
     'workspaceSubPath', 'pointKubeconfigAt', 'withToken', 'confirmDialog', 'toast',
-    'AddonLogo', 'AIThreadsSkeleton', 'ResourceBackLink', 'StatusBadge', 'addonTrack', 'PROJECTS_PATH',
+    'AddonLogo', 'AddonWorkbenchSkeleton', 'AIThreadsSkeleton', 'ResourceBackLink', 'StatusBadge', 'addonTrack', 'PROJECTS_PATH',
     'AGENTS_ADDON', 'document', 'window', 'customElements', 'setTimeout', 'clearTimeout',
     `${compiled}
     mount.value = { appendChild() {} }
@@ -481,14 +505,14 @@ test('AddonPage does not push destination subPath or assistantAvailable onto out
     () => addonsRef.value, () => ({ mounted: [], available: () => false, open() {}, mountedDocks: () => [], listMembers: async () => [] }), () => overlayStore, () => ({ openSession() {} }), () => ({ scopePath: p => `/org-1/ws-1${p}` }),
     () => ref(null), () => ref(null), () => {},
     () => false, () => ({ tag: `railgrid-addon-${routeRef.value.params.addon}` }), () => null, async () => {},
-    () => async () => new Response(), () => null, () => [], useAddonContextUser,
+    () => async () => new Response(), expectsAddonFullBleed, () => null, () => [], useAddonContextUser,
     class { clear() {} add() { return () => {} } deliver() {} }, () => () => {}, () => 'k', () => undefined, () => undefined,
     () => {}, () => {},
     () => '', async () => null, async () => '', () => false,
     () => null, () => ({}), () => 'keep', () => false, () => 15000, () => '',
     async () => new Response(), () => {}, () => null, () => '', async () => '', () => '',
     () => '', () => null, t => t, async () => true, () => {},
-    {}, {}, {}, {}, () => () => {}, '/addons/agents/projects',
+    {}, {}, {}, {}, {}, () => () => {}, '/addons/agents/projects',
     'agents', customDoc, {}, { get: () => function Dummy() {} }, () => 1, () => {},
   )
 

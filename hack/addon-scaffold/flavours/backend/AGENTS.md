@@ -229,12 +229,15 @@ checked that the caller may reach the MCP endpoint: **ask kcp first**
 
 {{PART:pages}}
 
-The assistant (`context.ts`): `canAskAssistant(ctx)` says the console's
-assistant is there; `ctx.askAssistant?.(message)` opens it with `message`
-drafted for the person to send (see "Ask the assistant" in
-`views/OnCall.vue`). `subscribeAssistant(ctx, handler)` in `App.vue` hears
-when the person opens one of your objects from the assistant's reply. Both
-are absent on an older console: always go through these helpers.
+The assistant (`context.ts`): publish bounded passive context via
+`ctx.publishViewState?.(...)` (see `views/OnCall.vue` and
+`views/RotaDetail.vue`) so the floating Workspace Assistant overlay knows
+what the person is viewing — do not add generic `"Ask the assistant"`
+buttons to headers or toolbars. `canAskAssistant(ctx)` /
+`ctx.askAssistant?.(draft)` are reserved for explicit, contextual domain
+actions. `subscribeAssistant(ctx, handler)` in `App.vue` hears when the
+person opens one of your objects from the assistant's reply. All are absent
+on an older console: use optional chaining or these helpers.
 
 An endpoint's answer is not an object: there is no watch on it. A page asks
 when it opens and again when the objects it derives from change (see
