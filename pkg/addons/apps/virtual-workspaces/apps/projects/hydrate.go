@@ -220,6 +220,29 @@ func (s *Server) restoreWorkspace(w http.ResponseWriter, r *http.Request, call v
 		return
 	}
 	repositoryRef := linkedRepository(p)
+	// Synchronously enforce path-overlap checks before controller status catches up
+	// so a direct CR patch to path: "." cannot bypass sibling protection during restore.
+	if repositoryRef != "" {
+		repo, _ := getObject(ctx, call.Workspace.Client, bindings.RepositoryGVK, repositoryRef)
+		projList := &appsv1alpha1.ProjectList{}
+		if err := call.Workspace.Client.List(ctx, projList); err != nil {
+			verbs.WriteError(w, r, call, fmt.Errorf("checking repository path overlaps: %w", err))
+			return
+		}
+		if verr := checkLivePathOverlapWithList(projList.Items, repo, p); verr != nil {
+			verbs.WriteError(w, r, call, verr)
+			return
+		}
+		if sibName, sibPath, err := findAttachedSiblingOverlap(projList.Items, repo, p); err != nil {
+			verbs.WriteError(w, r, call, verbs.Errorf(http.StatusConflict, "InvalidPath", "%v", err))
+			return
+		} else if sibName != "" {
+			verbs.WriteError(w, r, call, verbs.Errorf(http.StatusConflict, "PathOverlap",
+				"path %q overlaps sibling project %q (path %q); resolve the path conflict before restoring",
+				projectPathOf(p), sibName, sibPath))
+			return
+		}
+	}
 	closure := projectClosureOf(p)
 	ownedPath := projectPathOf(p)
 	known, localNonClosure := s.commitKnownForProject(ctx, call, p, repositoryRef, closure, req.CommitSHA)

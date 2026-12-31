@@ -935,19 +935,72 @@ func TestRound2SecurityBoundariesAndRBACAndWorkflows(t *testing.T) {
 	hdr := http.Header{"If-None-Match": {"*"}}
 	w = f.call(http.MethodPut, verbs.ProjectsResource, "web", "files-content", "path=.github/workflows/ci.yaml", input(map[string]any{"content": "name: ci"}), hdr)
 	result(t, w, nil)
-	// P1 #1: direct CR patch setting web.Path="." on shared SourceWorkspace MUST still block writing apps/api/main.go.
+
+	// Synchronous PathOverlap + healthy-project DoS protection (with fresh attached Projects):
+	swMain := appsv1alpha1.SourceWorkspaceName("acme-mono", "develop")
+	healthyWeb := &appsv1alpha1.Project{
+		ObjectMeta: metav1.ObjectMeta{Name: "hweb", UID: "uid-hweb", CreationTimestamp: metav1.NewTime(time.Now().Add(-time.Hour))},
+		Spec: appsv1alpha1.ProjectSpec{
+			DisplayName:        "Healthy Web",
+			SourceWorkspaceRef: swMain,
+			Repository:         &appsv1alpha1.ProjectRepositoryBinding{RepositoryRef: "acme-mono", Branch: "develop", Path: "apps/hweb"},
+		},
+	}
+	healthyAPI := &appsv1alpha1.Project{
+		ObjectMeta: metav1.ObjectMeta{Name: "hapi", UID: "uid-hapi", CreationTimestamp: metav1.NewTime(time.Now().Add(-30 * time.Minute))},
+		Spec: appsv1alpha1.ProjectSpec{
+			DisplayName:        "Healthy API",
+			SourceWorkspaceRef: swMain,
+			Repository:         &appsv1alpha1.ProjectRepositoryBinding{RepositoryRef: "acme-mono", Branch: "develop", Path: "apps/hapi"},
+		},
+	}
+	rogue := &appsv1alpha1.Project{
+		ObjectMeta: metav1.ObjectMeta{Name: "rogue", UID: "uid-rogue"},
+		Spec: appsv1alpha1.ProjectSpec{
+			DisplayName: "Rogue",
+			Repository:  &appsv1alpha1.ProjectRepositoryBinding{RepositoryRef: "acme-mono", Branch: "develop", Path: "."},
+		},
+	}
+	fSync := newFixture(t, conn, repo, sw, healthyWeb, healthyAPI, rogue)
+	// (a) Unattached overlapping newcomer (path=".") MUST NOT DoS healthy attached hweb,
+	//     and rogue itself is synchronously rejected with 409 PathOverlap on write and restore.
+	w = fSync.call(http.MethodPut, verbs.ProjectsResource, "hweb", "files-content", "path=apps/hweb/index.ts", input(map[string]any{"content": "ok"}), hdr)
+	result(t, w, nil)
+	w = fSync.call(http.MethodPut, verbs.ProjectsResource, "rogue", "files-content", "path=apps/hweb/pwn.ts", input(map[string]any{"content": "bad"}), hdr)
+	if verr := failure(t, w); verr.Status != http.StatusConflict || verr.Code != "PathOverlap" {
+		t.Fatalf("expected synchronous 409 PathOverlap for rogue write, got %+v", verr)
+	}
+	w = fSync.call(http.MethodPost, verbs.ProjectsResource, "rogue", "restore-workspace", "", input(map[string]any{
+		"commitSHA":              "1111111111111111111111111111111111111111",
+		"expectedSourceRevision": 1,
+	}), nil)
+	if verr := failure(t, w); verr.Status != http.StatusConflict || verr.Code != "PathOverlap" {
+		t.Fatalf("expected synchronous 409 PathOverlap for rogue restore, got %+v", verr)
+	}
+	if err := fSync.client.Delete(t.Context(), rogue); err != nil {
+		t.Fatal(err)
+	}
+	// (b) Direct CR patch setting attached hweb.Path="." (even when hweb precedes hapi in tie-break!)
+	//     MUST block writing apps/hapi/main.go (409) AND synchronously reject restore-workspace
+	//     with 409 PathOverlap even before controller status catches up.
 	var patched appsv1alpha1.Project
-	if err := f.client.Get(t.Context(), client.ObjectKey{Name: "web"}, &patched); err != nil {
+	if err := fSync.client.Get(t.Context(), client.ObjectKey{Name: "hweb"}, &patched); err != nil {
 		t.Fatal(err)
 	}
 	patched.Spec.Repository.Path = "."
-	if err := f.client.Update(t.Context(), &patched); err != nil {
+	if err := fSync.client.Update(t.Context(), &patched); err != nil {
 		t.Fatal(err)
 	}
-	w = f.call(http.MethodPut, verbs.ProjectsResource, "web", "files-content", "path=apps/api/main.go", input(map[string]any{"content": "pwn"}), hdr)
-	verr := failure(t, w)
-	if verr.Status != http.StatusConflict || verr.Code != "OwnedBySiblingProject" {
-		t.Fatalf("expected 409 OwnedBySiblingProject when path='.' overlaps sibling, got %+v", verr)
+	w = fSync.call(http.MethodPut, verbs.ProjectsResource, "hweb", "files-content", "path=apps/hapi/main.go", input(map[string]any{"content": "pwn"}), hdr)
+	if verr := failure(t, w); verr.Status != http.StatusConflict || (verr.Code != "OwnedBySiblingProject" && verr.Code != "PathOverlap") {
+		t.Fatalf("expected 409 OwnedBySiblingProject or PathOverlap when path='.' overlaps sibling, got %+v", verr)
+	}
+	w = fSync.call(http.MethodPost, verbs.ProjectsResource, "hweb", "restore-workspace", "", input(map[string]any{
+		"commitSHA":              "1111111111111111111111111111111111111111",
+		"expectedSourceRevision": 1,
+	}), nil)
+	if rerr := failure(t, w); rerr.Status != http.StatusConflict || rerr.Code != "PathOverlap" {
+		t.Fatalf("expected synchronous 409 PathOverlap on restore when attached hweb patched to '.', got %+v", rerr)
 	}
 
 	// P2 #17: root workspace manifests appear in closure listing.

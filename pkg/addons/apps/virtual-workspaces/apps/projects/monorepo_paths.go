@@ -23,6 +23,8 @@ import (
 	"slices"
 	"strings"
 
+	apimeta "k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -356,23 +358,165 @@ func listProjectsOnRepository(ctx context.Context, reader client.Reader, repoRef
 	return out, nil
 }
 
-func listSiblingProjects(ctx context.Context, reader client.Reader, p *appsv1alpha1.Project) ([]siblingProject, error) {
-	repoRef := linkedRepository(p)
-	if repoRef == "" {
-		return nil, nil
+func isProjectSourceBlocked(p *appsv1alpha1.Project) bool {
+	if p == nil {
+		return false
 	}
-	defaultBranch := repoDefaultBranch(ctx, reader, repoRef)
-	all, err := listProjectsOnRepository(ctx, reader, repoRef, normalizeBranchForCompare(projectBranchOf(p), defaultBranch), defaultBranch)
-	if err != nil {
-		return nil, err
+	cond := apimeta.FindStatusCondition(p.Status.Conditions, appsv1alpha1.ProjectConditionSourceWorkspaceReady)
+	if cond == nil || cond.Status != metav1.ConditionFalse {
+		return false
 	}
-	var siblings []siblingProject
-	for _, entry := range all {
-		if entry.Name != p.Name {
-			siblings = append(siblings, entry)
+	switch cond.Reason {
+	case "PathOverlap", "InvalidPath", "InvalidIncludePath":
+		return true
+	}
+	return false
+}
+
+func projectPrecedes(a, b *appsv1alpha1.Project) bool {
+	at, bt := a.CreationTimestamp.Time, b.CreationTimestamp.Time
+	if !at.IsZero() && !bt.IsZero() && !at.Equal(bt) {
+		return at.Before(bt)
+	}
+	if !at.IsZero() && bt.IsZero() {
+		return true
+	}
+	if at.IsZero() && !bt.IsZero() {
+		return false
+	}
+	return a.Name < b.Name
+}
+
+func repoDefaultBranchFromObj(repo *unstructured.Unstructured) string {
+	if repo == nil {
+		return ""
+	}
+	for _, field := range [][]string{{"status", "defaultBranch"}, {"spec", "defaultBranch"}} {
+		if val, _, _ := unstructured.NestedString(repo.Object, field...); strings.TrimSpace(val) != "" {
+			return strings.TrimSpace(val)
 		}
 	}
-	return siblings, nil
+	return ""
+}
+
+func listSiblingProjectsFromList(items []appsv1alpha1.Project, repo *unstructured.Unstructured, p *appsv1alpha1.Project) []siblingProject {
+	repoRef := linkedRepository(p)
+	if repoRef == "" {
+		return nil
+	}
+	defaultBranch := repoDefaultBranchFromObj(repo)
+	wantBranch := normalizeBranchForCompare(projectBranchOf(p), defaultBranch)
+	targetSWS := bindings.EffectiveSourceWorkspaceName(p, repo)
+	pAttached := targetSWS != "" && strings.TrimSpace(p.Spec.SourceWorkspaceRef) == targetSWS
+	var siblings []siblingProject
+	for i := range items {
+		other := &items[i]
+		if other.Name == p.Name || other.DeletionTimestamp != nil || other.Spec.Repository == nil {
+			continue
+		}
+		if strings.TrimSpace(other.Spec.Repository.RepositoryRef) != repoRef {
+			continue
+		}
+		pb := normalizeBranchForCompare(other.Spec.Repository.Branch, defaultBranch)
+		if pb != wantBranch {
+			continue
+		}
+		// Never let a conflicting/blocked or unattached newcomer DoS a healthy attached Project.
+		if isProjectSourceBlocked(other) {
+			continue
+		}
+		otherAttached := targetSWS != "" && strings.TrimSpace(other.Spec.SourceWorkspaceRef) == targetSWS
+		if pAttached && !otherAttached {
+			continue
+		}
+		if !pAttached && !otherAttached && projectPrecedes(p, other) {
+			continue
+		}
+		sub := projectPathOf(other)
+		wf := strings.TrimSpace(other.Spec.Repository.WorkflowFile)
+		if wf != "" || sub != "." {
+			wf = effectiveWorkflowFile(wf, other.Name, sub)
+		}
+		siblings = append(siblings, siblingProject{
+			Name:         other.Name,
+			DisplayName:  other.Spec.DisplayName,
+			Path:         sub,
+			Branch:       pb,
+			WorkflowFile: wf,
+		})
+	}
+	return siblings
+}
+
+func listSiblingProjects(ctx context.Context, reader client.Reader, p *appsv1alpha1.Project) ([]siblingProject, error) {
+	repoRef := linkedRepository(p)
+	if repoRef == "" || reader == nil {
+		return nil, nil
+	}
+	repo, _ := getObject(ctx, reader, bindings.RepositoryGVK, repoRef)
+	list := &appsv1alpha1.ProjectList{}
+	if err := reader.List(ctx, list); err != nil {
+		return nil, err
+	}
+	return listSiblingProjectsFromList(list.Items, repo, p), nil
+}
+
+// findAttachedSiblingOverlap reports whether p's normalized path overlaps any
+// other healthy Project already attached to the same target SourceWorkspace.
+// Used by restoreWorkspace to fail closed even when p wins FindPathOverlap
+// tie-breaking after a direct CR patch to path: ".".
+func findAttachedSiblingOverlap(items []appsv1alpha1.Project, repo *unstructured.Unstructured, p *appsv1alpha1.Project) (string, string, error) {
+	if p == nil || p.Spec.Repository == nil {
+		return "", "", nil
+	}
+	repoRef := linkedRepository(p)
+	if repoRef == "" {
+		return "", "", nil
+	}
+	normPath, err := workspace.NormalizeRepoPath(p.Spec.Repository.Path)
+	if err != nil {
+		return "", "", err
+	}
+	defaultBranch := repoDefaultBranchFromObj(repo)
+	wantBranch := normalizeBranchForCompare(projectBranchOf(p), defaultBranch)
+	targetSWS := bindings.EffectiveSourceWorkspaceName(p, repo)
+	for i := range items {
+		other := &items[i]
+		if other.Name == p.Name || other.DeletionTimestamp != nil || other.Spec.Repository == nil {
+			continue
+		}
+		if strings.TrimSpace(other.Spec.Repository.RepositoryRef) != repoRef {
+			continue
+		}
+		if normalizeBranchForCompare(other.Spec.Repository.Branch, defaultBranch) != wantBranch {
+			continue
+		}
+		if isProjectSourceBlocked(other) {
+			continue
+		}
+		if targetSWS == "" || strings.TrimSpace(other.Spec.SourceWorkspaceRef) != targetSWS {
+			continue
+		}
+		otherPath := projectPathOf(other)
+		if overlap, _ := workspace.PathsOverlap(normPath, otherPath); overlap {
+			return other.Name, otherPath, nil
+		}
+	}
+	return "", "", nil
+}
+
+func checkLivePathOverlapWithList(items []appsv1alpha1.Project, repo *unstructured.Unstructured, p *appsv1alpha1.Project) *verbs.Error {
+	if p == nil || p.Spec.Repository == nil || linkedRepository(p) == "" {
+		return nil
+	}
+	if sibName, sibPath, err := bindings.FindPathOverlap(items, p, repo); err != nil {
+		return verbs.Errorf(409, "InvalidPath", "%v", err)
+	} else if sibName != "" {
+		return verbs.Errorf(409, "PathOverlap",
+			"path %q overlaps sibling project %q (path %q); resolve the path conflict before modifying files",
+			projectPathOf(p), sibName, sibPath)
+	}
+	return nil
 }
 
 func repoDefaultBranch(ctx context.Context, reader client.Reader, repoRef string) string {
@@ -383,12 +527,7 @@ func repoDefaultBranch(ctx context.Context, reader client.Reader, repoRef string
 	if err != nil {
 		return ""
 	}
-	for _, field := range [][]string{{"status", "defaultBranch"}, {"spec", "defaultBranch"}} {
-		if val, _, _ := unstructured.NestedString(repo.Object, field...); strings.TrimSpace(val) != "" {
-			return strings.TrimSpace(val)
-		}
-	}
-	return ""
+	return repoDefaultBranchFromObj(repo)
 }
 
 func normalizeBranchForCompare(branch, defaultBranch string) string {

@@ -36,9 +36,11 @@ import (
 
 	apimeta "k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	appsv1alpha1 "github.com/railgrid/railgrid/pkg/addons/apps/apis/v1alpha1"
+	"github.com/railgrid/railgrid/pkg/addons/apps/utils/bindings"
 	"github.com/railgrid/railgrid/pkg/addons/apps/utils/codecommit"
 	"github.com/railgrid/railgrid/pkg/addons/apps/virtual-workspaces/apps/verbs"
 	"github.com/railgrid/railgrid/pkg/addons/apps/workspace"
@@ -555,11 +557,20 @@ func checkSourceWorkspaceWritable(p *appsv1alpha1.Project) *verbs.Error {
 
 func loadWriteBoundary(ctx context.Context, reader client.Reader, p *appsv1alpha1.Project) (projectClosure, []siblingProject, error) {
 	closure := projectClosureOf(p)
-	siblings, err := listSiblingProjects(ctx, reader, p)
-	if err != nil {
+	repoRef := linkedRepository(p)
+	if repoRef == "" || reader == nil {
+		return closure, nil, nil
+	}
+	var repo *unstructured.Unstructured
+	repo, _ = getObject(ctx, reader, bindings.RepositoryGVK, repoRef)
+	list := &appsv1alpha1.ProjectList{}
+	if err := reader.List(ctx, list); err != nil {
 		return closure, nil, err
 	}
-	return closure, siblings, nil
+	if verr := checkLivePathOverlapWithList(list.Items, repo, p); verr != nil {
+		return closure, nil, verr
+	}
+	return closure, listSiblingProjectsFromList(list.Items, repo, p), nil
 }
 
 func checkWriteBoundaryWith(closure projectClosure, siblings []siblingProject, filePath string) *verbs.Error {
