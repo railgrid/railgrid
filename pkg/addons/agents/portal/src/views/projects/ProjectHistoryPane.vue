@@ -13,6 +13,7 @@ import {
   restoreProjectCheckpoint,
   type ProjectCommit,
 } from '../../projectsApi'
+import { safeExternalHref } from '../../chat/delegatedWorkbench'
 import AgentsWorkbenchSection from '../AgentsWorkbenchSection.vue'
 
 const props = defineProps<{ api: ApiClient; projectName: string; active?: boolean; refreshTick?: number }>()
@@ -223,8 +224,8 @@ watch([() => props.projectName, () => props.active, () => props.refreshTick], ([
             </div>
             <div class="agents-history-item__meta">
               <a
-                v-if="commit.commitURL"
-                :href="commit.commitURL"
+                v-if="commit.commitURL && safeExternalHref(commit.commitURL)"
+                :href="safeExternalHref(commit.commitURL)!"
                 target="_blank"
                 rel="noopener noreferrer"
                 class="agents-history-item__sha"

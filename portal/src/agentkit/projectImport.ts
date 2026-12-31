@@ -122,7 +122,7 @@ export async function registerExistingCodeRepository(
       const htmlURL = normalizeRepoHTMLURL(item.status?.htmlURL)
       const ownerMatches = specOwnerLower === ownerLower
         || (Boolean(htmlURL) && htmlURL.endsWith(expectedPathSuffix))
-        || (!specOwnerLower && Boolean(connectionOwner) && connectionOwner.toLowerCase() === ownerLower)
+        || (!specOwnerLower && !htmlURL && Boolean(connectionOwner) && connectionOwner.toLowerCase() === ownerLower)
       if (ownerMatches) {
         return { ref: itemName, name: repo }
       }

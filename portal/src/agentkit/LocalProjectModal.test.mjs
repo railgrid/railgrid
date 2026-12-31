@@ -105,9 +105,9 @@ function mountModalScript(initialProps = {}) {
     return {
       createMode, cloudStep, attachedSource, cloudDisplayName, showTargetSwitch, effectiveMode,
       canImportHosted, isCloudSubView, showCloudNameInput, showStartBlank, cloudSubmitLabel,
-      templateMode, devTemplates, showTemplateSelector, templateOptions, selectedTemplateHint,
+      templateMode, devTemplates, templatesLoading, loadDevTemplates, showTemplateSelector, templateOptions, selectedTemplateHint,
       importRepos, codeConnections, gitSearch, inlineGitCandidate, showGitEmptyState,
-      gitImportMode, gitBranch, gitPath, gitIncludePathsText, gitWorkflowFile, gitPackagePrefix,
+      gitImportMode, gitBranch, gitPath, gitIncludePathsText, gitPublishMode, gitBaseBranch, gitWorkflowFile, gitPackagePrefix,
       discoveryLoading, discoveryError, discoveryResult, discoveredCandidates, selectedCandidatePaths,
       activeSelectedCandidates, isMultiCandidateSelection, canSubmitCloud,
       saving, removing, busy, formError,
@@ -572,26 +572,48 @@ test('LocalProjectModal keeps modal open on partial batch failure, marks created
   assert.deepEqual(m.selectedCandidatePaths.value, ['apps/web'])
 
   // Multi-select both and trigger partial failure (apps/web succeeds, apps/api fails).
-  m.toggleCandidatePath(m.discoveredCandidates.value[1])
+  // Re-run with distinct includePaths to verify remaining single candidate syncs both name and includePaths.
+  m.discoveryResult.value = {
+    repositoryRef: 'reg-mono',
+    branch: 'release-2',
+    candidates: [
+      { path: 'apps/web', suggestedName: 'web', displayName: 'Web', suggestedTemplate: 'simple-webapp', includePaths: ['packages/ui/**'] },
+      { path: 'apps/api', suggestedName: 'api', displayName: 'API', suggestedTemplate: 'application', includePaths: ['packages/shared/**'] },
+    ],
+  }
+  m.selectedCandidatePaths.value = ['apps/web', 'apps/api']
   assert.equal(m.isMultiCandidateSelection.value, true)
+  // Stale hidden manual fields must not leak into batch or single-candidate discover submits.
+  m.gitPublishMode.value = 'pullRequest'
+  m.gitBaseBranch.value = 'develop'
+  m.gitIncludePathsText.value = 'packages/stale/**'
   await m.saveHosted()
   assert.equal(createdPayloads.length, 2)
   // Hidden manual fields and hidden explicitTemplate must not leak into batch discover submits.
   assert.equal(createdPayloads[0].templateName, 'simple-webapp')
   assert.equal(createdPayloads[0].workflowFile, undefined)
   assert.equal(createdPayloads[0].packagePrefix, undefined)
+  assert.equal(createdPayloads[0].publishMode, undefined)
+  assert.equal(createdPayloads[0].baseBranch, undefined)
   // Modal stays open (no 'close' emitted), succeeded candidate is marked existingProject and unchecked.
   assert.equal(m.emitted.some(e => e.event === 'close'), false)
   assert.deepEqual(m.emitted.find(e => e.event === 'created-hosted')?.args, ['created-1', { imported: true, batchCount: 1, partialFailure: true }])
   assert.match(m.formError.value, /Imported 1\/2 projects/)
   assert.equal(m.discoveredCandidates.value[0].existingProject, 'created-1')
   assert.deepEqual(m.selectedCandidatePaths.value, ['apps/api'])
+  // P1 #25: remaining single candidate auto-syncs cloudDisplayName and gitIncludePathsText without manual edit.
+  assert.equal(m.cloudDisplayName.value, 'API')
+  assert.equal(m.gitIncludePathsText.value, 'packages/shared/**')
 
-  // Retrying only creates the remaining failed candidate.
-  m.cloudDisplayName.value = 'API'
+  // Retrying only creates the remaining failed candidate with its own name/includePaths and no hidden publishMode/baseBranch leak.
+  m.gitIncludePathsText.value = 'packages/wrong-manual/**'
   await m.saveHosted()
   assert.equal(createdPayloads.length, 3)
   assert.equal(createdPayloads[2].path, 'apps/api')
+  assert.equal(createdPayloads[2].displayName, 'API')
+  assert.deepEqual(createdPayloads[2].includePaths, ['packages/shared/**'])
+  assert.equal(createdPayloads[2].publishMode, undefined)
+  assert.equal(createdPayloads[2].baseBranch, undefined)
   assert.equal(m.emitted.some(e => e.event === 'close'), true)
 
   // repoMatchesParsedGit handles trailing slashes/.git and short spec.name with connectionOwner.
@@ -618,4 +640,138 @@ test('LocalProjectModal keeps modal open on partial batch failure, marks created
     ),
     false,
   )
+})
+
+test('LocalProjectModal cancels in-flight git discovery on Upload/Blank switch, guards saveHosted on canSubmitCloud, clears stale rescan values, and handles late/missing scaffold templates', async () => {
+  // P1 #27: startBlankCloud cancels in-flight discovery so stale scan cannot clobber Blank.
+  let resolveScanBlank = null
+  const created = []
+  const clientBlank = {
+    discoverMonorepo: async () => new Promise(resolve => { resolveScanBlank = resolve }),
+    createHostedProject: async (input) => {
+      created.push(input)
+      return { name: 'blank-proj', displayName: typeof input === 'string' ? input : input.displayName }
+    },
+    refreshProjects: async () => {},
+  }
+  const mBlank = mountModalScript({ canCreateHosted: true, client: clientBlank })
+  mBlank.selectWorkspaceRepo({ ref: 'repo-1', name: 'acme/repo-1', connectionRef: 'gh', defaultBranch: 'main' })
+  assert.equal(mBlank.discoveryLoading.value, true)
+  // P2 #24: Enter / saveHosted during discoveryLoading must not submit.
+  await mBlank.saveHosted()
+  assert.equal(created.length, 0)
+
+  mBlank.startBlankCloud()
+  assert.equal(mBlank.discoveryLoading.value, false)
+  assert.equal(mBlank.attachedSource.value, null)
+  assert.equal(mBlank.cloudStep.value, 'blank')
+  mBlank.cloudDisplayName.value = 'My Blank'
+  assert.equal(mBlank.canSubmitCloud.value, true)
+  resolveScanBlank({
+    repositoryRef: 'repo-1',
+    branch: 'main',
+    candidates: [{ path: 'apps/web', suggestedName: 'web', displayName: 'Stale Web' }],
+  })
+  await new Promise(r => setTimeout(r, 0))
+  assert.equal(mBlank.attachedSource.value, null)
+  assert.equal(mBlank.cloudDisplayName.value, 'My Blank')
+  assert.equal(mBlank.discoveryResult.value, null)
+
+  // P1 #27: acceptUploadSelection cancels in-flight discovery so stale scan cannot clobber Upload.
+  let resolveScanUpload = null
+  const clientUpload = {
+    discoverMonorepo: async () => new Promise(resolve => { resolveScanUpload = resolve }),
+    createHostedProject: async (input) => {
+      created.push(input)
+      return { name: 'upload-proj', displayName: input.displayName }
+    },
+    refreshProjects: async () => {},
+  }
+  const mUp = mountModalScript({ canCreateHosted: true, client: clientUpload })
+  mUp.selectWorkspaceRepo({ ref: 'repo-1', name: 'acme/repo-1', connectionRef: 'gh', defaultBranch: 'main' })
+  assert.equal(mUp.discoveryLoading.value, true)
+  await mUp.acceptUploadSelection([{ file: new File(['hi'], 'index.ts'), relativePath: 'index.ts' }], false)
+  assert.equal(mUp.discoveryLoading.value, false)
+  assert.equal(mUp.attachedSource.value.kind, 'upload')
+  assert.equal(mUp.canSubmitCloud.value, true)
+  resolveScanUpload({
+    repositoryRef: 'repo-1',
+    branch: 'main',
+    candidates: [{ path: 'apps/web', suggestedName: 'web', displayName: 'Stale Web' }],
+  })
+  await new Promise(r => setTimeout(r, 0))
+  assert.equal(mUp.attachedSource.value.kind, 'upload')
+  assert.equal(mUp.discoveryResult.value, null)
+
+  // P2 #25: branch re-scan clears stale cloudDisplayName and gitIncludePathsText.
+  let scanCall = 0
+  const clientRescan = {
+    discoverMonorepo: async () => {
+      scanCall += 1
+      if (scanCall === 1) {
+        return {
+          repositoryRef: 'repo-1',
+          branch: 'main',
+          candidates: [{ path: 'apps/old', suggestedName: 'old', displayName: 'Old App', includePaths: ['packages/old/**'] }],
+        }
+      }
+      return {
+        repositoryRef: 'repo-1',
+        branch: 'feat',
+        candidates: [{ path: 'apps/new', suggestedName: 'new', displayName: 'New App' }],
+      }
+    },
+  }
+  const mRescan = mountModalScript({ canCreateHosted: true, client: clientRescan })
+  mRescan.selectWorkspaceRepo({ ref: 'repo-1', name: 'acme/repo-1', connectionRef: 'gh', defaultBranch: 'main' })
+  await new Promise(r => setTimeout(r, 0))
+  assert.equal(mRescan.cloudDisplayName.value, 'Old App')
+  assert.equal(mRescan.gitIncludePathsText.value, 'packages/old/**')
+  mRescan.gitBranch.value = 'feat'
+  await mRescan.runMonorepoDiscovery({ ensureRegistered: true })
+  assert.equal(mRescan.cloudDisplayName.value, 'New App')
+  assert.equal(mRescan.gitIncludePathsText.value, '')
+
+  // P2 #25: late devTemplates load and missing simple-webapp in scaffold mode.
+  let resolveTemplates = null
+  const clientScaffold = {
+    listDevelopmentTemplates: () => new Promise(resolve => { resolveTemplates = resolve }),
+    createHostedProject: async (input) => {
+      created.push(input)
+      return { name: 'scaf', displayName: input.displayName }
+    },
+    refreshProjects: async () => {},
+  }
+  const mScaf = mountModalScript({ canCreateHosted: true, client: clientScaffold })
+  const tmplPromise = mScaf.loadDevTemplates()
+  mScaf.selectWorkspaceRepo({ ref: 'repo-1', name: 'acme/repo-1', connectionRef: 'gh', defaultBranch: 'main' })
+  mScaf.setGitImportMode('scaffold')
+  mScaf.cloudDisplayName.value = 'Docs'
+  mScaf.gitPath.value = 'apps/docs'
+  assert.equal(mScaf.templatesLoading.value, true)
+  assert.equal(mScaf.canSubmitCloud.value, false)
+  resolveTemplates([{ name: 'custom-web', displayName: 'Custom Web', browserPreview: true }])
+  await tmplPromise
+  assert.equal(mScaf.templateMode.value, 'custom-web')
+  assert.equal(mScaf.canSubmitCloud.value, true)
+  await mScaf.saveHosted()
+  assert.equal(created.at(-1).templateName, 'custom-web')
+
+  // P2 #24: saveHosted blocks when discover mode has 0 candidates selected.
+  const countBefore = created.length
+  const mEmpty = mountModalScript({
+    canCreateHosted: true,
+    client: { discoverMonorepo: async () => ({ repositoryRef: 'r', candidates: [] }) },
+  })
+  mEmpty.attachedSource.value = { kind: 'git', existingRef: 'r', fullName: 'acme/r', displayName: 'r', meta: '' }
+  mEmpty.gitImportMode.value = 'discover'
+  mEmpty.discoveryResult.value = { repositoryRef: 'r', candidates: [{ path: 'apps/a', suggestedName: 'a', displayName: 'A' }] }
+  mEmpty.selectedCandidatePaths.value = []
+  mEmpty.cloudDisplayName.value = 'A'
+  assert.equal(mEmpty.canSubmitCloud.value, false)
+  await mEmpty.saveHosted()
+  assert.equal(created.length, countBefore)
+
+  // Nit: Publish mode FormSelect is wrapped in <div class="lp-field">, not <label class="lp-field">.
+  assert.match(modalSFC.template, /<div class="lp-field">\s*<span class="lp-label">Publish mode<\/span>\s*<FormSelect/)
 })

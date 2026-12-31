@@ -861,4 +861,72 @@ func TestMonorepoSiblingProjectAffinityAndRedirectError(t *testing.T) {
 	); !okOK || sigOK != (toolProjectSignal{project: "proj-a", mutated: true}) {
 		t.Fatalf("expected successful JSON write_file to succeed, got (%+v, %v)", sigOK, okOK)
 	}
+
+	// JSON isError: false still succeeds; isError: true is always treated as an error.
+	if sigOK, okOK := extractProjectSignal(
+		"apps__write_file",
+		`{"project":"proj-a","path":"a.ts"}`,
+		`{"isError":false,"ok":true}`,
+	); !okOK || sigOK != (toolProjectSignal{project: "proj-a", mutated: true}) {
+		t.Fatalf("expected isError:false JSON write_file to succeed, got (%+v, %v)", sigOK, okOK)
+	}
+	for _, tc := range []struct {
+		name   string
+		tool   string
+		result string
+	}{
+		{
+			name:   "JSON isError true",
+			tool:   "apps__write_file",
+			result: `{"isError":true,"content":[{"type":"text","text":"denied"}]}`,
+		},
+		{
+			name:   "MCP array wrapping JSON isError true",
+			tool:   "apps__create_project",
+			result: `[{"type":"text","text":"{\"isError\":true,\"message\":\"failed\"}"}]`,
+		},
+		{
+			name:   "plain text approval denial",
+			tool:   "apps__write_file",
+			result: "Tool call denied by approval posture",
+		},
+		{
+			name:   "plain text oldString not found",
+			tool:   "apps__edit_file",
+			result: "oldString not found in src/main.ts",
+		},
+		{
+			name:   "plain text file not found",
+			tool:   "apps__delete_file",
+			result: "file src/missing.ts not found",
+		},
+		{
+			name:   "plain text transport error",
+			tool:   "apps__sync_development",
+			result: "EOF",
+		},
+		{
+			name:   "MCP array wrapping plain text oldString not found",
+			tool:   "apps__edit_file",
+			result: `[{"type":"text","text":"oldString not found"}]`,
+		},
+		{
+			name:   "malformed non-JSON result",
+			tool:   "apps__create_project",
+			result: `{broken json`,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if sigErr, okErr := extractProjectSignal(tc.tool, `{"project":"proj-a","name":"proj-a"}`, tc.result); okErr {
+				t.Fatalf("expected error result to be ignored, got %+v", sigErr)
+			}
+		})
+	}
+
+	// Empty and whitespace-only results remain accepted for harness transcripts without captured output.
+	for _, empty := range []string{"", "   ", `[]`, `[{"type":"text","text":"  "}]`} {
+		if sigOK, okOK := extractProjectSignal("apps__write_file", `{"project":"proj-a","path":"a.ts"}`, empty); !okOK || sigOK != (toolProjectSignal{project: "proj-a", mutated: true}) {
+			t.Fatalf("expected empty result %q to succeed, got (%+v, %v)", empty, sigOK, okOK)
+		}
+	}
 }

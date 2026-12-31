@@ -124,6 +124,7 @@ const sourceWorkspaceConditionError = computed(() => {
 
 let loadSerial = 0
 let templateActionSeq = 0
+let monorepoSaveSeq = 0
 let unmounted = false
 
 onBeforeUnmount(() => {
@@ -176,6 +177,7 @@ async function load(): Promise<void> {
   const targetProject = props.projectName
   const targetCluster = props.api.cluster
   const serial = ++loadSerial
+  const startedSaveSeq = monorepoSaveSeq
   loading.value = true
   try {
     const [objRes, viewRes, tmplRes] = await Promise.allSettled([
@@ -235,8 +237,8 @@ async function load(): Promise<void> {
     } else {
       loadError.value = ''
       monorepoLoaded.value = true
-      hasRepository.value = Boolean(viewRepo?.ref?.trim() || objRepo?.repositoryRef?.trim())
-      if (!wasMonorepoDirty) {
+      if (startedSaveSeq === monorepoSaveSeq && !savingMonorepo.value && !wasMonorepoDirty) {
+        hasRepository.value = Boolean(viewRepo?.ref?.trim() || objRepo?.repositoryRef?.trim())
         repoBranch.value = (viewRepo?.branch ?? objRepo?.branch ?? '').trim()
         repoPath.value = (viewRepo?.path ?? objRepo?.path ?? '.').trim() || '.'
         repoIncludePaths.value = (viewRepo?.includePaths ?? objRepo?.includePaths ?? []).join('\n')
@@ -279,6 +281,7 @@ async function load(): Promise<void> {
 watch([() => props.projectName, () => props.api.cluster], () => {
   loadSerial++
   templateActionSeq++
+  monorepoSaveSeq++
   loading.value = false
   loadError.value = ''
   monorepoLoaded.value = false
@@ -402,14 +405,17 @@ async function saveMonorepo(): Promise<void> {
   const targetProject = props.projectName
   const targetCluster = props.api.cluster
   if (!targetProject || !monorepoLoaded.value || savingMonorepo.value || !isMonorepoDirty.value) return
+  const seq = ++monorepoSaveSeq
   savingMonorepo.value = true
   const targetUID = uid.value || undefined
+  const savingHasRepository = hasRepository.value
+  const savedSnapshot = monorepoSnapshot()
   const includePaths = parsePathList(repoIncludePaths.value)
   const watchPaths = parsePathList(devWatchPaths.value)
   const hasDevOverrides = Boolean(devInstallCommand.value.trim() || devStartCommand.value.trim() || watchPaths.length)
   try {
     const patch = {
-      ...(hasRepository.value
+      ...(savingHasRepository
         ? {
             branch: repoBranch.value.trim() || null,
             path: repoPath.value.trim() || '.',
@@ -429,18 +435,18 @@ async function saveMonorepo(): Promise<void> {
         : null,
     }
     await updateProjectMonorepoConfig(props.api.ctx, targetProject, patch, targetUID)
-    if (unmounted || props.projectName !== targetProject || props.api.cluster !== targetCluster) return
-    initialMonorepoSnapshot.value = monorepoSnapshot()
+    if (seq !== monorepoSaveSeq || unmounted || props.projectName !== targetProject || props.api.cluster !== targetCluster) return
+    initialMonorepoSnapshot.value = savedSnapshot
     await props.store.refresh('projects')
-    if (unmounted || props.projectName !== targetProject || props.api.cluster !== targetCluster) return
+    if (seq !== monorepoSaveSeq || unmounted || props.projectName !== targetProject || props.api.cluster !== targetCluster) return
     toast('ok', 'Repository and development settings updated.')
     void load()
   } catch (err) {
-    if (!unmounted && props.projectName === targetProject && props.api.cluster === targetCluster) {
+    if (seq === monorepoSaveSeq && !unmounted && props.projectName === targetProject && props.api.cluster === targetCluster) {
       toast('error', err instanceof Error ? err.message : 'Could not save repository settings.')
     }
   } finally {
-    if (!unmounted && props.projectName === targetProject && props.api.cluster === targetCluster) {
+    if (seq === monorepoSaveSeq && !unmounted && props.projectName === targetProject && props.api.cluster === targetCluster) {
       savingMonorepo.value = false
     }
   }
@@ -532,7 +538,7 @@ async function remove(): Promise<void> {
       </a>
     </p>
     <InlineNotification
-      v-else-if="sourceWorkspaceConditionError"
+      v-if="sourceWorkspaceConditionError"
       tone="warning"
       title="SourceWorkspace attention needed"
       :message="sourceWorkspaceConditionError"

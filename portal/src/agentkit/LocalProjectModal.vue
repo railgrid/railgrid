@@ -229,6 +229,7 @@ const canSubmitCloud = computed(() => {
     return false
   }
   if (attachedSource.value?.kind === 'git' && gitImportMode.value === 'scaffold') {
+    if (templatesLoading.value) return false
     return Boolean(cloudDisplayName.value.trim() && gitPath.value.trim() && gitPath.value.trim() !== '.')
   }
   return Boolean(cloudDisplayName.value.trim())
@@ -237,7 +238,7 @@ function pickScaffoldTemplate(): string {
   return devTemplates.value.find(t => t.name === 'simple-webapp')?.name
     ?? devTemplates.value.find(t => !t.name.startsWith('addon') && t.browserPreview)?.name
     ?? devTemplates.value[0]?.name
-    ?? 'simple-webapp'
+    ?? ''
 }
 const showTemplateSelector = computed(() =>
   effectiveMode.value === 'cloud'
@@ -504,6 +505,8 @@ function openAddSource() {
 
 function startBlankCloud() {
   if (busy.value) return
+  uploadSelectionSerial += 1
+  resetGitDiscoveryState()
   formError.value = ''
   attachedSource.value = null
   templateMode.value = ''
@@ -519,6 +522,17 @@ async function loadDevTemplates() {
     const list = await props.client.listDevelopmentTemplates()
     if (serial !== templateLoadSerial) return
     devTemplates.value = Array.isArray(list) ? list : []
+    if (
+      attachedSource.value?.kind === 'git'
+      && gitImportMode.value === 'scaffold'
+      && (
+        !templateMode.value
+        || templateMode.value === 'auto'
+        || (devTemplates.value.length > 0 && !devTemplates.value.some(t => t.name === templateMode.value))
+      )
+    ) {
+      templateMode.value = pickScaffoldTemplate()
+    }
   } catch {
     if (serial === templateLoadSerial) devTemplates.value = []
   } finally {
@@ -625,6 +639,7 @@ function applyDiscoveredCandidates(res: MonorepoDiscoveryResult, preferredPath =
   if (res.candidates.length === 1 && res.candidates[0].path === '.' && !res.candidates[0].existingProject) {
     selectedCandidatePaths.value = ['.']
     gitImportMode.value = 'discover'
+    gitIncludePathsText.value = (res.candidates[0].includePaths ?? []).join('\n')
     gitAdvancedOpen.value = false
     return
   }
@@ -633,11 +648,11 @@ function applyDiscoveredCandidates(res: MonorepoDiscoveryResult, preferredPath =
     gitAdvancedOpen.value = true
     const first = available[0]
     selectedCandidatePaths.value = first ? [first.path] : []
-    if (first?.displayName && !gitPath.value) {
-      cloudDisplayName.value = first.displayName
-    }
-    if (first?.includePaths?.length && !gitIncludePathsText.value.trim()) {
-      gitIncludePathsText.value = first.includePaths.join('\n')
+    if (first) {
+      cloudDisplayName.value = first.displayName?.trim() || deriveDisplayNameFromSource(first.path) || first.suggestedName
+      gitIncludePathsText.value = (first.includePaths ?? []).join('\n')
+    } else {
+      gitIncludePathsText.value = ''
     }
   } else {
     gitImportMode.value = 'manual'
@@ -653,6 +668,11 @@ async function runMonorepoDiscovery(opts?: { ensureRegistered?: boolean; preferr
   discoveryError.value = ''
   discoveryResult.value = null
   selectedCandidatePaths.value = []
+  gitIncludePathsText.value = ''
+  if (!opts?.preferredPath) {
+    gitPath.value = ''
+    cloudDisplayName.value = source.displayName
+  }
   try {
     let repoRef = source.existingRef || ''
     if (!repoRef && opts?.ensureRegistered && source.inlineRegister && props.client.registerExistingRepository && source.connectionRef && source.owner && source.repo) {
@@ -711,7 +731,11 @@ function setGitImportMode(mode: GitImportMode) {
   formError.value = ''
   if (mode === 'scaffold') {
     gitAdvancedOpen.value = true
-    if (!templateMode.value || templateMode.value === 'auto') {
+    if (
+      !templateMode.value
+      || templateMode.value === 'auto'
+      || (devTemplates.value.length > 0 && !devTemplates.value.some(t => t.name === templateMode.value))
+    ) {
       templateMode.value = pickScaffoldTemplate()
     }
     if (!scaffoldPathEdited.value && cloudDisplayName.value.trim() && (!gitPath.value.trim() || gitPath.value.trim() === '.')) {
@@ -849,6 +873,7 @@ async function acceptUploadSelection(candidates: ReadonlyArray<{ file: File; rel
   if (prepared.batchCount > 1) {
     metaParts.push(`${prepared.batchCount} batches`)
   }
+  resetGitDiscoveryState()
   attachedSource.value = {
     kind: 'upload',
     prepared,
@@ -990,6 +1015,24 @@ async function saveHosted() {
   const isBatchGit = source?.kind === 'git'
     && gitImportMode.value === 'discover'
     && activeSelectedCandidates.value.length > 1
+  if (!canSubmitCloud.value) {
+    if (discoveryLoading.value) return
+    if (source?.kind === 'git' && gitImportMode.value === 'discover' && discoveredCandidates.value.length > 0 && props.client.discoverMonorepo && activeSelectedCandidates.value.length === 0) {
+      formError.value = 'Select at least one project to import.'
+      return
+    }
+    if (source?.kind === 'git' && gitImportMode.value === 'scaffold') {
+      const cleanSubpath = gitPath.value.trim()
+      if (!cleanSubpath || cleanSubpath === '.') {
+        formError.value = 'Enter a subpath (for example apps/my-app) for the new project.'
+        return
+      }
+    }
+    if (!isBatchGit && !cleanName) {
+      formError.value = 'Enter a project name.'
+    }
+    return
+  }
   if (!isBatchGit && !cleanName) {
     formError.value = 'Enter a project name.'
     return
@@ -1055,14 +1098,18 @@ async function saveHosted() {
       }
 
       const branch = gitBranch.value.trim()
-      const publishMode = gitPublishMode.value === 'pullRequest' ? 'pullRequest' : undefined
-      const baseBranch = publishMode === 'pullRequest' ? gitBaseBranch.value.trim() : ''
       const isDiscoverMode = gitImportMode.value === 'discover' && discoveredCandidates.value.length > 0
+      const publishMode = !isDiscoverMode && gitPublishMode.value === 'pullRequest' ? 'pullRequest' : undefined
+      const baseBranch = publishMode === 'pullRequest' ? gitBaseBranch.value.trim() : ''
       const workflowFile = isDiscoverMode ? '' : gitWorkflowFile.value.trim()
       const packagePrefix = isDiscoverMode ? '' : gitPackagePrefix.value.trim()
       const includePaths = parseIncludePathsList(gitIncludePathsText.value)
       const explicitTemplate = gitImportMode.value === 'scaffold'
-        ? (chosenTemplate && chosenTemplate !== 'auto' ? chosenTemplate : pickScaffoldTemplate())
+        ? (
+            chosenTemplate && chosenTemplate !== 'auto' && (!devTemplates.value.length || devTemplates.value.some(t => t.name === chosenTemplate))
+              ? chosenTemplate
+              : (pickScaffoldTemplate() || undefined)
+          )
         : (chosenTemplate && chosenTemplate !== 'auto' ? chosenTemplate : undefined)
 
       if (isBatchGit) {
@@ -1117,6 +1164,13 @@ async function saveHosted() {
             }
           }
           selectedCandidatePaths.value = selectedCandidatePaths.value.filter(p => !createdByPath.has(p))
+          if (selectedCandidatePaths.value.length === 1) {
+            const remaining = discoveryResult.value?.candidates.find(c => c.path === selectedCandidatePaths.value[0])
+            if (remaining) {
+              cloudDisplayName.value = remaining.displayName?.trim() || deriveDisplayNameFromSource(remaining.path) || remaining.suggestedName
+              gitIncludePathsText.value = (remaining.includePaths ?? []).join('\n')
+            }
+          }
           formError.value = `Imported ${createdNames.length}/${candidates.length} projects. Failed: ${failures.join('; ')}`
           emit('created-hosted', createdNames[0], { imported: true, batchCount: createdNames.length, partialFailure: true })
           return
@@ -1132,9 +1186,9 @@ async function saveHosted() {
       const resolvedPath = selectedSingle
         ? selectedSingle.path
         : gitPath.value.trim()
-      const resolvedIncludes = includePaths.length
-        ? includePaths
-        : (selectedSingle?.includePaths ?? [])
+      const resolvedIncludes = selectedSingle
+        ? (selectedSingle.includePaths ?? [])
+        : includePaths
 
       progressHeading.value = gitImportMode.value === 'scaffold'
         ? `Creating ${cleanName} in ${source.fullName} (${resolvedPath})…`
@@ -1990,7 +2044,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown, true))
                         @input="scaffoldPathEdited = true"
                       />
                     </label>
-                    <label class="lp-field">
+                    <div class="lp-field">
                       <span class="lp-label">Publish mode</span>
                       <FormSelect
                         v-model="gitPublishMode"
@@ -1999,7 +2053,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown, true))
                         aria-label="Publish mode"
                         over-fullscreen
                       />
-                    </label>
+                    </div>
                     <label class="lp-field lp-manual-grid__full">
                       <span class="lp-label">Shared includePaths (optional)</span>
                       <textarea
