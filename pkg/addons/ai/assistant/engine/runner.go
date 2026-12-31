@@ -623,6 +623,10 @@ func (r *runner) stopWork() {
 // input opens the plan's tool sources and resolves its models. A source
 // that fails is noted in the transcript and left out.
 func (r *runner) input(ctx context.Context, plan Plan) (runtime.Input, func(), error) {
+	return r.inputWithOptions(ctx, plan, false)
+}
+
+func (r *runner) inputWithOptions(ctx context.Context, plan Plan, skipTools bool) (runtime.Input, func(), error) {
 	var closers []func() error
 	closeAll := func() {
 		for _, c := range closers {
@@ -642,7 +646,7 @@ func (r *runner) input(ctx context.Context, plan Plan) (runtime.Input, func(), e
 		in.CacheKey = fmt.Sprintf("%x", sum[:16])
 	}
 	info := tools.TurnInfo{Scope: r.session.Scope, SessionID: r.session.ID, TurnID: r.turnID, Actor: r.rtTurn.Actor}
-	if !r.current().CancelRequested {
+	if !skipTools && !r.current().CancelRequested {
 		var all []tools.Tool
 		groupInstructions := map[string][]string{}
 		type openedSource struct {

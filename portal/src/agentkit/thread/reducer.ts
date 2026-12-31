@@ -25,6 +25,7 @@ import type {
 import { MAX_AGENTKIT_QUOTE_CHIPS, normalizeAgentKitCommandID, sanitizeAgentKitCommandPart, sanitizeAgentKitQuotePart, type AgentKitComposerPart } from '../composer'
 import { isAITurnProgressActive, type AIMarkdownPlanView, type AIPlanStepStatus, type AIPlanStepView, type AIPlanView, type AITurnProgressStatus } from '../conversation'
 import { compareTimestamps, isTimestampNewer } from './sessionFreshness'
+import { questionPresentation } from './question'
 
 export interface ChatState {
   sessionID: string
@@ -1253,13 +1254,26 @@ interface Segment {
   tools: ToolCall[]
   messages: Item[]
   cancelledTools: Set<ToolCall>
+  supersededQuestions: string[]
   approval?: PendingApproval
   createdAt?: string
   prepared?: PreparedSegment
 }
 
 function newSegment(id: string): Segment {
-  return { id, trace: [], tools: [], messages: [], cancelledTools: new Set() }
+  return { id, trace: [], tools: [], messages: [], cancelledTools: new Set(), supersededQuestions: [] }
+}
+
+function isSupersededInputRequest(request: Request): boolean {
+  return request.kind === 'input' && request.state === 'canceled' && Boolean(request.response?.superseded)
+}
+
+function promptsOfInputRequest(request: Request, fallbackContent?: string): string[] {
+  const questions = questionsOf(request)
+  if (questions?.length) {
+    return questions.map(q => q.prompt.trim()).filter(Boolean)
+  }
+  return [questionPresentation(request.prompt || fallbackContent || '').prompt]
 }
 
 export interface ProjectOptions {
@@ -1498,6 +1512,8 @@ function projectTurn(
         } else if (request.state === 'pending' && isTurnActive(turn ?? inferredTurn(turnID, items))) {
           segment.approval = { turnID, runID, inboxID: request.id, kind: 'question', tool: '', args: '', question: prompt }
           if (questions) segment.approval.questions = questions
+        } else if (isSupersededInputRequest(request)) {
+          segment.supersededQuestions.push(...promptsOfInputRequest(request, item.content))
         }
         break
       }
@@ -1581,7 +1597,7 @@ function isVisibleAssistantTurnItem(
     case 'approval':
     case 'input': {
       const request = currentRequest(state, item)
-      return Boolean(request && (request.state === 'resolved' || (request.state === 'pending' && effectiveActive)))
+      return Boolean(request && (request.state === 'resolved' || (request.state === 'pending' && effectiveActive) || isSupersededInputRequest(request)))
     }
     default:
       return false
@@ -1625,6 +1641,7 @@ function segmentHasVisibleContent(segment: Segment): boolean {
     segment.approval
     || planReview
     || segment.trace.length > 0
+    || segment.supersededQuestions.length > 0
     || segment.messages.some(message => Boolean(message.content)),
   )
 }
@@ -1960,7 +1977,7 @@ function flush(state: ChatState, segments: Segment[], turn: Turn | undefined, tu
     for (const item of segment.messages) {
       if (item !== answer && item.content) segment.trace.push({ id: item.id, kind: 'commentary', content: item.content, createdAt: item.createdAt })
     }
-    if (!final && !answer?.content && !planReview && segment.trace.length === 0) return
+    if (!final && !answer?.content && !planReview && segment.trace.length === 0 && segment.supersededQuestions.length === 0) return
     const status = final
       ? progressStatus(turn?.status, turn?.cancelRequested)
       : ((!turn || isTurnActive(turn)) && segmentHasInFlightWork(segment)
@@ -1998,6 +2015,7 @@ function flush(state: ChatState, segments: Segment[], turn: Turn | undefined, tu
       progress,
     }
     if (planReview) message.planReview = planReview
+    if (segment.supersededQuestions.length) message.supersededQuestions = [...segment.supersededQuestions]
     if (segment.approval) message.approval = segment.approval
     const stopReason = typeof record(answer?.data).stopReason === 'string' ? (record(answer?.data).stopReason as string).trim() : ''
     if (stopReason) message.stopReason = stopReason

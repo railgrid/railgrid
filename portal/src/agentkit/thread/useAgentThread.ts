@@ -639,9 +639,42 @@ export function useAgentThread(
         triggerRef(state)
       }
     } catch (err) {
-      if (sameSession(scopeAtStart, followAtStart, sid)) {
-        error.value = errorMessage(err)
+      if (!sameSession(scopeAtStart, followAtStart, sid)) return
+      if (err instanceof AgentChatError && err.code === 'turn_waiting_input') {
+        let curTurn = activeTurn.value
+        let curReq = curTurn ? pendingRequests.value.find(r => r.kind === 'input' && r.turnID === curTurn?.id) : undefined
+        if ((!curTurn || curTurn.status !== 'waiting' || !curReq) && typeof client.getSnapshot === 'function') {
+          try {
+            const snap = await client.getSnapshot(sid, { limit: 10 })
+            if (!sameSession(scopeAtStart, followAtStart, sid)) return
+            if (snap?.turns?.length) {
+              for (const t of snap.turns) applyTurn(state.value, t as unknown as Turn)
+            }
+            if (snap?.requests?.length) {
+              applyRequests(state.value, snap.requests as unknown as Request[])
+            }
+            triggerRef(state)
+            curTurn = activeTurn.value
+            curReq = curTurn ? pendingRequests.value.find(r => r.kind === 'input' && r.turnID === curTurn?.id) : undefined
+          } catch {
+            // Fall through using existing local state or surface original error.
+          }
+        }
+        if (!sameSession(scopeAtStart, followAtStart, sid)) return
+        if (curTurn?.status === 'waiting' && curReq?.kind === 'input') {
+          if (curTurn.trigger) {
+            await respond(curReq.id, { answer: trimmed })
+            return
+          }
+          await send(trimmed)
+          return
+        }
+        if (!curTurn) {
+          await send(trimmed)
+          return
+        }
       }
+      error.value = errorMessage(err)
     }
   }
 

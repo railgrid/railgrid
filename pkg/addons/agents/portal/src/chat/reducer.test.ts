@@ -2093,4 +2093,57 @@ describe('reducer', () => {
     expect(a4.tools).toHaveLength(0)
     expect(a4.progress?.focus).toBe('Wrapping up')
   })
+
+  it('attaches supersededQuestions on TurnCompleted when input was canceled as superseded, and hides it on Stop', () => {
+    seq = 0
+    itemSeq = 0
+    const req: Request = {
+      id: 'q-sup', sessionID: S, turnID: 't1', kind: 'input',
+      prompt: 'Which storage destination?',
+      payload: {
+        questions: [
+          { id: 'dest', prompt: 'Which storage destination?' },
+          { id: 'ret', prompt: 'What retention window?' },
+        ],
+      },
+      state: 'pending', createdAt: at(2),
+    }
+    const superseded: Request = {
+      ...req, state: 'canceled', response: { superseded: true }, resolvedBy: 'alice', resolvedAt: at(4),
+    }
+    const state = run([
+      ev('turn.started', { turn: turn('t1', 'running') }, { turnID: 't1' }),
+      ev('item.completed', { item: item('u1', 't1', 'user_message', 'completed', { content: 'set up exports' }) }, { turnID: 't1' }),
+      // Intentionally NO assistant prose before ask_user!
+      ev('item.started', { item: item('in-q-sup', 't1', 'input', 'in_progress', { content: req.prompt, data: req }) }, { turnID: 't1' }),
+      ev('input.requested', { request: req }, { turnID: 't1' }),
+      ev('turn.waiting', { turn: turn('t1', 'waiting'), request: req }, { turnID: 't1' }),
+      ev('item.completed', { item: item('in-q-sup', 't1', 'input', 'completed', { content: req.prompt, data: superseded }) }, { turnID: 't1' }),
+      ev('input.resolved', { request: superseded }, { turnID: 't1' }),
+      ev('turn.completed', { turn: turn('t1', 'completed', { result: { superseded: true } }) }, { turnID: 't1' }),
+      ev('turn.started', { turn: turn('t2', 'running') }, { turnID: 't2' }),
+      ev('item.completed', { item: item('u2', 't2', 'user_message', 'completed', { content: 'Use S3 with 90 days' }) }, { turnID: 't2' }),
+    ])
+    const msgs = project(state)
+    expect(msgs.map(m => m.role)).toEqual(['user', 'assistant', 'user', 'assistant'])
+    expect(msgs[1].approval).toBeUndefined()
+    expect(msgs[1].progress?.status).toBe('completed')
+    expect(msgs[1].supersededQuestions).toEqual(['Which storage destination?', 'What retention window?'])
+
+    // Explicit Stop (canceled WITHOUT superseded: true) does NOT attach supersededQuestions.
+    seq = 0
+    itemSeq = 0
+    const stoppedReq: Request = {
+      ...req, state: 'canceled', response: null, resolvedBy: 'system', resolvedAt: at(4),
+    }
+    const stopState = run([
+      ev('turn.started', { turn: turn('t1', 'running') }, { turnID: 't1' }),
+      ev('item.completed', { item: item('u1', 't1', 'user_message', 'completed', { content: 'set up exports' }) }, { turnID: 't1' }),
+      ev('item.completed', { item: item('in-q-stop', 't1', 'input', 'completed', { content: req.prompt, data: stoppedReq }) }, { turnID: 't1' }),
+      ev('input.resolved', { request: stoppedReq }, { turnID: 't1' }),
+      ev('turn.interrupted', { turn: turn('t1', 'interrupted') }, { turnID: 't1' }),
+    ])
+    const stopAssistant = project(stopState).find(m => m.role === 'assistant')
+    expect(stopAssistant?.supersededQuestions).toBeUndefined()
+  })
 })
