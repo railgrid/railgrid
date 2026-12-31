@@ -15,6 +15,8 @@
 // (a custom element cannot be redefined, so a new build has its own name).
 
 export const POLL_INTERVAL_MS = 15_000
+export const UNAVAILABLE_POLL_INTERVAL_MS = 3_000
+export const UNAVAILABLE_ESCALATE_MS = 60_000
 
 export type AddonUIAccess = 'Allowed' | 'ApprovalRequired' | 'AuthorsOnly' | 'Disabled' | 'Unavailable'
 
@@ -56,14 +58,26 @@ export function addonUIStatus(binding: unknown): AddonUIStatus | null {
 // BuildChange is what the page does with a new answer, given the build it
 // shows (its digest, or '' for none):
 //
-//   keep    the same build, still allowed: nothing
-//   load    a build to load and show (the first, or a new one)
-//   stop    no build may be shown now: detach what is shown and say why
-export type BuildChange = 'keep' | 'load' | 'stop'
+//   keep         the same build, still allowed: nothing
+//   load         a build to load and show (the first, or a new one)
+//   unavailable  the hub could not reach the server while a build is shown:
+//                keep the current build mounted and retry quickly
+//   stop         no build may be shown now: detach what is shown and say why
+export type BuildChange = 'keep' | 'load' | 'unavailable' | 'stop'
 
 export function buildChange(shown: string, next: AddonUIStatus | null): BuildChange {
-  if (!next || next.access !== 'Allowed' || !next.digest || !next.script) return 'stop'
+  if (!next) return 'stop'
+  if (next.access === 'Unavailable') return shown ? 'unavailable' : 'stop'
+  if (next.access !== 'Allowed' || !next.digest || !next.script) return 'stop'
   return next.digest === shown ? 'keep' : 'load'
+}
+
+export function isUnavailableEscalated(unavailableSince: number | null, now = Date.now()): boolean {
+  return unavailableSince !== null && now - unavailableSince >= UNAVAILABLE_ESCALATE_MS
+}
+
+export function nextPollIntervalMs(access: AddonUIAccess | undefined, escalated: boolean, serverStopped: boolean): number {
+  return access === 'Unavailable' && !escalated && !serverStopped ? UNAVAILABLE_POLL_INTERVAL_MS : POLL_INTERVAL_MS
 }
 
 // approveAddonUIRequest approves one build of the add-on's pages for the
