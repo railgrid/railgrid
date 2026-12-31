@@ -208,6 +208,7 @@ type PublishOptions struct {
 	AuthorName     string
 	AuthorEmail    string
 	Branch         string
+	TargetBranch   string // remote PR branch (e.g. "railgrid/<sws>") when PublishMode is "pullRequest"
 	ExpectedHead   string
 	PublishMode    string // "direct" | "pullRequest"
 	BaseBranch     string
@@ -320,9 +321,50 @@ func PathsOverlap(a, b string) (bool, error) {
 	return false, nil
 }
 
+// normalizeClosureFilePath validates a concrete repo-relative file path for
+// closure and ownership checks. Unlike NormalizeRepoPath (which forbids
+// whitespace for spec.repository.path), file paths may contain spaces (e.g.
+// "apps/web/public/My Logo.png") while still rejecting control characters,
+// "${{", absolute paths, "..", and ".git".
+func normalizeClosureFilePath(raw string) (string, error) {
+	normalized := strings.ReplaceAll(raw, "\\", "/")
+	if strings.TrimSpace(normalized) == "" || strings.TrimSpace(normalized) == "." || strings.TrimSpace(normalized) == "./" {
+		return ".", nil
+	}
+	for _, r := range normalized {
+		if r < 0x20 || r == 0x7f {
+			return "", fmt.Errorf("file path %q cannot contain control characters", raw)
+		}
+	}
+	if strings.Contains(normalized, "${{") {
+		return "", fmt.Errorf("file path %q cannot contain workflow expression syntax", raw)
+	}
+	if strings.HasPrefix(normalized, "/") || path.IsAbs(normalized) {
+		return "", fmt.Errorf("file path %q must be relative", raw)
+	}
+	for _, seg := range strings.Split(normalized, "/") {
+		if seg == ".." {
+			return "", fmt.Errorf("file path %q cannot contain %q", raw, "..")
+		}
+		if strings.EqualFold(seg, ".git") {
+			return "", fmt.Errorf("file path %q cannot reference .git", raw)
+		}
+	}
+	clean := path.Clean(normalized)
+	if clean == "." || clean == "" {
+		return ".", nil
+	}
+	clean = strings.TrimPrefix(clean, "./")
+	clean = strings.TrimSuffix(clean, "/")
+	if clean == "" {
+		return ".", nil
+	}
+	return clean, nil
+}
+
 // MatchesClosure reports whether relPath falls inside the given Project closure.
 func MatchesClosure(relPath string, closure ClosureSpec) bool {
-	p, err := NormalizeRepoPath(relPath)
+	p, err := normalizeClosureFilePath(relPath)
 	if err != nil || p == "." {
 		return false
 	}
@@ -339,12 +381,12 @@ func MatchesClosure(relPath string, closure ClosureSpec) bool {
 		}
 	}
 	for _, inc := range closure.IncludePaths {
-		if matchRepoGlob(inc, p) {
+		if MatchRepoGlob(inc, p) {
 			return true
 		}
 	}
 	for _, rm := range closure.RootManifests {
-		if matchRepoGlob(rm, p) {
+		if MatchRepoGlob(rm, p) {
 			return true
 		}
 	}
@@ -353,12 +395,15 @@ func MatchesClosure(relPath string, closure ClosureSpec) bool {
 
 // NormalizeIncludeGlob validates and normalizes a repo-relative include/watch
 // glob pattern, rejecting absolute paths, "..", ".git", control chars,
-// whitespace, and "${{". Consecutive "**" segments are collapsed to prevent
-// backtracking blowups.
+// whitespace, leading ":" (Git pathspec magic), and "${{". Consecutive "**"
+// segments are collapsed to prevent backtracking blowups.
 func NormalizeIncludeGlob(raw string) (string, error) {
 	trimmed := strings.TrimSpace(strings.ReplaceAll(raw, "\\", "/"))
 	if trimmed == "" {
 		return "", errors.New("include path cannot be empty")
+	}
+	if strings.HasPrefix(trimmed, ":") {
+		return "", fmt.Errorf("include path %q cannot start with %q", raw, ":")
 	}
 	if len([]byte(trimmed)) > MaxProjectPathBytes {
 		return "", fmt.Errorf("include path %q is too long", raw)
@@ -415,7 +460,7 @@ func ValidateIncludePaths(paths []string) error {
 // so a broad includePaths glob (like "**" or "apps/**") can never shadow a
 // sibling Project's owned path or bypass the write boundary.
 func ClassifyPathOwnership(relPath, ownedPath string, includePaths []string, workflowFile string, siblingPaths []string) OwnershipKind {
-	p, err := NormalizeRepoPath(relPath)
+	p, err := normalizeClosureFilePath(relPath)
 	if err != nil || p == "." {
 		return OwnershipWorkspace
 	}
@@ -441,18 +486,18 @@ func ClassifyPathOwnership(relPath, ownedPath string, includePaths []string, wor
 		}
 	}
 	for _, inc := range includePaths {
-		if matchRepoGlob(inc, p) {
+		if MatchRepoGlob(inc, p) {
 			return OwnershipShared
 		}
 	}
 	return OwnershipWorkspace
 }
 
-// matchRepoGlob matches a repo-relative glob pattern (supporting "*", "?",
+// MatchRepoGlob matches a repo-relative glob pattern (supporting "*", "?",
 // character classes, and "**" recursive segments) against a normalized
 // repo-relative file path. A bare directory prefix without wildcards matches
 // both the exact path and descendants under it.
-func matchRepoGlob(pattern, relPath string) bool {
+func MatchRepoGlob(pattern, relPath string) bool {
 	pat, err := NormalizeIncludeGlob(pattern)
 	if err != nil || pat == "" {
 		return false

@@ -88,15 +88,16 @@ func ensureRepository(ctx context.Context, c client.Client, p *appsv1alpha1.Proj
 	}}, nil
 }
 
+const pendingSourceWorkspaceGCAnnotation = "apps.ai.railgrid.ai/pending-sourceworkspace-gc"
+
 // ensureSourceWorkspace validates non-overlapping (repositoryRef, branch, path)
 // across all Projects in the workspace, validates includePaths globs, creates
 // or resolves the matching SourceWorkspace CR (unattached when repo-less), and
 // persists p.Spec.SourceWorkspaceRef.
-func ensureSourceWorkspace(ctx context.Context, c client.Client, p *appsv1alpha1.Project, repo *unstructured.Unstructured) (sourceWorkspaceResult, error) {
-	return (&Reconciler{}).ensureSourceWorkspace(ctx, c, "", p, repo)
-}
-
 func (r *Reconciler) ensureSourceWorkspace(ctx context.Context, c client.Client, cluster string, p *appsv1alpha1.Project, repo *unstructured.Unstructured) (sourceWorkspaceResult, error) {
+	if err := r.gcPendingSourceWorkspace(ctx, c, p); err != nil {
+		return sourceWorkspaceResult{}, err
+	}
 	var projects appsv1alpha1.ProjectList
 	haveProjects := false
 	listProjects := func() error {
@@ -197,7 +198,7 @@ func (r *Reconciler) ensureSourceWorkspace(ctx context.Context, c client.Client,
 		}
 		wantPM := strings.TrimSpace(p.Spec.Repository.PublishMode)
 		wantBB := strings.TrimSpace(p.Spec.Repository.BaseBranch)
-		if conflictMsg := siblingPublishSettingConflict(projects.Items, swsName, p.Name, wantPM, wantBB); conflictMsg != "" {
+		if conflictMsg := siblingPublishSettingConflict(sws, projects.Items, p, wantPM, wantBB); conflictMsg != "" {
 			return sourceWorkspaceResult{condition: &metav1.Condition{
 				Type: appsv1alpha1.ProjectConditionSourceWorkspaceReady, Status: metav1.ConditionFalse, Reason: "PublishModeConflict",
 				Message: conflictMsg,
@@ -294,19 +295,38 @@ func (r *Reconciler) ensureSourceWorkspace(ctx context.Context, c client.Client,
 			}
 		}
 
-		patch := client.MergeFromWithOptions(p.DeepCopy(), client.MergeFromWithOptimisticLock{})
-		p.Spec.SourceWorkspaceRef = swsName
-		if err := c.Patch(ctx, p, patch); err != nil {
-			return sourceWorkspaceResult{}, err
+		// Patch SourceWorkspaceRef (retrying only the patch on conflict so
+		// CopyTree is never re-run over newer destination edits) and record
+		// previousSWS for durable GC until deletion succeeds.
+		for attempt := 0; attempt < convergeAttempts; attempt++ {
+			base := p.DeepCopy()
+			p.Spec.SourceWorkspaceRef = swsName
+			if previousSWS != "" {
+				if p.Annotations == nil {
+					p.Annotations = map[string]string{}
+				}
+				p.Annotations[pendingSourceWorkspaceGCAnnotation] = previousSWS
+			}
+			patch := client.MergeFromWithOptions(base, client.MergeFromWithOptimisticLock{})
+			perr := c.Patch(ctx, p, patch)
+			if perr == nil {
+				break
+			}
+			if !apierrors.IsConflict(perr) || attempt+1 >= convergeAttempts {
+				return sourceWorkspaceResult{}, perr
+			}
+			if gerr := c.Get(ctx, client.ObjectKeyFromObject(p), p); gerr != nil {
+				return sourceWorkspaceResult{}, gerr
+			}
+			if strings.TrimSpace(p.Spec.SourceWorkspaceRef) == swsName {
+				break
+			}
 		}
-		// Garbage-collect any unreferenced previous SourceWorkspace (not only
-		// sws-local-* prefixes).
+		// Garbage-collect the unreferenced previous SourceWorkspace using
+		// uncached APIReader and its own Repository reference.
 		if previousSWS != "" {
-			var allProjects appsv1alpha1.ProjectList
-			if listErr := c.List(ctx, &allProjects); listErr == nil && !bindings.HasOtherSourceWorkspaceUsersWithRepo(allProjects.Items, repo, previousSWS, p.Name) {
-				old := &appsv1alpha1.SourceWorkspace{}
-				old.SetName(previousSWS)
-				_ = c.Delete(ctx, old)
+			if err := r.gcPendingSourceWorkspace(ctx, c, p); err != nil {
+				return sourceWorkspaceResult{}, err
 			}
 		}
 	}
@@ -336,23 +356,104 @@ func (r *Reconciler) ensureSourceWorkspace(ctx context.Context, c client.Client,
 	}}, nil
 }
 
-func siblingPublishSettingConflict(projects []appsv1alpha1.Project, swsName, excludeName, wantPM, wantBB string) string {
+func (r *Reconciler) gcPendingSourceWorkspace(ctx context.Context, c client.Client, p *appsv1alpha1.Project) error {
+	pending := strings.TrimSpace(p.Annotations[pendingSourceWorkspaceGCAnnotation])
+	if pending == "" {
+		return nil
+	}
+	clearAnnotation := func() error {
+		patch := client.MergeFromWithOptions(p.DeepCopy(), client.MergeFromWithOptimisticLock{})
+		delete(p.Annotations, pendingSourceWorkspaceGCAnnotation)
+		return c.Patch(ctx, p, patch)
+	}
+	if strings.TrimSpace(p.Spec.SourceWorkspaceRef) == pending {
+		return clearAnnotation()
+	}
+	listReader := client.Reader(c)
+	if r.APIReader != nil {
+		listReader = r.APIReader
+	}
+	oldSW := &appsv1alpha1.SourceWorkspace{}
+	if err := listReader.Get(ctx, types.NamespacedName{Name: pending}, oldSW); err != nil {
+		if apierrors.IsNotFound(err) || kindUnavailable(err) {
+			return clearAnnotation()
+		}
+		return err
+	}
+	var oldRepo *unstructured.Unstructured
+	if repoRef := strings.TrimSpace(oldSW.Spec.RepositoryRef); repoRef != "" {
+		got := &unstructured.Unstructured{}
+		got.SetGroupVersionKind(bindings.RepositoryGVK)
+		if err := listReader.Get(ctx, types.NamespacedName{Name: repoRef}, got); err == nil {
+			oldRepo = got
+		}
+	}
+	var allProjects appsv1alpha1.ProjectList
+	if err := listReader.List(ctx, &allProjects); err != nil {
+		return err
+	}
+	if !bindings.HasOtherSourceWorkspaceUsersWithRepo(allProjects.Items, oldRepo, pending, p.Name) {
+		if err := c.Delete(ctx, oldSW); err != nil && !apierrors.IsNotFound(err) && !kindUnavailable(err) {
+			return fmt.Errorf("delete unreferenced SourceWorkspace %q: %w", pending, err)
+		}
+	}
+	return clearAnnotation()
+}
+
+func siblingPublishSettingConflict(sws *appsv1alpha1.SourceWorkspace, projects []appsv1alpha1.Project, candidate *appsv1alpha1.Project, wantPM, wantBB string) string {
+	if sws == nil || candidate == nil {
+		return ""
+	}
+	swsName := sws.Name
+	establishedPM := strings.TrimSpace(sws.Spec.PublishMode)
+	establishedBB := strings.TrimSpace(sws.Spec.BaseBranch)
 	for i := range projects {
 		other := &projects[i]
-		if other.Name == excludeName || other.DeletionTimestamp != nil || other.Spec.Repository == nil {
+		if other.Name == candidate.Name || other.DeletionTimestamp != nil || other.Spec.Repository == nil {
 			continue
 		}
 		if strings.TrimSpace(other.Spec.SourceWorkspaceRef) != swsName {
 			continue
 		}
-		if otherPM := strings.TrimSpace(other.Spec.Repository.PublishMode); wantPM != "" && otherPM != "" && otherPM != wantPM {
+		otherPM := strings.TrimSpace(other.Spec.Repository.PublishMode)
+		if wantPM != "" && otherPM != "" && otherPM != wantPM {
+			// If candidate already matches the established SourceWorkspace spec
+			// and the sibling diverges, do not disrupt the established Project.
+			if establishedPM != "" && wantPM == establishedPM && otherPM != establishedPM {
+				continue
+			}
+			// If neither matches the established spec, break ties deterministically.
+			if (establishedPM == "" || otherPM != establishedPM) && projectPrecedes(candidate, other) {
+				continue
+			}
 			return fmt.Sprintf("publishMode %q conflicts with sibling project %q (%q) on SourceWorkspace %s", wantPM, other.Name, otherPM, swsName)
 		}
-		if otherBB := strings.TrimSpace(other.Spec.Repository.BaseBranch); wantBB != "" && otherBB != "" && otherBB != wantBB {
+		otherBB := strings.TrimSpace(other.Spec.Repository.BaseBranch)
+		if wantBB != "" && otherBB != "" && otherBB != wantBB {
+			if establishedBB != "" && wantBB == establishedBB && otherBB != establishedBB {
+				continue
+			}
+			if (establishedBB == "" || otherBB != establishedBB) && projectPrecedes(candidate, other) {
+				continue
+			}
 			return fmt.Sprintf("baseBranch %q conflicts with sibling project %q (%q) on SourceWorkspace %s", wantBB, other.Name, otherBB, swsName)
 		}
 	}
 	return ""
+}
+
+func projectPrecedes(a, b *appsv1alpha1.Project) bool {
+	at, bt := a.CreationTimestamp.Time, b.CreationTimestamp.Time
+	if !at.IsZero() && !bt.IsZero() && !at.Equal(bt) {
+		return at.Before(bt)
+	}
+	if !at.IsZero() && bt.IsZero() {
+		return true
+	}
+	if at.IsZero() && !bt.IsZero() {
+		return false
+	}
+	return a.Name < b.Name
 }
 
 func (r *Reconciler) bumpSourceWorkspaceRevision(ctx context.Context, c client.Client, sws *appsv1alpha1.SourceWorkspace, targetRev int64, changedPaths []string) error {
@@ -367,11 +468,17 @@ func (r *Reconciler) bumpSourceWorkspaceRevision(ctx context.Context, c client.C
 			}
 			return err
 		}
-		if cur.Status.SourceRevision >= targetRev {
+		if cur.Status.SourceRevision >= targetRev && len(changedPaths) == 0 {
 			*sws = *cur
 			return nil
 		}
-		cur.Status.SourceRevision = targetRev
+		nextRev := targetRev
+		if len(changedPaths) > 0 && cur.Status.SourceRevision >= nextRev {
+			nextRev = cur.Status.SourceRevision + 1
+		} else if cur.Status.SourceRevision > nextRev {
+			nextRev = cur.Status.SourceRevision
+		}
+		cur.Status.SourceRevision = nextRev
 		if len(changedPaths) > 0 {
 			cur.Status.LastChangedPaths = changedPaths
 			merged := append([]string(nil), cur.Status.UncommittedPaths...)

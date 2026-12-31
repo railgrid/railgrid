@@ -44,6 +44,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/klog/v2"
 	ctrlclient "sigs.k8s.io/controller-runtime/pkg/client"
 
 	appsv1alpha1 "github.com/railgrid/railgrid/pkg/addons/apps/apis/v1alpha1"
@@ -179,7 +180,11 @@ func (l *Ledger) Update(ctx context.Context, scope workspace.Scope, mutate func(
 		err = l.projects.PatchStatus(ctx, scope.ProjectName, patch)
 		if err == nil {
 			if merr := l.mirrorSourceWorkspace(ctx, scope, current, next); merr != nil {
-				return next, merr
+				// Project.status.workspace is already committed. Returning an
+				// error here would skip tagLocalTree and permanently wedge
+				// tree-revision.json with stale 409 conflicts.
+				klog.FromContext(ctx).Error(merr, "mirror SourceWorkspace status after ledger commit (non-fatal)",
+					"project", scope.ProjectName, "sourceWorkspace", scope.SourceWorkspaceName)
 			}
 			return next, nil
 		}
@@ -553,6 +558,9 @@ const (
 	// MaxSourceWorkspaceUncommittedPaths mirrors the CRD MaxItems on
 	// SourceWorkspace.status.uncommittedPaths and lastChangedPaths.
 	MaxSourceWorkspaceUncommittedPaths = 4096
+	// MaxSourceWorkspaceSourceDeletions mirrors the CRD MaxItems on
+	// SourceWorkspace.status.sourceDeletions.
+	MaxSourceWorkspaceSourceDeletions = 1024
 )
 
 func (l *Ledger) overlaySourceWorkspaceRevision(ctx context.Context, scope workspace.Scope, record *workspace.LedgerRecord) {
@@ -592,6 +600,32 @@ func (l *Ledger) overlaySourceWorkspaceRevision(ctx context.Context, scope works
 			SourceRevision: record.SourceRevision,
 		}
 	}
+	// Merge shared SourceDeletions from sibling Projects so ReadClosureDelta
+	// observes untracked deletions on shared includePaths.
+	if len(sw.Status.SourceDeletions) > 0 {
+		type delKey struct {
+			path string
+			rev  uint64
+		}
+		seen := make(map[delKey]struct{}, len(record.SourceDeletions))
+		for _, d := range record.SourceDeletions {
+			seen[delKey{d.Path, d.Revision}] = struct{}{}
+		}
+		for _, d := range sw.Status.SourceDeletions {
+			if d.Path == "" || d.SourceRevision <= 0 {
+				continue
+			}
+			k := delKey{d.Path, uint64(d.SourceRevision)}
+			if _, ok := seen[k]; ok {
+				continue
+			}
+			seen[k] = struct{}{}
+			record.SourceDeletions = append(record.SourceDeletions, workspace.SourceDeletion{
+				Path:     d.Path,
+				Revision: uint64(d.SourceRevision),
+			})
+		}
+	}
 }
 
 func (l *Ledger) mirrorSourceWorkspace(ctx context.Context, scope workspace.Scope, current, next workspace.LedgerRecord) error {
@@ -603,9 +637,18 @@ func (l *Ledger) mirrorSourceWorkspace(ctx context.Context, scope workspace.Scop
 	if !ok {
 		return nil
 	}
-	changedPaths := mutationChangedPaths(current, next)
 	revAdvanced := next.SourceRevision > current.SourceRevision
-	if len(changedPaths) == 0 && !revAdvanced {
+	// beginSourceMutation reserves a revision with a new non-empty SourceMutationID
+	// before changing bytes on disk; defer mirroring uncommitted/changed/deleted
+	// paths until completion so failed mutations never leak dirty paths.
+	isReservation := revAdvanced && next.SourceMutationID != "" && next.SourceMutationID != current.SourceMutationID
+	var changedPaths []string
+	var newDeletions []workspace.SourceDeletion
+	if !isReservation {
+		changedPaths = mutationChangedPaths(current, next)
+		newDeletions = mutationNewDeletions(current, next)
+	}
+	if len(changedPaths) == 0 && len(newDeletions) == 0 && !revAdvanced {
 		return nil
 	}
 	swUID := strings.TrimSpace(scope.SourceWorkspaceUID)
@@ -621,16 +664,12 @@ func (l *Ledger) mirrorSourceWorkspace(ctx context.Context, scope workspace.Scop
 		if swUID != "" && string(sw.UID) != swUID {
 			return nil
 		}
+		// Never bump sw.Status.SourceRevision past next.SourceRevision: bumping
+		// by +1 on a concurrent sibling write causes completeSourceMutationMarking
+		// to overlay a higher revision and fail ErrSourceRevisionConflict after
+		// disk mutation, permanently wedging tree-revision.json.
 		nextRev := sw.Status.SourceRevision
-		if revAdvanced {
-			// Ensure concurrent sibling writes that both read the same prior
-			// revision still produce strictly monotonic revisions on SourceWorkspace.
-			candidate := sw.Status.SourceRevision + 1
-			if int64(next.SourceRevision) > candidate {
-				candidate = int64(next.SourceRevision)
-			}
-			nextRev = candidate
-		} else if int64(next.SourceRevision) > nextRev {
+		if int64(next.SourceRevision) > nextRev {
 			nextRev = int64(next.SourceRevision)
 		}
 		now := metav1.NewTime(l.clock())
@@ -660,6 +699,10 @@ func (l *Ledger) mirrorSourceWorkspace(ctx context.Context, scope workspace.Scop
 			statusPatch["lastChangedPaths"] = changedPaths
 			statusPatch["uncommittedPaths"] = nullIfEmpty(uncommitted)
 		}
+		if len(newDeletions) > 0 {
+			mergedDels := mergeSourceDeletions(sw.Status.SourceDeletions, newDeletions)
+			statusPatch["sourceDeletions"] = nullIfEmpty(mergedDels)
+		}
 		patch, err := json.Marshal(map[string]any{
 			"metadata": map[string]any{"resourceVersion": sw.ResourceVersion},
 			"status":   statusPatch,
@@ -679,6 +722,55 @@ func (l *Ledger) mirrorSourceWorkspace(ctx context.Context, scope workspace.Scop
 	return fmt.Errorf("mirror SourceWorkspace %s status: gave up after %d conflicting attempts: %w", swName, updateAttempts, lastConflict)
 }
 
+func mutationNewDeletions(current, next workspace.LedgerRecord) []workspace.SourceDeletion {
+	type delKey struct {
+		path string
+		rev  uint64
+	}
+	prev := make(map[delKey]struct{}, len(current.SourceDeletions))
+	for _, d := range current.SourceDeletions {
+		prev[delKey{d.Path, d.Revision}] = struct{}{}
+	}
+	var out []workspace.SourceDeletion
+	for _, d := range next.SourceDeletions {
+		if strings.TrimSpace(d.Path) == "" || d.Revision == 0 {
+			continue
+		}
+		if _, ok := prev[delKey{d.Path, d.Revision}]; !ok {
+			out = append(out, d)
+		}
+	}
+	return out
+}
+
+func mergeSourceDeletions(existing []appsv1alpha1.ProjectSourceDeletion, added []workspace.SourceDeletion) []appsv1alpha1.ProjectSourceDeletion {
+	byPath := make(map[string]int64, len(existing)+len(added))
+	for _, d := range existing {
+		if p := strings.TrimSpace(d.Path); p != "" && d.SourceRevision > byPath[p] {
+			byPath[p] = d.SourceRevision
+		}
+	}
+	for _, d := range added {
+		if p := strings.TrimSpace(d.Path); p != "" && int64(d.Revision) > byPath[p] {
+			byPath[p] = int64(d.Revision)
+		}
+	}
+	out := make([]appsv1alpha1.ProjectSourceDeletion, 0, len(byPath))
+	for p, rev := range byPath {
+		out = append(out, appsv1alpha1.ProjectSourceDeletion{Path: p, SourceRevision: rev})
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].SourceRevision != out[j].SourceRevision {
+			return out[i].SourceRevision < out[j].SourceRevision
+		}
+		return out[i].Path < out[j].Path
+	})
+	if len(out) > MaxSourceWorkspaceSourceDeletions {
+		out = out[len(out)-MaxSourceWorkspaceSourceDeletions:]
+	}
+	return out
+}
+
 func mutationChangedPaths(current, next workspace.LedgerRecord) []string {
 	seen := map[string]struct{}{}
 	add := func(p string) {
@@ -687,16 +779,14 @@ func mutationChangedPaths(current, next workspace.LedgerRecord) []string {
 			seen[p] = struct{}{}
 		}
 	}
-	if next.SourceRevision > current.SourceRevision {
-		for _, attr := range next.SourcePathAttributions {
-			if attr.SourceRevision == next.SourceRevision {
-				add(attr.Path)
-			}
+	for _, attr := range next.SourcePathAttributions {
+		if attr.SourceRevision == next.SourceRevision {
+			add(attr.Path)
 		}
-		for _, del := range next.SourceDeletions {
-			if del.Revision == next.SourceRevision {
-				add(del.Path)
-			}
+	}
+	for _, del := range next.SourceDeletions {
+		if del.Revision == next.SourceRevision {
+			add(del.Path)
 		}
 	}
 	prevDirty := make(map[string]struct{}, len(current.UncommittedPaths))

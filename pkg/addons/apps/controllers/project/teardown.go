@@ -87,16 +87,9 @@ func (r *Reconciler) finalizeWithReader(ctx context.Context, c client.Client, ap
 
 // settleSourceWorkspace deletes p's SourceWorkspace only when no other
 // non-deleting Project references it (checked against the uncached APIReader
-// when available to avoid informer-cache TOCTOU races).
+// when available to avoid informer-cache TOCTOU races). Also handles early
+// deletion before p.Spec.SourceWorkspaceRef was patched.
 func settleSourceWorkspace(ctx context.Context, c client.Client, listReader client.Reader, p *appsv1alpha1.Project) error {
-	swsName := strings.TrimSpace(p.Spec.SourceWorkspaceRef)
-	if swsName == "" {
-		return nil
-	}
-	var projects appsv1alpha1.ProjectList
-	if err := listReader.List(ctx, &projects); err != nil {
-		return fmt.Errorf("listing Projects for SourceWorkspace %q teardown: %w", swsName, err)
-	}
 	var repo *unstructured.Unstructured
 	if p.Spec.Repository != nil && strings.TrimSpace(p.Spec.Repository.RepositoryRef) != "" {
 		got := &unstructured.Unstructured{}
@@ -104,6 +97,17 @@ func settleSourceWorkspace(ctx context.Context, c client.Client, listReader clie
 		if err := listReader.Get(ctx, types.NamespacedName{Name: strings.TrimSpace(p.Spec.Repository.RepositoryRef)}, got); err == nil {
 			repo = got
 		}
+	}
+	swsName := strings.TrimSpace(p.Spec.SourceWorkspaceRef)
+	if swsName == "" {
+		swsName = bindings.EffectiveSourceWorkspaceName(p, repo)
+	}
+	if swsName == "" {
+		return nil
+	}
+	var projects appsv1alpha1.ProjectList
+	if err := listReader.List(ctx, &projects); err != nil {
+		return fmt.Errorf("listing Projects for SourceWorkspace %q teardown: %w", swsName, err)
 	}
 	if bindings.HasOtherSourceWorkspaceUsersWithRepo(projects.Items, repo, swsName, p.Name) {
 		klog.FromContext(ctx).Info("Keeping shared SourceWorkspace; sibling Projects still reference it", "sourceWorkspace", swsName, "deletingProject", p.Name)
