@@ -109,8 +109,9 @@ function onSessionExpired() {
     resetSessionExpired()
     return
   }
-  if (route.name === 'login' || route.name === 'auth-callback') {
+  if (route.name === 'login' || route.name === 'auth-callback' || route.name === 'join-invite') {
     auth.logout()
+    resetSessionExpired()
     return
   }
   const destination = validPortalNext(routeContext.destination) ?? validPortalNext(route.fullPath)

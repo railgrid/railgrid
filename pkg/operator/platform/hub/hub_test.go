@@ -1415,3 +1415,108 @@ func TestHubTelemetryFlags(t *testing.T) {
 		}
 	}
 }
+
+func TestHubNotificationWebhookFlagsAndSecretHash(t *testing.T) {
+	ref := operatorv1alpha1.SecretKeyReference{Name: "notify-secret", Key: "secret"}
+	p := newPlatform(embedded())
+	p.Spec.Hub = &operatorv1alpha1.PlatformHub{
+		Notifications: &operatorv1alpha1.PlatformNotifications{
+			WebhookURL: "https://notify.example.com/hooks/railgrid",
+			SecretRef:  ref,
+		},
+	}
+
+	got := args(p, inputs{embedded: true, notificationSecret: &ref, notificationSecretHash: "abc123"})
+	for _, want := range []string{
+		"--notification-webhook-url=https://notify.example.com/hooks/railgrid",
+		"--notification-webhook-secret-file=" + notificationSecretMount + "/" + notificationSecretFile,
+	} {
+		if !slices.Contains(got, want) {
+			t.Errorf("args missing %q; got %v", want, got)
+		}
+	}
+
+	tpl := podTemplate(p, inputs{embedded: true, notificationSecret: &ref, notificationSecretHash: "abc123"}, nil, corev1.PodTemplateSpec{})
+	if tpl.Annotations[annotationNotificationSecretHash] != "abc123" {
+		t.Errorf("annotation %s = %q, want abc123", annotationNotificationSecretHash, tpl.Annotations[annotationNotificationSecretHash])
+	}
+	var mounted bool
+	for _, v := range tpl.Spec.Volumes {
+		if v.Name == notificationSecretVolume {
+			mounted = true
+		}
+	}
+	if !mounted {
+		t.Errorf("expected volume %q to be mounted", notificationSecretVolume)
+	}
+}
+
+func TestNotificationWebhookReconcileLifecycle(t *testing.T) {
+	ref := operatorv1alpha1.SecretKeyReference{Name: "notify-secret", Key: "secret"}
+	newNotifyPlatform := func(url string) *operatorv1alpha1.Platform {
+		p := newPlatform(operatorKCP())
+		p.Spec.Hub = &operatorv1alpha1.PlatformHub{
+			Notifications: &operatorv1alpha1.PlatformNotifications{
+				WebhookURL: url,
+				SecretRef:  ref,
+			},
+		}
+		return p
+	}
+	notifySecret := func(val string) *corev1.Secret {
+		return &corev1.Secret{
+			ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: ref.Name},
+			Data:       map[string][]byte{ref.Key: []byte(val)},
+		}
+	}
+
+	// Invalid webhook URL -> ReasonInvalidNotificationWebhook.
+	hBad := newHarness(t, adminSecret("a kubeconfig"), notifySecret("whsec_1"))
+	if res := hBad.reconcile(newNotifyPlatform("https://:8080/hook")); res.Ready || res.Reason != ReasonInvalidNotificationWebhook {
+		t.Fatalf("invalid url result = %+v, want %s", res, ReasonInvalidNotificationWebhook)
+	}
+
+	// Missing secret -> ReasonNotificationSecretNotFound.
+	hMissing := newHarness(t, adminSecret("a kubeconfig"))
+	p := newNotifyPlatform("https://notify.example.com/hook")
+	if res := hMissing.reconcile(p); res.Ready || res.Reason != ReasonNotificationSecretNotFound {
+		t.Fatalf("missing secret result = %+v, want %s", res, ReasonNotificationSecretNotFound)
+	}
+
+	// Whitespace-only secret -> ReasonNotificationSecretNotFound.
+	hBlank := newHarness(t, adminSecret("a kubeconfig"), notifySecret("  \n\t "))
+	if res := hBlank.reconcile(p); res.Ready || res.Reason != ReasonNotificationSecretNotFound {
+		t.Fatalf("blank secret result = %+v, want %s", res, ReasonNotificationSecretNotFound)
+	}
+
+	// Valid secret sets hash, mounts volume, and adds flags; rotating secret changes hash; removing clears all.
+	h := newHarness(t, adminSecret("a kubeconfig"), notifySecret("whsec_1"))
+	h.reconcile(p)
+	d1 := h.deployment()
+	hash1 := d1.Spec.Template.Annotations[annotationNotificationSecretHash]
+	if hash1 == "" {
+		t.Fatal("expected notification secret hash annotation")
+	}
+
+	s := notifySecret("whsec_2")
+	if err := h.client.Update(t.Context(), s); err != nil {
+		t.Fatal(err)
+	}
+	h.reconcile(p)
+	hash2 := h.deployment().Spec.Template.Annotations[annotationNotificationSecretHash]
+	if hash2 == "" || hash2 == hash1 {
+		t.Fatalf("expected rotated hash != %q, got %q", hash1, hash2)
+	}
+
+	p.Spec.Hub.Notifications = nil
+	h.reconcile(p)
+	d3 := h.deployment()
+	if _, ok := d3.Spec.Template.Annotations[annotationNotificationSecretHash]; ok {
+		t.Error("expected notification secret hash annotation to be removed")
+	}
+	for _, arg := range d3.Spec.Template.Spec.Containers[0].Args {
+		if strings.HasPrefix(arg, "--notification-webhook-") {
+			t.Errorf("unexpected leftover notification arg: %q", arg)
+		}
+	}
+}

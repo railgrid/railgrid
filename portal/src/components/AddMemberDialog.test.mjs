@@ -1,7 +1,10 @@
 import assert from 'node:assert/strict'
+import fs from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import test from 'node:test'
+import { runInNewContext } from 'node:vm'
+import ts from 'typescript'
 import { createServer } from 'vite'
 import vue from '@vitejs/plugin-vue'
 import { createSSRApp } from 'vue'
@@ -123,4 +126,83 @@ test('AddMemberDialog never shows the non-admin hint to an org admin without rev
   })
   assert.doesNotMatch(html, /Review plans/)
   assert.doesNotMatch(html, /An organization admin can move/)
+})
+
+test('AddMemberDialog shows optional workspace checkboxes only for organization member role', async () => {
+  const workspaces = [
+    { uuid: 'ws-1', orgUUID: 'org-a', displayName: 'staging', type: 'Team', role: 'admin' },
+    { uuid: 'ws-2', orgUUID: 'org-a', displayName: 'prod', type: 'Team', role: 'member' },
+    { uuid: 'ws-3', orgUUID: 'org-a', displayName: 'addon-ws', type: 'Addon', role: 'admin' },
+  ]
+  const orgHtml = await renderDialog({ scope: 'organization', workspaces })
+  assert.match(orgHtml, /Workspaces/)
+  assert.match(orgHtml, /staging/)
+  assert.doesNotMatch(orgHtml, /prod/)
+  assert.doesNotMatch(orgHtml, /addon-ws/)
+  assert.doesNotMatch(orgHtml, /checked/)
+
+  const wsHtml = await renderDialog({ scope: 'workspace', workspaces })
+  assert.doesNotMatch(wsHtml, /<fieldset/)
+})
+
+test('AddMemberDialog submit filters selected workspaces to currently eligible workspaces and distinguishes pending vs active members', async () => {
+  const source = fs.readFileSync(new URL('./AddMemberDialog.vue', import.meta.url), 'utf8')
+  const script = source.match(/<script setup lang="ts">([\s\S]*?)<\/script>/)[1]
+  const parsed = ts.createSourceFile('AddMemberDialog.ts', script, ts.ScriptTarget.Latest, true)
+
+  const submitDecl = parsed.statements.find((node) => ts.isFunctionDeclaration(node) && node.name?.text === 'submit')
+  assert.ok(submitDecl, 'submit exists in AddMemberDialog.vue')
+  const submitCode = ts.transpileModule(submitDecl.getText(parsed), {
+    compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None },
+  }).outputText
+
+  const addCalls = []
+  const submit = runInNewContext(`${submitCode}\nsubmit`, {
+    trimmedUser: { value: 'new@example.com' },
+    alreadyMember: { value: false },
+    busy: { value: false },
+    submittingAsInvite: { value: false },
+    isInviteAction: { value: true },
+    disposed: false,
+    suggestionsOpen: { value: true },
+    error: { value: '' },
+    props: {
+      scope: 'organization',
+      add: async (user, role, options) => { addCalls.push({ user, role, options: JSON.parse(JSON.stringify(options)) }); return true },
+      errorMessage: null,
+    },
+    newRole: { value: 'member' },
+    isEmailInput: { value: true },
+    eligibleWorkspaces: { value: [{ uuid: 'ws-1' }] },
+    selectedWorkspaces: { value: ['ws-1', 'ws-removed'] },
+    nextTick: async () => {},
+    close: () => {},
+  })
+  await submit()
+  assert.deepEqual(addCalls, [
+    { user: 'new@example.com', role: 'member', options: { invite: true, workspaces: ['ws-1'] } },
+  ])
+
+  const helpDecl = parsed.statements.find((node) =>
+    ts.isVariableStatement(node) &&
+    node.declarationList.declarations.some((d) => ts.isIdentifier(d.name) && d.name.text === 'userHelpText'))
+  assert.ok(helpDecl, 'userHelpText exists in AddMemberDialog.vue')
+  const helpCode = ts.transpileModule(helpDecl.getText(parsed), {
+    compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None },
+  }).outputText
+
+  const evalHelp = (ctx) => runInNewContext(`${helpCode}\nuserHelpText`, {
+    computed: (fn) => fn(),
+    props: { scope: 'organization' },
+    matchedActiveSuggestion: { value: null },
+    matchedPendingSuggestion: { value: null },
+    isConfirmedNewInvite: { value: false },
+    isEmailInput: { value: true },
+    ...ctx,
+  })
+  assert.equal(evalHelp({ matchingMember: { value: { pending: true } } }), 'Already invited to this organization.')
+  assert.equal(evalHelp({ matchingMember: { value: { pending: false } } }), 'Already a member of this organization.')
+  assert.equal(evalHelp({ matchingMember: { value: null }, matchedPendingSuggestion: { value: { pending: true } } }), "Already invited to Railgrid — we'll grant access here and activate it on first SSO sign-in.")
+  assert.equal(evalHelp({ matchingMember: { value: null }, matchedActiveSuggestion: { value: { user: 'u1' } } }), 'Existing account — will be added immediately.')
+  assert.equal(evalHelp({ matchingMember: { value: null }, isConfirmedNewInvite: { value: true } }), "No account yet — we'll reserve their spot and activate access on first SSO sign-in.")
 })

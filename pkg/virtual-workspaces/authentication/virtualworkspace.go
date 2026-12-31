@@ -49,11 +49,12 @@ import (
 
 // The authentication virtual workspace's routes on kcp's address.
 const (
-	PathPrefix     = "/services/authentication"
-	PathConfig     = PathPrefix + "/config"
-	PathAuthorize  = PathPrefix + "/oidc/authorize"
-	PathCallback   = PathPrefix + "/oidc/callback"
-	PathTokenLogin = PathPrefix + "/token-login"
+	PathPrefix       = "/services/authentication"
+	PathConfig       = PathPrefix + "/config"
+	PathAuthorize    = PathPrefix + "/oidc/authorize"
+	PathCallback     = PathPrefix + "/oidc/callback"
+	PathTokenLogin   = PathPrefix + "/token-login"
+	PathInviteLookup = PathPrefix + "/invites/lookup"
 
 	PathDeviceStart     = PathPrefix + "/device/start"
 	PathDeviceVerify    = PathPrefix + "/device"
@@ -91,13 +92,19 @@ type Options struct {
 	Apps *AppAccess
 	// Telemetry records hub-confirmed sign-up events; nil records nothing.
 	Telemetry telemetry.Recorder
+	// InviteKey verifies stateless /join/<token> invite tokens on PathInviteLookup.
+	InviteKey func(context.Context) ([]byte, error)
+	// InviteEmailDelivery advertises whether the hub's outbound notification
+	// webhook is enabled for member.invited emails.
+	InviteEmailDelivery bool
 }
 
 // VirtualWorkspace serves the authentication routes.
 type VirtualWorkspace struct {
-	opts       Options
-	oidc       *Handler // nil without an identity provider
-	tokenLogin *TokenLogin
+	opts         Options
+	oidc         *Handler // nil without an identity provider
+	tokenLogin   *TokenLogin
+	inviteLookup *inviteLookupHandler
 }
 
 // Name is the virtual workspace's name in the root API server.
@@ -130,6 +137,9 @@ func New(ctx context.Context, opts Options, users tenancyclient.TenantsV1alpha1I
 	vw.tokenLogin = NewTokenLogin(users, opts.StaticTokens, opts.APIURL, opts.DevMode)
 	vw.tokenLogin.SetTrustedProxies(opts.TrustedProxies)
 	vw.tokenLogin.SetTelemetry(opts.Telemetry)
+	if opts.InviteKey != nil {
+		vw.inviteLookup = newInviteLookupHandler(users, opts.InviteKey, opts.TrustedProxies)
+	}
 	return vw, nil
 }
 
@@ -155,6 +165,9 @@ func (vw *VirtualWorkspace) NamedVirtualWorkspace() rootapiserver.NamedVirtualWo
 		vw.opts.Apps.RegisterRoutes(router)
 		logger.Info("App access enabled")
 	}
+	if vw.inviteLookup != nil {
+		router.Handle(PathInviteLookup, vw.inviteLookup).Methods(http.MethodPost)
+	}
 	return builder.Handler(Name, PathPrefix, router, builder.AllowAll)
 }
 
@@ -163,19 +176,21 @@ func (vw *VirtualWorkspace) NamedVirtualWorkspace() rootapiserver.NamedVirtualWo
 // refresh its ID token against it directly, and kcp's public address, the
 // one this is served on.
 type Config struct {
-	OIDC        bool   `json:"oidc"`
-	DeviceLogin bool   `json:"deviceLogin,omitempty"`
-	TokenLogin  bool   `json:"tokenLogin"`
-	IssuerURL   string `json:"issuerUrl,omitempty"`
-	ClientID    string `json:"clientId,omitempty"`
-	APIURL      string `json:"apiUrl,omitempty"`
+	OIDC                bool   `json:"oidc"`
+	DeviceLogin         bool   `json:"deviceLogin,omitempty"`
+	TokenLogin          bool   `json:"tokenLogin"`
+	InviteEmailDelivery bool   `json:"inviteEmailDelivery,omitempty"`
+	IssuerURL           string `json:"issuerUrl,omitempty"`
+	ClientID            string `json:"clientId,omitempty"`
+	APIURL              string `json:"apiUrl,omitempty"`
 }
 
 func (vw *VirtualWorkspace) handleConfig(w http.ResponseWriter, _ *http.Request) {
 	config := Config{
-		OIDC:       vw.oidc != nil,
-		TokenLogin: vw.tokenLoginEnabled(),
-		APIURL:     strings.TrimRight(vw.opts.APIURL, "/"),
+		OIDC:                vw.oidc != nil,
+		TokenLogin:          vw.tokenLoginEnabled(),
+		InviteEmailDelivery: vw.opts.InviteEmailDelivery,
+		APIURL:              strings.TrimRight(vw.opts.APIURL, "/"),
 	}
 	if vw.oidc != nil {
 		config.DeviceLogin = vw.oidc.deviceLoginEnabled()

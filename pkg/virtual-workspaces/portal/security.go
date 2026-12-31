@@ -27,7 +27,8 @@ const shareDataCSP = "default-src 'none'; frame-ancestors 'none'"
 
 func isPublicSharePath(rawPath string) bool {
 	cleanedPath := strings.ToLower(path.Clean("/" + rawPath))
-	return cleanedPath == "/s" || strings.HasPrefix(cleanedPath, "/s/")
+	return cleanedPath == "/s" || strings.HasPrefix(cleanedPath, "/s/") ||
+		cleanedPath == "/join" || strings.HasPrefix(cleanedPath, "/join/")
 }
 
 func isShareTokenAddonRequest(r *http.Request) bool {

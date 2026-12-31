@@ -25,6 +25,7 @@ import (
 	"sync"
 	"time"
 
+	"golang.org/x/sync/singleflight"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -171,60 +172,118 @@ func (b *Bootstrapper) SetAddonUIApproval(ctx context.Context, orgUUID, wsUUID, 
 	return nil
 }
 
-// EnsureAddonUIKey creates the key of the addresses of organizations' add-on
-// scripts if it is not there. Every replica calls it at startup; the first
-// create wins.
-func (b *Bootstrapper) EnsureAddonUIKey(ctx context.Context) error {
-	client, err := kubernetes.NewForConfig(b.ControllersConfig())
-	if err != nil {
-		return err
-	}
+// ensureSymmetricKeySecret creates a 32-byte random Secret in HubSystemNamespace
+// if it does not exist. Concurrent creators race safely; the first create wins.
+func ensureSymmetricKeySecret(ctx context.Context, client kubernetes.Interface, secretName, field, label string) error {
 	secrets := client.CoreV1().Secrets(HubSystemNamespace)
-	if _, err := secrets.Get(ctx, AddonUIKeySecret, metav1.GetOptions{}); !apierrors.IsNotFound(err) {
+	if _, err := secrets.Get(ctx, secretName, metav1.GetOptions{}); !apierrors.IsNotFound(err) {
 		return err
 	}
 	key := make([]byte, 32)
 	if _, err := rand.Read(key); err != nil {
 		return err
 	}
-	_, err = secrets.Create(ctx, &corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{Name: AddonUIKeySecret, Namespace: HubSystemNamespace},
+	_, err := secrets.Create(ctx, &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{Name: secretName, Namespace: HubSystemNamespace},
 		Type:       corev1.SecretTypeOpaque,
-		Data:       map[string][]byte{addonUIKeyField: key},
+		Data:       map[string][]byte{field: key},
 	}, metav1.CreateOptions{})
 	if err != nil && !apierrors.IsAlreadyExists(err) {
-		return fmt.Errorf("creating the add-on UI key: %w", err)
+		return fmt.Errorf("creating the %s: %w", label, err)
 	}
 	return nil
 }
 
-// addonUIKey is the last read of the key, reused for addonUIKeyTTL.
-type addonUIKey struct {
+// readSymmetricKeySecret reads a 32+-byte signing key from a Secret in HubSystemNamespace.
+func readSymmetricKeySecret(ctx context.Context, client kubernetes.Interface, secretName, field, label string) ([]byte, error) {
+	secret, err := client.CoreV1().Secrets(HubSystemNamespace).Get(ctx, secretName, metav1.GetOptions{})
+	if err != nil {
+		return nil, fmt.Errorf("reading the %s: %w", label, err)
+	}
+	key := secret.Data[field]
+	if len(key) < 32 {
+		return nil, fmt.Errorf("the %s is malformed", label)
+	}
+	return key, nil
+}
+
+func (b *Bootstrapper) ensureKeySecret(ctx context.Context, secretName, field, label string) error {
+	client, err := kubernetes.NewForConfig(b.ControllersConfig())
+	if err != nil {
+		return err
+	}
+	return ensureSymmetricKeySecret(ctx, client, secretName, field, label)
+}
+
+func (b *Bootstrapper) cachedKeySecret(ctx context.Context, cache *cachedKey, ttl time.Duration, secretName, field, label string) ([]byte, error) {
+	return cache.get(ctx, ttl, func(loadCtx context.Context) ([]byte, error) {
+		client, err := kubernetes.NewForConfig(b.ControllersConfig())
+		if err != nil {
+			return nil, err
+		}
+		return readSymmetricKeySecret(loadCtx, client, secretName, field, label)
+	})
+}
+
+// EnsureAddonUIKey creates the key of the addresses of organizations' add-on
+// scripts if it is not there. Every replica calls it at startup; the first
+// create wins.
+func (b *Bootstrapper) EnsureAddonUIKey(ctx context.Context) error {
+	return b.ensureKeySecret(ctx, AddonUIKeySecret, addonUIKeyField, "add-on UI key")
+}
+
+// cachedKey caches a hub signing secret key with singleflight refresh so the
+// mutex is never held across kcp RPCs and a canceled caller never poisons
+// concurrent waiters.
+type cachedKey struct {
 	mu   sync.Mutex
 	key  []byte
 	read time.Time
+	sf   singleflight.Group
+}
+
+func (c *cachedKey) get(ctx context.Context, ttl time.Duration, load func(context.Context) ([]byte, error)) ([]byte, error) {
+	c.mu.Lock()
+	if c.key != nil && time.Since(c.read) < ttl {
+		key := c.key
+		c.mu.Unlock()
+		return key, nil
+	}
+	c.mu.Unlock()
+
+	ch := c.sf.DoChan("key", func() (any, error) {
+		c.mu.Lock()
+		if c.key != nil && time.Since(c.read) < ttl {
+			key := c.key
+			c.mu.Unlock()
+			return key, nil
+		}
+		c.mu.Unlock()
+
+		loadCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
+		defer cancel()
+		key, err := load(loadCtx)
+		if err != nil {
+			return nil, err
+		}
+		c.mu.Lock()
+		c.key, c.read = key, time.Now()
+		c.mu.Unlock()
+		return key, nil
+	})
+	select {
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case res := <-ch:
+		if res.Err != nil {
+			return nil, res.Err
+		}
+		return res.Val.([]byte), nil
+	}
 }
 
 // AddonUIKey returns the key the addresses of organizations' add-on scripts
 // are signed with.
 func (b *Bootstrapper) AddonUIKey(ctx context.Context) ([]byte, error) {
-	b.uiKey.mu.Lock()
-	defer b.uiKey.mu.Unlock()
-	if b.uiKey.key != nil && time.Since(b.uiKey.read) < addonUIKeyTTL {
-		return b.uiKey.key, nil
-	}
-	client, err := kubernetes.NewForConfig(b.ControllersConfig())
-	if err != nil {
-		return nil, err
-	}
-	secret, err := client.CoreV1().Secrets(HubSystemNamespace).Get(ctx, AddonUIKeySecret, metav1.GetOptions{})
-	if err != nil {
-		return nil, fmt.Errorf("reading the add-on UI key: %w", err)
-	}
-	key := secret.Data[addonUIKeyField]
-	if len(key) < 32 {
-		return nil, fmt.Errorf("the add-on UI key is malformed")
-	}
-	b.uiKey.key, b.uiKey.read = key, time.Now()
-	return key, nil
+	return b.cachedKeySecret(ctx, &b.uiKey, addonUIKeyTTL, AddonUIKeySecret, addonUIKeyField, "add-on UI key")
 }

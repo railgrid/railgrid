@@ -34,7 +34,10 @@ import {
   createWorkspaceRequest,
   listRows,
   memberRow,
+  membershipInviteRequest,
+  membershipInviteURL,
   membershipsURL,
+  type MembershipInviteResult,
   organizationBillingURL,
   organizationRow,
   organizationsURL,
@@ -165,8 +168,17 @@ export interface MemberRow {
   userDisplayName?: string
   // What the roster search also matches for accounts without an email.
   rbacIdentity?: string
+  // True when an email invitation has not been adopted by a first SSO sign-in yet.
+  pending?: boolean
   orgUUID: string
   workspaceUUID?: string
+}
+
+export interface AddMemberOptions {
+  // When true, an email without an existing account creates a pending invite.
+  invite?: boolean
+  // When false, suppresses automatic member.invited webhook dispatch.
+  notify?: boolean
 }
 
 export interface ListReadStatus {
@@ -1268,10 +1280,26 @@ export const useTenantStore = defineStore('tenant', () => {
     }
   }
 
-  async function addOrgMember(targetOrgUUID: string, user: string, role: 'admin' | 'member'): Promise<boolean> {
+  async function addMember(
+    targetOrgUUID: string,
+    wsUUID: string | undefined,
+    user: string,
+    role: 'admin' | 'member',
+    options?: AddMemberOptions,
+  ): Promise<MemberRow | null> {
     const selectionRevisionAtStart = selectionRevision
     if (targetOrgUUID === orgUUID.value) lastPlanLimitMeter.value = ''
-    const resp = await authFetch(membershipsURL(targetOrgUUID), addMemberRequest(user, role))
+    let resp: Response
+    try {
+      resp = await authFetch(membershipsURL(targetOrgUUID, wsUUID), addMemberRequest(user, role, options))
+    } catch (error) {
+      publishTargetError(
+        targetOrgUUID,
+        `failed to add member: ${error instanceof Error ? error.message : 'network error'}`,
+        selectionRevisionAtStart,
+      )
+      return null
+    }
     if (!resp.ok) {
       const limit = await planLimitMeter(resp)
       const msg = await statusMessage(resp)
@@ -1279,9 +1307,19 @@ export const useTenantStore = defineStore('tenant', () => {
         ? msg
         : (msg ? `failed to add member: ${msg}` : `failed to add member: ${resp.status}`)
       publishTargetError(targetOrgUUID, message, selectionRevisionAtStart, limit)
-      return false
+      return null
     }
-    return true
+    const body = await resp.json().catch(() => ({}))
+    return memberRow(body, targetOrgUUID, wsUUID)
+  }
+
+  async function addOrgMember(
+    targetOrgUUID: string,
+    user: string,
+    role: 'admin' | 'member',
+    options?: AddMemberOptions,
+  ): Promise<MemberRow | null> {
+    return addMember(targetOrgUUID, undefined, user, role, options)
   }
 
   async function patchOrgMemberRole(targetOrgUUID: string, user: string, role: 'admin' | 'member'): Promise<boolean> {
@@ -1337,20 +1375,61 @@ export const useTenantStore = defineStore('tenant', () => {
     wsUUID: string,
     user: string,
     role: 'admin' | 'member',
-  ): Promise<boolean> {
+    options?: AddMemberOptions,
+  ): Promise<MemberRow | null> {
+    return addMember(targetOrgUUID, wsUUID, user, role, options)
+  }
+
+  async function mintInvite(
+    targetOrgUUID: string,
+    wsUUID: string | undefined,
+    user: string,
+    options?: { notify?: boolean; resend?: boolean; workspace?: string },
+  ): Promise<MembershipInviteResult | null> {
     const selectionRevisionAtStart = selectionRevision
-    if (targetOrgUUID === orgUUID.value) lastPlanLimitMeter.value = ''
-    const resp = await authFetch(membershipsURL(targetOrgUUID, wsUUID), addMemberRequest(user, role))
-    if (!resp.ok) {
-      const limit = await planLimitMeter(resp)
-      const msg = await statusMessage(resp)
-      const message = limit && msg
-        ? msg
-        : (msg ? `failed to add member: ${msg}` : `failed to add member: ${resp.status}`)
-      publishTargetError(targetOrgUUID, message, selectionRevisionAtStart, limit)
-      return false
+    let resp: Response
+    try {
+      resp = await authFetch(membershipInviteURL(targetOrgUUID, user, wsUUID), membershipInviteRequest(options))
+    } catch (error) {
+      publishTargetError(
+        targetOrgUUID,
+        `failed to manage invite: ${error instanceof Error ? error.message : 'network error'}`,
+        selectionRevisionAtStart,
+      )
+      return null
     }
-    return true
+    if (!resp.ok) {
+      const msg = resp.status === 429
+        ? (options?.resend
+          ? 'Please wait a minute before resending this invite.'
+          : ((await statusMessage(resp)) || 'Too many invite requests. Please wait a moment and try again.'))
+        : ((await statusMessage(resp)) || `failed to manage invite: ${resp.status}`)
+      publishTargetError(targetOrgUUID, msg, selectionRevisionAtStart)
+      return null
+    }
+    try {
+      return (await resp.json()) as MembershipInviteResult
+    } catch {
+      publishTargetError(targetOrgUUID, 'failed to read invite response', selectionRevisionAtStart)
+      return null
+    }
+  }
+
+  async function mintOrgInviteLink(
+    targetOrgUUID: string,
+    user: string,
+    options?: { notify?: boolean; resend?: boolean; workspace?: string },
+  ): Promise<MembershipInviteResult | null> {
+    return mintInvite(targetOrgUUID, undefined, user, options)
+  }
+
+  async function mintWorkspaceInviteLink(
+    targetOrgUUID: string,
+    wsUUID: string,
+    user: string,
+    options?: { notify?: boolean; resend?: boolean },
+  ): Promise<MembershipInviteResult | null> {
+    return mintInvite(targetOrgUUID, wsUUID, user, options)
   }
 
   async function patchWorkspaceMemberRole(
@@ -1434,10 +1513,12 @@ export const useTenantStore = defineStore('tenant', () => {
     // actions: membership
     listOrgMembers,
     addOrgMember,
+    mintOrgInviteLink,
     patchOrgMemberRole,
     removeOrgMember,
     listWorkspaceMembers,
     addWorkspaceMember,
+    mintWorkspaceInviteLink,
     patchWorkspaceMemberRole,
     removeWorkspaceMember,
   }

@@ -333,6 +333,41 @@ spec:
                       own default applies.
                     maxLength: 63
                     type: string
+                  notifications:
+                    description: |-
+                      Notifications configures an optional signed outbound HTTP webhook for
+                      lifecycle events such as member.invited. Unset, outbound invite
+                      notifications are disabled and the portal offers copy-link handoff only.
+                    properties:
+                      secretRef:
+                        description: |-
+                          SecretRef names the Secret and key, in the same namespace, holding the
+                          HMAC signing secret for X-Railgrid-Signature.
+                        properties:
+                          key:
+                            description: Key is the key in the Secret's data.
+                            maxLength: 253
+                            minLength: 1
+                            type: string
+                          name:
+                            description: Name is the Secret's name.
+                            maxLength: 253
+                            minLength: 1
+                            type: string
+                        required:
+                        - key
+                        - name
+                        type: object
+                      webhookURL:
+                        description: WebhookURL is the HTTP(S) endpoint receiving
+                          signed event envelopes.
+                        maxLength: 2048
+                        pattern: ^https?://[^/?#@\s]+(/[^\s#]*)?$
+                        type: string
+                    required:
+                    - secretRef
+                    - webhookURL
+                    type: object
                   portalFrameSources:
                     description: |-
                       PortalFrameSources are further sources the portal may show in a

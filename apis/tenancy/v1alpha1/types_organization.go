@@ -91,6 +91,12 @@ const (
 	// is created and the person joins on first sign-in.
 	InviteAnnotation = "tenants.railgrid.ai/invite"
 
+	// NotifyAnnotation, set to "false" on a Membership being created,
+	// suppresses the automatic member.invited notification webhook so a caller
+	// that fans out org + workspace memberships can trigger a single invite
+	// notification via the membership invite subresource.
+	NotifyAnnotation = "tenants.railgrid.ai/notify"
+
 	// WorkspacesChangedAnnotation records when the hub last created or
 	// deleted a workspace of the Organization. The workspace controller
 	// writes it; what follows an Organization's workspaces (metering, which

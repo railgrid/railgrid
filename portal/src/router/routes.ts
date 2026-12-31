@@ -32,6 +32,14 @@ export const routes = [
     meta: { public: true },
   },
   {
+    // Branded invitation landing page for stateless signed /join/<token> links.
+    path: '/join/:token([A-Za-z0-9_.-]{16,2048})',
+    name: 'join-invite',
+    sensitive: true,
+    component: () => import('@/pages/JoinPage.vue'),
+    meta: { public: true },
+  },
+  {
     // Anonymous public share link served by a core add-on's micro-frontend.
     path: '/s/:addon([a-z0-9-]+)/:token([A-Za-z0-9_-]{16,128})',
     name: 'public-addon-share',

@@ -24,6 +24,7 @@ export interface UserSuggestion {
   memberId: string
   email?: string
   displayName?: string
+  pending?: boolean
 }
 
 // Mirror restapi.UserSearchMinQuery / UserSearchMaxResults.
@@ -35,6 +36,11 @@ const DEBOUNCE_MS = 350
 const cache = new Map<string, UserSuggestion[]>()
 let cacheRevision = authSessionRevision()
 let blockedUntil = 0
+
+/** Clears cached user searches (e.g., after inviting a new email). */
+export function invalidateUserSuggestionsCache(): void {
+  cache.clear()
+}
 
 function currentCache(): Map<string, UserSuggestion[]> {
   const revision = authSessionRevision()
@@ -85,6 +91,7 @@ function cached(q: string): UserSuggestion[] | null {
 
 export function useUserSuggestions(query: Ref<string>) {
   const suggestions = ref<UserSuggestion[]>([])
+  const settled = ref(false)
   let timer: ReturnType<typeof setTimeout> | undefined
   let latest = 0
 
@@ -92,6 +99,7 @@ export function useUserSuggestions(query: Ref<string>) {
     if (timer !== undefined) clearTimeout(timer)
     const request = ++latest
     const q = value.trim().toLowerCase()
+    settled.value = false
     if (!searchable(q)) {
       suggestions.value = []
       return
@@ -99,8 +107,10 @@ export function useUserSuggestions(query: Ref<string>) {
     const hit = cached(q)
     if (hit) {
       suggestions.value = hit
+      settled.value = true
       return
     }
+    suggestions.value = []
     timer = setTimeout(async () => {
       if (Date.now() < blockedUntil) return
       try {
@@ -113,7 +123,10 @@ export function useUserSuggestions(query: Ref<string>) {
         if (!resp.ok) return
         const items = await listRows(resp, userSuggestion)
         currentCache().set(q, items)
-        if (request === latest) suggestions.value = items
+        if (request === latest) {
+          suggestions.value = items
+          settled.value = true
+        }
       } catch {
         /* suggestions are optional; typing the full address still works */
       }
@@ -124,5 +137,5 @@ export function useUserSuggestions(query: Ref<string>) {
     if (timer !== undefined) clearTimeout(timer)
   })
 
-  return { suggestions }
+  return { suggestions, settled }
 }

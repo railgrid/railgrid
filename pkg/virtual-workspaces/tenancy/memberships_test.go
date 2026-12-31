@@ -166,6 +166,9 @@ func TestInviteByEmail(t *testing.T) {
 	if want := tenancyv1alpha1.InvitedUserName("new.person@example.com"); got.Name != want || got.Status.Email != "new.person@example.com" {
 		t.Errorf("served invitation: %s %+v, want named %s", got.Name, got.Status, want)
 	}
+	if got.Labels[tenancyv1alpha1.InvitedUserLabel] != "true" {
+		t.Errorf("served create invitation missing %s=true label: %v", tenancyv1alpha1.InvitedUserLabel, got.Labels)
+	}
 	users, err := e.client.TenantsV1alpha1().Users().List(t.Context(), metav1.ListOptions{})
 	wantCode(t, err, 0)
 	if len(users.Items) != 4 {
@@ -182,14 +185,86 @@ func TestInviteByEmail(t *testing.T) {
 	if obj.(*tenancyv1alpha1.Membership).Name != got.Name {
 		t.Errorf("a second invitation of one address named %s, want %s", obj.(*tenancyv1alpha1.Membership).Name, got.Name)
 	}
-	// Listed with the address while the account does not exist yet.
+	// Listed with the address and pending label while the account does not exist yet.
 	equal(t, "members with an invitation", memberNames(t, ms, "alice", "o1"), []string{"alice=admin", "bob=member", got.Name + "=member"})
+	listObj, err := ms.Get(as("alice", "o1"), got.Name, nil)
+	wantCode(t, err, 0)
+	if listObj.(*tenancyv1alpha1.Membership).Labels[tenancyv1alpha1.InvitedUserLabel] != "true" {
+		t.Errorf("pending membership before User exists missing %s=true label: %v", tenancyv1alpha1.InvitedUserLabel, listObj.(*tenancyv1alpha1.Membership).Labels)
+	}
 
-	// Inviting someone who has an account adds that account.
+	// Once the hub creates the pending User with InvitedUserLabel, Get/List/Update preserve it.
+	pendingUser := &tenancyv1alpha1.User{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:   got.Name,
+			Labels: map[string]string{tenancyv1alpha1.InvitedUserLabel: "true"},
+		},
+		Spec: tenancyv1alpha1.UserSpec{
+			Email:        "new.person@example.com",
+			Name:         "new.person",
+			RBACIdentity: "railgrid:new.person@example.com",
+		},
+	}
+	_, err = e.client.TenantsV1alpha1().Users().Create(t.Context(), pendingUser, metav1.CreateOptions{})
+	wantCode(t, err, 0)
+	afterPendingUser, err := ms.Get(as("alice", "o1"), got.Name, nil)
+	wantCode(t, err, 0)
+	if afterPendingUser.(*tenancyv1alpha1.Membership).Labels[tenancyv1alpha1.InvitedUserLabel] != "true" {
+		t.Errorf("pending membership with pending User missing %s=true label: %v", tenancyv1alpha1.InvitedUserLabel, afterPendingUser.(*tenancyv1alpha1.Membership).Labels)
+	}
+	updatedObj, _, err := ms.Update(as("alice", "o1"), got.Name, change(func(o *tenancyv1alpha1.Membership) {
+		o.Spec.Role = admin
+	}), nil, nil, false, &metav1.UpdateOptions{})
+	wantCode(t, err, 0)
+	if updatedObj.(*tenancyv1alpha1.Membership).Labels[tenancyv1alpha1.InvitedUserLabel] != "true" {
+		t.Errorf("update on pending membership dropped %s=true label: %v", tenancyv1alpha1.InvitedUserLabel, updatedObj.(*tenancyv1alpha1.Membership).Labels)
+	}
+
+	// Once the User is adopted (InvitedUserLabel removed), Get omits the label.
+	adopted, err := e.client.TenantsV1alpha1().Users().Get(t.Context(), got.Name, metav1.GetOptions{})
+	wantCode(t, err, 0)
+	delete(adopted.Labels, tenancyv1alpha1.InvitedUserLabel)
+	_, err = e.client.TenantsV1alpha1().Users().Update(t.Context(), adopted, metav1.UpdateOptions{})
+	wantCode(t, err, 0)
+	afterAdopt, err := ms.Get(as("alice", "o1"), got.Name, nil)
+	wantCode(t, err, 0)
+	if afterAdopt.(*tenancyv1alpha1.Membership).Labels[tenancyv1alpha1.InvitedUserLabel] != "" {
+		t.Errorf("adopted membership still carries %s label: %v", tenancyv1alpha1.InvitedUserLabel, afterAdopt.(*tenancyv1alpha1.Membership).Labels)
+	}
+
+	// Inviting someone who has an account adds that account without the invited label.
 	obj, err = ms.Create(as("alice", "o1"), newMembership("dave@example.com", member, invite...), nil, nil)
 	wantCode(t, err, 0)
-	if obj.(*tenancyv1alpha1.Membership).Name != "dave" {
-		t.Errorf("invite of an existing account made %s", obj.(*tenancyv1alpha1.Membership).Name)
+	existingGot := obj.(*tenancyv1alpha1.Membership)
+	if existingGot.Name != "dave" {
+		t.Errorf("invite of an existing account made %s", existingGot.Name)
+	}
+	if existingGot.Labels[tenancyv1alpha1.InvitedUserLabel] != "" {
+		t.Errorf("existing user unexpectedly carries %s label: %v", tenancyv1alpha1.InvitedUserLabel, existingGot.Labels)
+	}
+}
+
+func TestPromotePendingWorkspaceInviteePreservesInviteEmail(t *testing.T) {
+	e, ms := membershipEnv(t)
+	invite := []string{tenancyv1alpha1.InviteAnnotation, "true"}
+
+	obj, err := ms.Create(as("alice", "o1:w1"), newMembership("ws-only@example.com", member, invite...), nil, nil)
+	wantCode(t, err, 0)
+	wsInvite := obj.(*tenancyv1alpha1.Membership)
+
+	updatedObj, _, err := ms.Update(as("alice", "o1"), wsInvite.Name, change(func(o *tenancyv1alpha1.Membership) {
+		o.Spec.Role = admin
+	}), nil, nil, false, &metav1.UpdateOptions{})
+	wantCode(t, err, 0)
+	served := updatedObj.(*tenancyv1alpha1.Membership)
+	if served.Labels[tenancyv1alpha1.InvitedUserLabel] != "true" {
+		t.Errorf("promoted pending org membership missing %s=true label: %v", tenancyv1alpha1.InvitedUserLabel, served.Labels)
+	}
+
+	storedOrg, err := e.client.TenantsV1alpha1().Memberships().Get(t.Context(), tenancyv1alpha1.MembershipName("o1", "", wsInvite.Name), metav1.GetOptions{})
+	wantCode(t, err, 0)
+	if storedOrg.Annotations[tenancyv1alpha1.InviteEmailAnnotation] != "ws-only@example.com" {
+		t.Errorf("promoted org membership dropped %s: %v", tenancyv1alpha1.InviteEmailAnnotation, storedOrg.Annotations)
 	}
 }
 

@@ -6,7 +6,7 @@ export function validPortalNext(value: unknown): string | null {
   try {
     const url = new URL(value, 'https://railgrid.invalid')
     if (url.origin !== 'https://railgrid.invalid') return null
-    if (/^\/(?:login|auth)(?:\/|$)/.test(url.pathname)) return null
+    if (/^\/(?:login|auth|join)(?:\/|$)/.test(url.pathname)) return null
     if (url.pathname.split('/').some((segment) => /[\\/\x00-\x20]/.test(decodeURIComponent(segment)))) return null
     return url.pathname + url.search + url.hash
   } catch { return null }
@@ -17,6 +17,8 @@ export function rememberPortalNext(value: unknown): void {
   if (next) {
     sessionStorage.removeItem('railgrid.app-access-next')
     sessionStorage.setItem(KEY, next)
+  } else {
+    sessionStorage.removeItem(KEY)
   }
 }
 

@@ -55,6 +55,7 @@ import (
 	"github.com/railgrid/railgrid/pkg/hub/kcp"
 	"github.com/railgrid/railgrid/pkg/hub/leaderelection"
 	"github.com/railgrid/railgrid/pkg/hub/metering"
+	"github.com/railgrid/railgrid/pkg/hub/notifications"
 	"github.com/railgrid/railgrid/pkg/hub/telemetry"
 	"github.com/railgrid/railgrid/pkg/util/kubeconfig"
 	"github.com/railgrid/railgrid/pkg/util/ratelimit"
@@ -133,6 +134,10 @@ func (s *Server) Run(ctx context.Context) error {
 	}
 	if err := s.opts.Telemetry.Validate(); err != nil {
 		return err
+	}
+	notifier, err := notifications.NewDispatcher(s.opts.Notifications, nil)
+	if err != nil {
+		return fmt.Errorf("configuring notifications webhook: %w", err)
 	}
 	// Reverse proxies whose X-Forwarded-For the pre-auth rate limiters may
 	// believe. Empty means every request is keyed on its connection peer; a
@@ -321,6 +326,7 @@ func (s *Server) Run(ctx context.Context) error {
 		authentication.IdentityKeysSecretName: identityKeys.Ensure,
 		kcp.TokenMarkKeySecret:                bootstrapper.EnsureTokenMarkKey,
 		kcp.AddonUIKeySecret:                  bootstrapper.EnsureAddonUIKey,
+		kcp.InviteKeySecret:                   bootstrapper.EnsureInviteKey,
 	}
 	if err := runStartupStepWithRetry(ctx, startupRetryPolicy{
 		Name:      "ensure the hub's keys",
@@ -383,6 +389,25 @@ func (s *Server) Run(ctx context.Context) error {
 		logger.Info("Console telemetry enabled", "url", consoleDest.URL, "anonymous", consoleDest.Anonymous)
 	}
 
+	// Notifications: optional signed outbound webhook for lifecycle events
+	// such as member.invited. Wait for the bounded shutdown drain before exiting.
+	notifierCtx, cancelNotifier := context.WithCancel(ctx)
+	var notifierDone chan struct{}
+	if notifier != nil {
+		notifierDone = make(chan struct{})
+		go func() {
+			defer close(notifierDone)
+			notifier.Run(notifierCtx)
+		}()
+		logger.Info("Notification webhook enabled", "url", s.opts.Notifications.SanitizedURL())
+	}
+	defer func() {
+		cancelNotifier()
+		if notifierDone != nil {
+			<-notifierDone
+		}
+	}()
+
 	// Authentication virtual workspace: login.
 	authVW, err := authentication.New(ctx, authentication.Options{
 		ExternalURL: s.opts.ExternalURL,
@@ -393,12 +418,14 @@ func (s *Server) Run(ctx context.Context) error {
 			ClientID:                 s.opts.IDPClientID,
 			LinkVerifiedEmailIssuers: s.opts.IDPLinkVerifiedEmailIssuers,
 		},
-		StaticTokens:      s.opts.StaticAuthTokens,
-		DisableTokenLogin: s.opts.DisableTokenLogin,
-		TrustedProxies:    trustedProxies,
-		DevMode:           s.opts.DevMode,
-		DeviceStore:       authDeviceStore,
-		Telemetry:         recorder,
+		StaticTokens:        s.opts.StaticAuthTokens,
+		DisableTokenLogin:   s.opts.DisableTokenLogin,
+		TrustedProxies:      trustedProxies,
+		DevMode:             s.opts.DevMode,
+		DeviceStore:         authDeviceStore,
+		Telemetry:           recorder,
+		InviteKey:           bootstrapper.InviteKey,
+		InviteEmailDelivery: notifier.Enabled(),
 		// A person signed in to the console signed in to a private app; the
 		// infrastructure add-on, which runs the apps, asks for its browser
 		// sign-ins.
@@ -434,6 +461,7 @@ func (s *Server) Run(ctx context.Context) error {
 		WithFreeOrgMembers(s.opts.FreeOrgMembers).
 		WithBilling(s.billing, s.opts.ExternalURL).
 		WithTelemetry(recorder).
+		WithInvites(s.opts.ExternalURL, bootstrapper.InviteKey, notifier).
 		WithKubeconfig(kubeconfig.Options{
 			ExternalURL:   s.opts.APIURL,
 			DevMode:       s.opts.DevMode,
