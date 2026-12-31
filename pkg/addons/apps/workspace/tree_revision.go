@@ -123,8 +123,8 @@ func (s *FileStore) SetLocalTreeRevision(ctx context.Context, scope Scope, revis
 	if s == nil {
 		return errors.New("project workspace store is not configured")
 	}
-	s.mutationMu.Lock()
-	defer s.mutationMu.Unlock()
+	unlock := s.lockMutation(scope)
+	defer unlock()
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -137,8 +137,8 @@ func (s *FileStore) LocalTreeRevision(ctx context.Context, scope Scope) (uint64,
 	if s == nil {
 		return 0, errors.New("project workspace store is not configured")
 	}
-	s.mutationMu.Lock()
-	defer s.mutationMu.Unlock()
+	unlock := s.lockMutation(scope)
+	defer unlock()
 	if err := ctx.Err(); err != nil {
 		return 0, err
 	}

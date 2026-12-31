@@ -157,6 +157,7 @@ func SetupControllers(mgr mcmanager.Manager, opts ControllerOptions) error {
 	controllers := map[string]func(mcmanager.Manager) error{
 		"project": (&project.Reconciler{
 			Files:                         opts.Files,
+			History:                       git,
 			SourceWorkspaceOwnsPublishing: git != nil,
 			Store:                         opts.Store,
 			Tokens:                        identities,

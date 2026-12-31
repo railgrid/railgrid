@@ -23,7 +23,6 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
-	"io"
 	"io/fs"
 	"net/url"
 	"os"
@@ -33,8 +32,8 @@ import (
 	"sort"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
+	"unicode"
 	"unicode/utf8"
 )
 
@@ -54,7 +53,6 @@ const (
 	maxGitOutputBytes  = 32 << 20
 	maxSearchFileBytes = 2 << 20
 	maxSnapshotFileCap = 25 << 20
-	sourceWorkspacesDir = "sourceworkspaces"
 )
 
 // GitFileStore implements GitWorkspace backed by real local git checkouts
@@ -67,9 +65,6 @@ type GitFileStore struct {
 	// Now overrides time.Now for deterministic snapshot commit timestamps in
 	// tests.
 	Now func() time.Time
-
-	mu      sync.Mutex
-	repoMus map[string]*sync.Mutex
 }
 
 var _ GitWorkspace = (*GitFileStore)(nil)
@@ -77,8 +72,7 @@ var _ GitWorkspace = (*GitFileStore)(nil)
 // NewGitFileStore creates a git-backed SourceWorkspace store rooted at root.
 func NewGitFileStore(root string) *GitFileStore {
 	return &GitFileStore{
-		root:    strings.TrimSpace(root),
-		repoMus: map[string]*sync.Mutex{},
+		root: strings.TrimSpace(root),
 	}
 }
 
@@ -105,19 +99,7 @@ func (g *GitFileStore) CheckoutDir(scope SourceWorkspaceScope) (string, error) {
 }
 
 func (g *GitFileStore) lockScope(scope SourceWorkspaceScope) func() {
-	key := scope.Cluster + "\x00" + scope.Name + "\x00" + scope.UID
-	g.mu.Lock()
-	if g.repoMus == nil {
-		g.repoMus = map[string]*sync.Mutex{}
-	}
-	m, ok := g.repoMus[key]
-	if !ok {
-		m = &sync.Mutex{}
-		g.repoMus[key] = m
-	}
-	g.mu.Unlock()
-	m.Lock()
-	return m.Unlock
+	return lockSourceWorkspaceScope(g.root, scope)
 }
 
 func (g *GitFileStore) now() time.Time {
@@ -141,6 +123,9 @@ func (g *GitFileStore) EnsureCheckout(ctx context.Context, scope SourceWorkspace
 	if branch == "" {
 		branch = DefaultSourceBranch
 	}
+	if err := validateGitBranch(branch); err != nil {
+		return CheckoutStatus{}, err
+	}
 	hasGit := dirExists(filepath.Join(dir, ".git"))
 	hasRemoteCreds := opts.Credentials != nil && strings.TrimSpace(opts.Credentials.RemoteURL) != ""
 
@@ -156,6 +141,9 @@ func (g *GitFileStore) EnsureCheckout(ctx context.Context, scope SourceWorkspace
 				}
 				_, _, _ = g.runGit(ctx, dir, nil, "symbolic-ref", "HEAD", "refs/heads/"+branch)
 			}
+			if err := g.ensureGitInfoExcludeLocked(dir); err != nil {
+				return CheckoutStatus{}, err
+			}
 			if err := g.configureAuthor(ctx, dir, opts.DefaultAuthorName, opts.DefaultAuthorEmail); err != nil {
 				return CheckoutStatus{}, err
 			}
@@ -164,11 +152,17 @@ func (g *GitFileStore) EnsureCheckout(ctx context.Context, scope SourceWorkspace
 		if err := g.cloneShallowLocked(ctx, dir, *opts.Credentials, opts.Branch); err != nil {
 			return CheckoutStatus{}, err
 		}
+		if err := g.ensureGitInfoExcludeLocked(dir); err != nil {
+			return CheckoutStatus{}, err
+		}
 		if err := g.configureAuthor(ctx, dir, opts.DefaultAuthorName, opts.DefaultAuthorEmail); err != nil {
 			return CheckoutStatus{}, err
 		}
 		return g.statusLocked(ctx, dir)
 	}
+
+	g.recoverRepoStateLocked(ctx, dir)
+	_ = g.ensureGitInfoExcludeLocked(dir)
 
 	if hasRemoteCreds {
 		currentRemote, err := g.remoteURL(ctx, dir)
@@ -187,6 +181,12 @@ func (g *GitFileStore) cloneShallowLocked(ctx context.Context, dir string, creds
 	if err := g.validateRemoteURL(remote); err != nil {
 		return err
 	}
+	br := strings.TrimSpace(branch)
+	if br != "" {
+		if err := validateGitBranch(br); err != nil {
+			return err
+		}
+	}
 	if err := os.MkdirAll(filepath.Dir(dir), 0o700); err != nil {
 		return fmt.Errorf("create checkout parent directory: %w", err)
 	}
@@ -201,28 +201,16 @@ func (g *GitFileStore) cloneShallowLocked(ctx context.Context, dir string, creds
 		}
 	}()
 
-	cloneArgs := func(partial bool) []string {
-		args := []string{"clone", "--depth=1", "--single-branch"}
-		if partial {
-			args = append(args, "--filter=blob:none")
-		}
-		if br := strings.TrimSpace(branch); br != "" {
-			args = append(args, "--branch", br)
-		}
-		args = append(args, remote, tmpDir)
-		return args
+	// Use a non-promisor shallow clone (--depth=50) so Log, ReadAtCommit,
+	// RestoreSubpath, ReadClosureDelta, and bundle creation never fail trying
+	// to lazily fetch promisor blobs without credentials on private repos.
+	args := []string{"clone", "--depth=50", "--single-branch"}
+	if br != "" {
+		args = append(args, "--branch", br)
 	}
-
-	// Prefer shallow partial clone (--depth=1 --filter=blob:none). Fall back
-	// to --depth=1 if the remote does not support blob:none filtering.
-	if _, _, err := g.runGit(ctx, filepath.Dir(dir), &creds, cloneArgs(true)...); err != nil {
-		_ = os.RemoveAll(tmpDir)
-		if err := os.MkdirAll(tmpDir, 0o700); err != nil {
-			return err
-		}
-		if _, _, err2 := g.runGit(ctx, filepath.Dir(dir), &creds, cloneArgs(false)...); err2 != nil {
-			return fmt.Errorf("clone repository: %w", err2)
-		}
+	args = append(args, "--", remote, tmpDir)
+	if _, _, err := g.runGit(ctx, filepath.Dir(dir), &creds, args...); err != nil {
+		return fmt.Errorf("clone repository: %w", err)
 	}
 	if err := os.RemoveAll(dir); err != nil {
 		return err
@@ -275,19 +263,65 @@ func (g *GitFileStore) attachRemoteLocked(ctx context.Context, dir string, creds
 	if br == "" {
 		br = DefaultSourceBranch
 	}
+	if err := validateGitBranch(br); err != nil {
+		return CheckoutStatus{}, err
+	}
 	// Best-effort fetch if remote branch already exists; empty newly-created
 	// remotes succeed without upstream commits.
-	if _, _, err := g.runGit(ctx, dir, &creds, "fetch", "--depth=1", "--no-tags", "origin", "+refs/heads/"+br+":refs/remotes/origin/"+br); err == nil {
+	if _, _, err := g.runGit(ctx, dir, &creds, "fetch", "--depth=50", "--no-tags", "origin", "+refs/heads/"+br+":refs/remotes/origin/"+br); err == nil {
 		head, _ := g.headCommitLocked(ctx, dir)
 		if head == "" {
-			// Local repo has no commits yet; check out branch tracking origin
-			// while preserving untracked local files.
-			_, _, _ = g.runGit(ctx, dir, &creds, "symbolic-ref", "HEAD", "refs/heads/"+br)
-			_, _, _ = g.runGit(ctx, dir, &creds, "reset", "--mixed", "refs/remotes/origin/"+br)
+			if upstream, uerr := g.revParse(ctx, dir, "refs/remotes/origin/"+br); uerr == nil && upstream != "" {
+				// Attach local HEAD to upstream non-destructively: materialize
+				// remote files that do not already exist locally so CommitLocal
+				// (git add -A) never deletes pre-existing remote files, while
+				// preserving every local file intact.
+				if err := g.attachUnbornHeadLocked(ctx, dir, &creds, br, upstream); err != nil {
+					return CheckoutStatus{}, err
+				}
+			}
 		}
-		_, _, _ = g.runGit(ctx, dir, &creds, "branch", "--set-upstream-to=origin/"+br, br)
+		_, _, _ = g.runGit(ctx, dir, &creds, "branch", "--set-upstream-to=origin/"+br, "--", br)
 	}
+	_ = g.ensureGitInfoExcludeLocked(dir)
 	return g.statusLocked(ctx, dir)
+}
+
+// attachUnbornHeadLocked moves an unborn local HEAD to upstream on branch br
+// without overwriting any local working-tree file, and materializes every
+// remote file absent on disk so subsequent commits do not delete them.
+func (g *GitFileStore) attachUnbornHeadLocked(ctx context.Context, dir string, creds *CloneCredentials, br, upstream string) error {
+	if _, _, err := g.runGit(ctx, dir, creds, "update-ref", "refs/heads/"+br, upstream); err != nil {
+		return fmt.Errorf("update local branch %s: %w", br, err)
+	}
+	if _, _, err := g.runGit(ctx, dir, creds, "symbolic-ref", "HEAD", "refs/heads/"+br); err != nil {
+		return fmt.Errorf("point HEAD to %s: %w", br, err)
+	}
+	if _, _, err := g.runGit(ctx, dir, creds, "read-tree", upstream); err != nil {
+		return fmt.Errorf("load remote tree into index: %w", err)
+	}
+	remotePaths, err := g.treePathsLocked(ctx, dir, creds, upstream)
+	if err != nil {
+		return fmt.Errorf("list remote tree paths: %w", err)
+	}
+	var missing []string
+	for _, p := range remotePaths {
+		target := filepath.Join(dir, filepath.FromSlash(p))
+		if _, statErr := os.Lstat(target); errors.Is(statErr, fs.ErrNotExist) {
+			missing = append(missing, p)
+		}
+	}
+	// Check out missing remote files in bounded batches so existing local
+	// files are never touched or marked deleted.
+	const batchSize = 200
+	for i := 0; i < len(missing); i += batchSize {
+		end := min(i+batchSize, len(missing))
+		args := append([]string{"checkout", upstream, "--"}, missing[i:end]...)
+		if _, _, err := g.runGit(ctx, dir, creds, args...); err != nil {
+			return fmt.Errorf("materialize remote files: %w", err)
+		}
+	}
+	return nil
 }
 
 // Status returns the working tree, index, HEAD, upstream, and conflict state.
@@ -359,12 +393,17 @@ func (g *GitFileStore) SyncRemote(ctx context.Context, scope SourceWorkspaceScop
 	if !dirExists(filepath.Join(dir, ".git")) {
 		return SyncResult{}, errors.New("checkout is not initialized")
 	}
+	g.recoverRepoStateLocked(ctx, dir)
+	_ = g.ensureGitInfoExcludeLocked(dir)
 	br := strings.TrimSpace(branch)
 	if br == "" {
 		br = g.currentBranch(ctx, dir)
 	}
 	if br == "" {
 		br = DefaultSourceBranch
+	}
+	if err := validateGitBranch(br); err != nil {
+		return SyncResult{}, err
 	}
 	oldHead, _ := g.headCommitLocked(ctx, dir)
 	if err := g.validateRemoteURL(strings.TrimSpace(creds.RemoteURL)); err != nil {
@@ -389,7 +428,8 @@ func (g *GitFileStore) SyncRemote(ctx context.Context, scope SourceWorkspaceScop
 		return SyncResult{HeadCommitSHA: oldHead}, nil
 	}
 	if oldHead == "" {
-		// No local commits yet; move HEAD to remote only if no dirty conflicts.
+		// No local commits yet; move HEAD to remote non-destructively when
+		// dirty files do not conflict with upstream paths.
 		dirty, _ := g.dirtyPathsLocked(ctx, dir)
 		if len(dirty) == 0 {
 			if _, _, err := g.runGit(ctx, dir, &creds, "checkout", "-B", br, upstream); err != nil {
@@ -403,7 +443,10 @@ func (g *GitFileStore) SyncRemote(ctx context.Context, scope SourceWorkspaceScop
 		if len(conflicts) > 0 {
 			return SyncResult{HeadCommitSHA: oldHead, UpstreamCommitSHA: upstream, Conflict: true, ConflictPaths: conflicts}, nil
 		}
-		return SyncResult{HeadCommitSHA: oldHead, UpstreamCommitSHA: upstream}, nil
+		if err := g.attachUnbornHeadLocked(ctx, dir, &creds, br, upstream); err != nil {
+			return SyncResult{}, err
+		}
+		return SyncResult{Updated: true, HeadCommitSHA: upstream, UpstreamCommitSHA: upstream, ChangedPaths: remotePaths}, nil
 	}
 	if oldHead == upstream {
 		return SyncResult{HeadCommitSHA: oldHead, UpstreamCommitSHA: upstream}, nil
@@ -416,7 +459,7 @@ func (g *GitFileStore) SyncRemote(ctx context.Context, scope SourceWorkspaceScop
 
 	// Fast-forward check: if oldHead is an ancestor of upstream.
 	_, _, ffErr := g.runGit(ctx, dir, &creds, "merge-base", "--is-ancestor", oldHead, upstream)
-	upstreamChanged, _ := g.diffNameOnlyLocked(ctx, dir, &creds, oldHead, upstream)
+	upstreamChanged, _ := g.diffNameOnlyThreeDotLocked(ctx, dir, &creds, oldHead, upstream)
 	dirty, _ := g.dirtyPathsLocked(ctx, dir)
 
 	if len(dirty) > 0 {
@@ -432,15 +475,14 @@ func (g *GitFileStore) SyncRemote(ctx context.Context, scope SourceWorkspaceScop
 
 	if ffErr == nil {
 		// Clean fast-forward. Stash untracked/dirty non-conflicting files if present.
-		// Pass &creds on every command that may materialize lazy promisor blobs
-		// from a private partial clone (--filter=blob:none).
 		stashed := false
 		if len(dirty) > 0 {
-			if _, _, err := g.runGit(ctx, dir, &creds, "stash", "push", "--include-untracked", "-m", "railgrid-sync"); err == nil {
-				stashed = true
+			if _, _, err := g.runGit(ctx, dir, &creds, "stash", "push", "--include-untracked", "-m", "railgrid-sync"); err != nil {
+				return SyncResult{}, fmt.Errorf("stash local changes before fast-forward: %w", err)
 			}
+			stashed = true
 		}
-		_, mergeErrStderr, mergeErr := g.runGit(ctx, dir, &creds, "merge", "--ff-only", upstream)
+		_, _, mergeErr := g.runGit(ctx, dir, &creds, "merge", "--ff-only", upstream)
 		if stashed {
 			if _, _, popErr := g.runGit(ctx, dir, &creds, "stash", "pop"); popErr != nil {
 				conflicts, _ := g.conflictPathsLocked(ctx, dir)
@@ -448,8 +490,14 @@ func (g *GitFileStore) SyncRemote(ctx context.Context, scope SourceWorkspaceScop
 					conflicts = intersectSorted(dirty, upstreamChanged)
 				}
 				// Roll HEAD back to oldHead before restoring the stashed local edits.
-				_, _, _ = g.runGit(ctx, dir, &creds, "reset", "--hard", oldHead)
-				_, _, _ = g.runGit(ctx, dir, &creds, "stash", "apply", "--index")
+				if _, _, resetErr := g.runGit(ctx, dir, &creds, "reset", "--hard", oldHead); resetErr != nil {
+					return SyncResult{}, fmt.Errorf("rollback fast-forward after stash pop conflict (stash retained): %w", resetErr)
+				}
+				if _, _, applyErr := g.runGit(ctx, dir, &creds, "stash", "apply", "--index"); applyErr != nil {
+					return SyncResult{}, fmt.Errorf("restore stashed local changes after conflict (stash retained): %w", applyErr)
+				}
+				// Drop stash only after verified restore onto oldHead.
+				_, _, _ = g.runGit(ctx, dir, &creds, "stash", "drop")
 				return SyncResult{
 					HeadCommitSHA:     oldHead,
 					UpstreamCommitSHA: upstream,
@@ -459,7 +507,7 @@ func (g *GitFileStore) SyncRemote(ctx context.Context, scope SourceWorkspaceScop
 			}
 		}
 		if mergeErr != nil {
-			return SyncResult{}, fmt.Errorf("fast-forward %s: %w (%s)", br, mergeErr, strings.TrimSpace(mergeErrStderr))
+			return SyncResult{}, fmt.Errorf("fast-forward %s: %w", br, mergeErr)
 		}
 		return SyncResult{
 			Updated:           true,
@@ -488,7 +536,7 @@ func (g *GitFileStore) SyncRemote(ctx context.Context, scope SourceWorkspaceScop
 	if _, _, err := g.runGit(ctx, dir, &creds, rebaseArgs...); err != nil {
 		conflicts, _ := g.conflictPathsLocked(ctx, dir)
 		if len(conflicts) == 0 {
-			localChanged, _ := g.diffNameOnlyLocked(ctx, dir, &creds, upstream, oldHead)
+			localChanged, _ := g.diffNameOnlyThreeDotLocked(ctx, dir, &creds, upstream, oldHead)
 			conflicts = intersectSorted(append(append([]string(nil), localChanged...), dirty...), upstreamChanged)
 		}
 		_, _, _ = g.runGit(ctx, dir, &creds, "rebase", "--abort")
@@ -500,7 +548,7 @@ func (g *GitFileStore) SyncRemote(ctx context.Context, scope SourceWorkspaceScop
 		}, nil
 	}
 	newHead, _ := g.headCommitLocked(ctx, dir)
-	changed, _ := g.diffNameOnlyLocked(ctx, dir, &creds, oldHead, newHead)
+	changed, _ := g.diffNameOnlyThreeDotLocked(ctx, dir, &creds, oldHead, newHead)
 	return SyncResult{
 		Updated:           newHead != oldHead,
 		HeadCommitSHA:     newHead,
@@ -523,7 +571,15 @@ func (g *GitFileStore) CommitLocal(ctx context.Context, scope SourceWorkspaceSco
 	if !dirExists(filepath.Join(dir, ".git")) {
 		return PublishResult{}, errors.New("checkout is not initialized")
 	}
+	g.recoverRepoStateLocked(ctx, dir)
+	_ = g.ensureGitInfoExcludeLocked(dir)
 	baseSHA, _ := g.headCommitLocked(ctx, dir)
+	expectedHead := strings.TrimSpace(opts.ExpectedHead)
+	if expectedHead != "" {
+		if err := validateCommitSHA(expectedHead); err != nil {
+			return PublishResult{}, err
+		}
+	}
 	if len(opts.CommitPaths) > 0 {
 		cleanPaths := make([]string, 0, len(opts.CommitPaths))
 		for _, raw := range opts.CommitPaths {
@@ -543,31 +599,6 @@ func (g *GitFileStore) CommitLocal(ctx context.Context, scope SourceWorkspaceSco
 		}
 	}
 
-	staged, err := g.stagedPathsLocked(ctx, dir)
-	if err != nil {
-		return PublishResult{}, err
-	}
-	if len(staged) == 0 && !opts.AllowEmptyPush {
-		head, _ := g.headCommitLocked(ctx, dir)
-		tree, _ := g.revParse(ctx, dir, head+"^{tree}")
-		expectedHead := strings.TrimSpace(opts.ExpectedHead)
-		if head != "" && expectedHead != "" && head != expectedHead {
-			bundle, berr := g.createSnapshotBundleLocked(ctx, dir, expectedHead, head)
-			if berr != nil {
-				return PublishResult{}, berr
-			}
-			subject, _, _ := g.runGit(ctx, dir, nil, "log", "-1", "--format=%s", head)
-			return PublishResult{
-				CommitSHA:     head,
-				TreeSHA:       tree,
-				BaseCommitSHA: expectedHead,
-				Message:       strings.TrimSpace(subject),
-				Bundle:        bundle,
-			}, nil
-		}
-		return PublishResult{CommitSHA: head, TreeSHA: tree, BaseCommitSHA: baseSHA}, nil
-	}
-
 	authorName := strings.TrimSpace(opts.AuthorName)
 	if authorName == "" {
 		authorName = SnapshotCommitAuthorName
@@ -578,7 +609,6 @@ func (g *GitFileStore) CommitLocal(ctx context.Context, scope SourceWorkspaceSco
 	}
 	message := sanitizeCommitSubject(opts.Message)
 	stamp := fmt.Sprintf("%d +0000", g.now().Unix())
-
 	extraEnv := []string{
 		"GIT_AUTHOR_NAME=" + authorName,
 		"GIT_AUTHOR_EMAIL=" + authorEmail,
@@ -587,7 +617,64 @@ func (g *GitFileStore) CommitLocal(ctx context.Context, scope SourceWorkspaceSco
 		"GIT_COMMITTER_EMAIL=" + authorEmail,
 		"GIT_COMMITTER_DATE=" + stamp,
 	}
-	if _, _, err := g.runGitWithEnv(ctx, dir, nil, extraEnv, "commit", "--no-verify", "-m", message); err != nil {
+
+	staged, err := g.stagedPathsLocked(ctx, dir)
+	if err != nil {
+		return PublishResult{}, err
+	}
+	if len(staged) == 0 && !opts.AllowEmptyPush {
+		head, _ := g.headCommitLocked(ctx, dir)
+		if head == "" {
+			return PublishResult{}, nil
+		}
+		tree, _ := g.revParse(ctx, dir, head+"^{tree}")
+		subject, _, _ := g.runGit(ctx, dir, nil, "log", "-1", "--format=%s", "--", head)
+		subject = sanitizeCommitSubject(subject)
+		if expectedHead != "" && head != expectedHead {
+			canonical, cerr := g.ensureCanonicalCommitLocked(ctx, dir, head, tree, expectedHead, subject, extraEnv)
+			if cerr != nil {
+				return PublishResult{}, cerr
+			}
+			bundle, berr := g.createSnapshotBundleLocked(ctx, dir, expectedHead, canonical)
+			if berr != nil {
+				return PublishResult{}, berr
+			}
+			return PublishResult{
+				CommitSHA:     canonical,
+				TreeSHA:       tree,
+				BaseCommitSHA: expectedHead,
+				Message:       subject,
+				Bundle:        bundle,
+			}, nil
+		}
+		if expectedHead == "" && opts.Branch != "" {
+			// Unborn remote branch with an existing local commit(s): squash to
+			// a single canonical root commit and emit a prerequisite-free bundle.
+			canonical, cerr := g.ensureCanonicalCommitLocked(ctx, dir, head, tree, "", subject, extraEnv)
+			if cerr != nil {
+				return PublishResult{}, cerr
+			}
+			bundle, berr := g.createSnapshotBundleLocked(ctx, dir, "", canonical)
+			if berr != nil {
+				return PublishResult{}, berr
+			}
+			return PublishResult{
+				CommitSHA:     canonical,
+				TreeSHA:       tree,
+				BaseCommitSHA: "",
+				Message:       subject,
+				Bundle:        bundle,
+			}, nil
+		}
+		return PublishResult{CommitSHA: head, TreeSHA: tree, BaseCommitSHA: baseSHA}, nil
+	}
+
+	commitArgs := []string{"commit", "--no-verify"}
+	if len(staged) == 0 && opts.AllowEmptyPush {
+		commitArgs = append(commitArgs, "--allow-empty")
+	}
+	commitArgs = append(commitArgs, "-m", message)
+	if _, _, err := g.runGitWithEnv(ctx, dir, nil, extraEnv, commitArgs...); err != nil {
 		return PublishResult{}, fmt.Errorf("commit workspace changes: %w", err)
 	}
 	commitSHA, err := g.headCommitLocked(ctx, dir)
@@ -599,24 +686,69 @@ func (g *GitFileStore) CommitLocal(ctx context.Context, scope SourceWorkspaceSco
 		return PublishResult{}, err
 	}
 
-	var bundle []byte
-	if baseSHA != "" && baseSHA != commitSHA {
-		bundle, err = g.createSnapshotBundleLocked(ctx, dir, baseSHA, commitSHA)
-		if err != nil {
-			return PublishResult{}, err
-		}
+	// Determine the target base commit the remote expects this single
+	// canonical snapshot commit to be parented on.
+	targetBase := expectedHead
+	if targetBase == "" {
+		targetBase = baseSHA
+	}
+	if targetBase == commitSHA {
+		return PublishResult{CommitSHA: commitSHA, TreeSHA: treeSHA, BaseCommitSHA: targetBase, Message: message}, nil
+	}
+	canonical, err := g.ensureCanonicalCommitLocked(ctx, dir, commitSHA, treeSHA, targetBase, message, extraEnv)
+	if err != nil {
+		return PublishResult{}, err
+	}
+	bundle, err := g.createSnapshotBundleLocked(ctx, dir, targetBase, canonical)
+	if err != nil {
+		return PublishResult{}, err
 	}
 	return PublishResult{
-		CommitSHA:     commitSHA,
+		CommitSHA:     canonical,
 		TreeSHA:       treeSHA,
-		BaseCommitSHA: baseSHA,
+		BaseCommitSHA: targetBase,
 		Message:       message,
 		Bundle:        bundle,
 	}, nil
 }
 
-// createSnapshotBundleLocked packages baseSHA..commitSHA with the single head
-// ref refs/heads/runner-result expected by code's VerifySnapshot.
+// ensureCanonicalCommitLocked guarantees commitSHA is a single canonical commit
+// whose parent is exactly targetBase (or parent-less root when targetBase is
+// empty), squashing multiple unpushed local commits via commit-tree when needed
+// so code's verifySnapshotCommit always accepts the bundle.
+func (g *GitFileStore) ensureCanonicalCommitLocked(ctx context.Context, dir, headSHA, treeSHA, targetBase, message string, extraEnv []string) (string, error) {
+	parentsOut, _, err := g.runGit(ctx, dir, nil, "show", "-s", "--format=%P", headSHA)
+	if err != nil {
+		return "", err
+	}
+	parents := strings.Fields(strings.TrimSpace(parentsOut))
+	alreadyCanonical := (targetBase == "" && len(parents) == 0) ||
+		(targetBase != "" && len(parents) == 1 && parents[0] == targetBase)
+	if alreadyCanonical {
+		return headSHA, nil
+	}
+	args := []string{"commit-tree", treeSHA}
+	if targetBase != "" {
+		if _, _, err := g.runGit(ctx, dir, nil, "cat-file", "-e", targetBase+"^{commit}"); err != nil {
+			return "", fmt.Errorf("target base commit %s unavailable locally: %w", targetBase, err)
+		}
+		args = append(args, "-p", targetBase)
+	}
+	args = append(args, "-m", message)
+	newSHA, _, err := g.runGitWithEnv(ctx, dir, nil, extraEnv, args...)
+	if err != nil {
+		return "", fmt.Errorf("squash unpushed commits onto %s: %w", targetBase, err)
+	}
+	newSHA = strings.TrimSpace(newSHA)
+	if _, _, err := g.runGit(ctx, dir, nil, "reset", "--soft", newSHA); err != nil {
+		return "", fmt.Errorf("move HEAD to squashed commit %s: %w", newSHA, err)
+	}
+	return newSHA, nil
+}
+
+// createSnapshotBundleLocked packages baseSHA..commitSHA (or the full root
+// commit when baseSHA is empty) with the single head ref refs/heads/runner-result
+// expected by code's VerifySnapshot.
 func (g *GitFileStore) createSnapshotBundleLocked(ctx context.Context, dir, baseSHA, commitSHA string) ([]byte, error) {
 	const runnerRef = "refs/heads/runner-result"
 	if _, _, err := g.runGit(ctx, dir, nil, "update-ref", runnerRef, commitSHA); err != nil {
@@ -633,7 +765,11 @@ func (g *GitFileStore) createSnapshotBundleLocked(ctx context.Context, dir, base
 	_ = tmp.Close()
 	defer func() { _ = os.Remove(bundlePath) }()
 
-	if _, _, err := g.runGit(ctx, dir, nil, "bundle", "create", bundlePath, runnerRef, "^"+baseSHA); err != nil {
+	args := []string{"bundle", "create", bundlePath, runnerRef}
+	if baseSHA != "" {
+		args = append(args, "^"+baseSHA)
+	}
+	if _, _, err := g.runGit(ctx, dir, nil, args...); err != nil {
 		return nil, fmt.Errorf("create snapshot bundle: %w", err)
 	}
 	data, err := os.ReadFile(bundlePath)
@@ -683,14 +819,15 @@ func (g *GitFileStore) Log(ctx context.Context, scope SourceWorkspaceScope, opts
 	ref := strings.TrimSpace(opts.Ref)
 	if ref == "" {
 		ref = "HEAD"
+	} else if err := validateGitRef(ref); err != nil {
+		return nil, err
 	}
 	const recordSep = "\x1e"
 	const fieldSep = "\x1f"
 	format := recordSep + "%H" + fieldSep + "%h" + fieldSep + "%s" + fieldSep + "%an" + fieldSep + "%ae" + fieldSep + "%aI" + fieldSep + "%P"
-	args := []string{"log", "-n", strconv.Itoa(limit), "--format=" + format, "--name-only", ref}
+	args := []string{"log", "-n", strconv.Itoa(limit), "--format=" + format, "--name-only", ref, "--"}
 	pathspecs := normalizePathspecs(opts.ClosurePaths)
 	if len(pathspecs) > 0 {
-		args = append(args, "--")
 		args = append(args, pathspecs...)
 	}
 	stdout, _, err := g.runGit(ctx, dir, nil, args...)
@@ -741,8 +878,8 @@ func (g *GitFileStore) ReadAtCommit(ctx context.Context, scope SourceWorkspaceSc
 		return nil, err
 	}
 	commitSHA = strings.TrimSpace(commitSHA)
-	if commitSHA == "" {
-		return nil, errors.New("commit SHA is required")
+	if err := validateCommitSHA(commitSHA); err != nil {
+		return nil, err
 	}
 	clean, err := NormalizeRepoPath(relPath)
 	if err != nil || clean == "." {
@@ -766,6 +903,10 @@ func (g *GitFileStore) ListTreeAtCommit(ctx context.Context, scope SourceWorkspa
 	commitSHA = strings.TrimSpace(commitSHA)
 	if commitSHA == "" {
 		commitSHA = "HEAD"
+	} else if commitSHA != "HEAD" {
+		if err := validateCommitSHA(commitSHA); err != nil {
+			return nil, err
+		}
 	}
 	prefix, err := NormalizeRepoPath(pathPrefix)
 	if err != nil {
@@ -811,9 +952,13 @@ func (g *GitFileStore) RestoreSubpath(ctx context.Context, scope SourceWorkspace
 	if err != nil {
 		return ReplaceTreeResult{}, err
 	}
+	if !dirExists(filepath.Join(dir, ".git")) {
+		return ReplaceTreeResult{}, errors.New("checkout is not initialized")
+	}
+	g.recoverRepoStateLocked(ctx, dir)
 	commitSHA = strings.TrimSpace(commitSHA)
-	if commitSHA == "" {
-		return ReplaceTreeResult{}, errors.New("commit SHA is required")
+	if err := validateCommitSHA(commitSHA); err != nil {
+		return ReplaceTreeResult{}, err
 	}
 	owned, err := NormalizeRepoPath(ownedPath)
 	if err != nil {
@@ -826,8 +971,9 @@ func (g *GitFileStore) RestoreSubpath(ctx context.Context, scope SourceWorkspace
 		}
 	}
 
-	// List files at commitSHA under ownedPath.
-	lsArgs := []string{"ls-tree", "-r", "--name-only", "-z", commitSHA}
+	// List ONLY regular blobs (100644/100755) at commitSHA under ownedPath;
+	// never materialize symlinks (120000) or gitlinks (160000).
+	lsArgs := []string{"ls-tree", "-r", "-z", commitSHA}
 	if owned != "." {
 		lsArgs = append(lsArgs, "--", owned)
 	}
@@ -836,10 +982,26 @@ func (g *GitFileStore) RestoreSubpath(ctx context.Context, scope SourceWorkspace
 		return ReplaceTreeResult{}, fmt.Errorf("list target commit %s: %w", commitSHA, err)
 	}
 	desired := map[string]struct{}{}
-	for _, p := range strings.Split(stdout, "\x00") {
-		if p != "" {
-			desired[p] = struct{}{}
+	for _, entry := range strings.Split(stdout, "\x00") {
+		if entry == "" {
+			continue
 		}
+		meta, filePath, ok := strings.Cut(entry, "\t")
+		if !ok {
+			continue
+		}
+		fields := strings.Fields(meta)
+		if len(fields) < 3 || fields[1] != "blob" {
+			continue
+		}
+		if fields[0] != "100644" && fields[0] != "100755" {
+			continue
+		}
+		clean, cerr := cleanProjectPath(filePath)
+		if cerr != nil {
+			continue
+		}
+		desired[clean] = struct{}{}
 	}
 
 	// Walk current files ONLY under ownedPath.
@@ -849,6 +1011,9 @@ func (g *GitFileStore) RestoreSubpath(ctx context.Context, scope SourceWorkspace
 	}
 	current := map[string]struct{}{}
 	if dirExists(walkRoot) {
+		if err := rejectSymlinkComponents(dir, owned, true); owned != "." && err != nil {
+			return ReplaceTreeResult{}, err
+		}
 		if err := filepath.WalkDir(walkRoot, func(p string, d fs.DirEntry, err error) error {
 			if err != nil {
 				return err
@@ -875,43 +1040,70 @@ func (g *GitFileStore) RestoreSubpath(ctx context.Context, scope SourceWorkspace
 	}
 
 	var written, deleted []string
-	// Restore/write desired files from commitSHA.
+	// Restore/write desired files from commitSHA, enforcing symlink protection
+	// on every parent component and target path.
 	for p := range desired {
-		data, _, err := g.runGitBytes(ctx, dir, nil, "show", commitSHA+":"+p)
+		clean, err := cleanProjectPath(p)
 		if err != nil {
-			return ReplaceTreeResult{}, fmt.Errorf("read %q at %s: %w", p, commitSHA, err)
+			return ReplaceTreeResult{}, err
 		}
-		target := filepath.Join(dir, filepath.FromSlash(p))
+		target := filepath.Join(dir, filepath.FromSlash(clean))
 		if err := ensureWithin(dir, target); err != nil {
 			return ReplaceTreeResult{}, err
+		}
+		if err := rejectSymlinkComponents(dir, clean, true); err != nil {
+			return ReplaceTreeResult{}, err
+		}
+		if err := rejectSymlink(target, clean); err != nil {
+			return ReplaceTreeResult{}, err
+		}
+		data, _, err := g.runGitBytes(ctx, dir, nil, "show", commitSHA+":"+clean)
+		if err != nil {
+			return ReplaceTreeResult{}, fmt.Errorf("read %q at %s: %w", clean, commitSHA, err)
 		}
 		if existing, err := os.ReadFile(target); err == nil && bytes.Equal(existing, data) {
 			continue
 		}
-		if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+		if err := mkdirAllForFile(dir, clean); err != nil {
+			return ReplaceTreeResult{}, err
+		}
+		if err := rejectSymlinkComponents(dir, clean, true); err != nil {
+			return ReplaceTreeResult{}, err
+		}
+		if err := rejectSymlink(target, clean); err != nil {
 			return ReplaceTreeResult{}, err
 		}
 		if err := writeFileAtomically(filepath.Dir(target), target, data, 0o644, false); err != nil {
 			return ReplaceTreeResult{}, err
 		}
-		written = append(written, p)
+		written = append(written, clean)
 	}
 	// Delete files under ownedPath that do not exist at commitSHA (unless preserved).
 	for p := range current {
-		if _, ok := desired[p]; ok {
+		clean, err := cleanProjectPath(p)
+		if err != nil {
+			return ReplaceTreeResult{}, err
+		}
+		if _, ok := desired[clean]; ok {
 			continue
 		}
-		if _, keep := preserve[p]; keep {
+		if _, keep := preserve[clean]; keep {
 			continue
 		}
-		target := filepath.Join(dir, filepath.FromSlash(p))
+		target := filepath.Join(dir, filepath.FromSlash(clean))
 		if err := ensureWithin(dir, target); err != nil {
+			return ReplaceTreeResult{}, err
+		}
+		if err := rejectSymlinkComponents(dir, clean, true); err != nil {
+			return ReplaceTreeResult{}, err
+		}
+		if err := rejectSymlink(target, clean); err != nil {
 			return ReplaceTreeResult{}, err
 		}
 		if err := os.Remove(target); err != nil && !errors.Is(err, fs.ErrNotExist) {
 			return ReplaceTreeResult{}, err
 		}
-		deleted = append(deleted, p)
+		deleted = append(deleted, clean)
 	}
 	sort.Strings(written)
 	sort.Strings(deleted)
@@ -997,6 +1189,9 @@ func (g *GitFileStore) ReadClosureDelta(ctx context.Context, scope SourceWorkspa
 	if sinceRevision == 0 || since == "" || !dirExists(filepath.Join(dir, ".git")) {
 		return ClosureDelta{FullRequired: true, HeadCommitSHA: head}, nil
 	}
+	if err := validateCommitSHA(since); err != nil {
+		return ClosureDelta{FullRequired: true, HeadCommitSHA: head}, nil
+	}
 	if _, _, err := g.runGit(ctx, dir, nil, "cat-file", "-e", since+"^{commit}"); err != nil {
 		return ClosureDelta{FullRequired: true, HeadCommitSHA: head}, nil
 	}
@@ -1005,7 +1200,7 @@ func (g *GitFileStore) ReadClosureDelta(ctx context.Context, scope SourceWorkspa
 	deletedSet := map[string]struct{}{}
 
 	// Committed + staged + unstaged diff vs sinceCommitSHA.
-	stdout, _, err := g.runGit(ctx, dir, nil, "diff", "--name-status", "--no-renames", "-z", since)
+	stdout, _, err := g.runGit(ctx, dir, nil, "diff", "--name-status", "--no-renames", "-z", since, "--")
 	if err != nil {
 		return ClosureDelta{FullRequired: true, HeadCommitSHA: head}, nil
 	}
@@ -1034,6 +1229,42 @@ func (g *GitFileStore) ReadClosureDelta(ctx context.Context, scope SourceWorkspa
 		}
 	}
 
+	// Incorporate ledger SourceDeletions since sinceRevision so deletions of
+	// previously untracked/uncommitted files are not silently missed.
+	// Project-backed ledgers (projectledger.Ledger) require ProjectName, so
+	// callers attach the full Scope via ContextWithLedgerScope.
+	if ledger, ok := LedgerFromContext(ctx); ok && ledger != nil {
+		readScope := Scope{
+			Cluster:             scope.Cluster,
+			SourceWorkspaceName: scope.Name,
+			SourceWorkspaceUID:  scope.UID,
+		}
+		if sc, hasScope := LedgerScopeFromContext(ctx); hasScope && strings.TrimSpace(sc.ProjectName) != "" {
+			if sc.Cluster == "" {
+				sc.Cluster = scope.Cluster
+			}
+			if sc.SourceWorkspaceName == "" {
+				sc.SourceWorkspaceName = scope.Name
+			}
+			if sc.SourceWorkspaceUID == "" {
+				sc.SourceWorkspaceUID = scope.UID
+			}
+			readScope = sc
+		}
+		if strings.TrimSpace(readScope.ProjectName) != "" {
+			if rec, lerr := ledger.Read(ctx, readScope); lerr == nil {
+				for _, del := range rec.SourceDeletions {
+					if del.Revision > sinceRevision && del.Path != "" {
+						if _, statErr := os.Lstat(filepath.Join(dir, filepath.FromSlash(del.Path))); errors.Is(statErr, fs.ErrNotExist) {
+							deletedSet[del.Path] = struct{}{}
+							delete(changedSet, del.Path)
+						}
+					}
+				}
+			}
+		}
+	}
+
 	allChanged := map[string]struct{}{}
 	delta := ClosureDelta{HeadCommitSHA: head}
 	for p := range changedSet {
@@ -1058,7 +1289,9 @@ func (g *GitFileStore) ReadClosureDelta(ctx context.Context, scope SourceWorkspa
 	}
 	for p := range deletedSet {
 		allChanged[p] = struct{}{}
-		if MatchesClosure(p, closure) {
+		// Include deleted root workspace manifests even when RootManifests
+		// was computed only from currently-present files.
+		if MatchesClosure(p, closure) || (closure.Path != "." && IsRootWorkspaceManifest(p)) {
 			delta.Deleted = append(delta.Deleted, p)
 		}
 	}
@@ -1137,6 +1370,7 @@ func (g *GitFileStore) SearchFiles(ctx context.Context, scope SourceWorkspaceSco
 			return nil
 		}
 		scanner := bufio.NewScanner(bytes.NewReader(data))
+		scanner.Buffer(make([]byte, 0, 64*1024), maxSearchFileBytes+1)
 		lineNo := 0
 		for scanner.Scan() {
 			lineNo++
@@ -1146,15 +1380,15 @@ func (g *GitFileStore) SearchFiles(ctx context.Context, scope SourceWorkspaceSco
 				hay = strings.ToLower(line)
 			}
 			if strings.Contains(hay, query) {
-				snippet := strings.TrimSpace(line)
-				if len(snippet) > 240 {
-					snippet = snippet[:240]
-				}
+				snippet := truncateUTF8Bytes(strings.TrimSpace(line), 240)
 				matches = append(matches, SearchMatch{Path: relSlash, Line: lineNo, Snippet: snippet})
 				if len(matches) >= limit {
 					return errStopWalk
 				}
 			}
+		}
+		if err := scanner.Err(); err != nil {
+			return err
 		}
 		return nil
 	})
@@ -1165,16 +1399,25 @@ func (g *GitFileStore) SearchFiles(ctx context.Context, scope SourceWorkspaceSco
 }
 
 // DeleteCheckout implements GitWorkspace: removes the local git checkout
-// directory for scope.
+// directory and associated .sourceworkspaces-meta directory for scope.
 func (g *GitFileStore) DeleteCheckout(ctx context.Context, scope SourceWorkspaceScope) error {
-	unlock := g.lockScope(scope)
-	defer unlock()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	// Hold only the in-process ref-counted lock while removing both the
+	// checkout directory and the metadata/lock directory so we never unlink
+	// an actively held flock file.
+	releaseMem := acquireInProcessScopeLock(sharedScopeKey(g.root, scope))
+	defer releaseMem()
 	dir, err := g.CheckoutDir(scope)
 	if err != nil {
 		return err
 	}
 	if err := os.RemoveAll(dir); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return fmt.Errorf("delete source workspace checkout: %w", err)
+	}
+	if err := deleteSourceWorkspaceMeta(g.root, scope); err != nil {
+		return fmt.Errorf("delete source workspace metadata: %w", err)
 	}
 	return nil
 }
@@ -1301,8 +1544,14 @@ func (g *GitFileStore) conflictPathsLocked(ctx context.Context, dir string) ([]s
 	return sortedKeys(seen), nil
 }
 
-func (g *GitFileStore) diffNameOnlyLocked(ctx context.Context, dir string, creds *CloneCredentials, from, to string) ([]string, error) {
-	out, _, err := g.runGit(ctx, dir, creds, "diff", "--name-only", "-z", from, to)
+func (g *GitFileStore) diffNameOnlyThreeDotLocked(ctx context.Context, dir string, creds *CloneCredentials, from, to string) ([]string, error) {
+	if err := validateCommitSHA(from); err != nil {
+		return nil, err
+	}
+	if err := validateCommitSHA(to); err != nil {
+		return nil, err
+	}
+	out, _, err := g.runGit(ctx, dir, creds, "diff", "--name-only", "-z", from+"..."+to, "--")
 	if err != nil {
 		return nil, err
 	}
@@ -1353,6 +1602,10 @@ func (g *GitFileStore) runGitRaw(ctx context.Context, dir string, creds *CloneCr
 	}
 	configs := [][2]string{
 		{"core.hooksPath", "/dev/null"},
+		{"core.symlinks", "false"},
+		{"core.fsmonitor", "false"},
+		{"core.sshCommand", "false"},
+		{"submodule.recurse", "false"},
 		{"protocol.file.allow", fileAllow},
 		{"protocol.ext.allow", "never"},
 		{"http.followRedirects", "false"},
@@ -1371,7 +1624,8 @@ func (g *GitFileStore) runGitRaw(ctx context.Context, dir string, creds *CloneCr
 	}
 	env := []string{
 		"PATH=" + os.Getenv("PATH"),
-		"HOME=" + dir,
+		"HOME=/nonexistent",
+		"XDG_CONFIG_HOME=/nonexistent",
 		"LANG=C",
 		"GIT_TERMINAL_PROMPT=0",
 		"GIT_CONFIG_NOSYSTEM=1",
@@ -1444,14 +1698,130 @@ func redactToken(s, username, token string) string {
 func sanitizeCommitSubject(msg string) string {
 	msg = strings.ReplaceAll(msg, "\r\n", " ")
 	msg = strings.ReplaceAll(msg, "\n", " ")
+	msg = strings.ReplaceAll(msg, "\r", " ")
+	msg = strings.ReplaceAll(msg, "\t", " ")
+	msg = strings.Map(func(r rune) rune {
+		if r < 0x20 || r == 0x7f {
+			return -1
+		}
+		return r
+	}, msg)
 	msg = strings.TrimSpace(msg)
 	if msg == "" {
 		return "Implementation snapshot"
 	}
-	if len(msg) > 200 {
-		msg = strings.TrimSpace(msg[:200])
+	return strings.TrimSpace(truncateUTF8Bytes(msg, 200))
+}
+
+func truncateUTF8Bytes(s string, maxBytes int) string {
+	if len(s) <= maxBytes {
+		return s
 	}
-	return msg
+	n := maxBytes
+	for n > 0 && !utf8.RuneStart(s[n]) {
+		n--
+	}
+	return s[:n]
+}
+
+func validateGitBranch(branch string) error {
+	if branch == "" || strings.HasPrefix(branch, "-") || strings.HasPrefix(branch, ".") ||
+		strings.HasSuffix(branch, "/") || strings.HasSuffix(branch, ".lock") ||
+		strings.Contains(branch, "..") || strings.Contains(branch, "//") ||
+		strings.Contains(branch, "@{") || strings.ContainsAny(branch, ":~^?*[]\\") {
+		return fmt.Errorf("invalid git branch %q", branch)
+	}
+	for _, r := range branch {
+		if r < 0x20 || r == 0x7f || unicode.IsSpace(r) {
+			return fmt.Errorf("invalid git branch %q", branch)
+		}
+	}
+	return nil
+}
+
+func validateGitRef(ref string) error {
+	if ref == "" || strings.HasPrefix(ref, "-") || strings.Contains(ref, "..") ||
+		strings.Contains(ref, "@{") || strings.ContainsAny(ref, ":\\") {
+		return fmt.Errorf("invalid git ref %q", ref)
+	}
+	for _, r := range ref {
+		if r < 0x20 || r == 0x7f || unicode.IsSpace(r) {
+			return fmt.Errorf("invalid git ref %q", ref)
+		}
+	}
+	return nil
+}
+
+func validateCommitSHA(sha string) error {
+	if len(sha) < 7 || len(sha) > 64 {
+		return fmt.Errorf("invalid commit SHA %q", sha)
+	}
+	for i := 0; i < len(sha); i++ {
+		c := sha[i]
+		isHex := (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')
+		if !isHex {
+			return fmt.Errorf("invalid commit SHA %q", sha)
+		}
+	}
+	return nil
+}
+
+// recoverRepoStateLocked cleans up leftover git lock and in-progress
+// rebase/merge/cherry-pick/revert state after a crashed process. Must be
+// called while holding the exclusive per-scope flock.
+func (g *GitFileStore) recoverRepoStateLocked(ctx context.Context, dir string) {
+	gitDir := filepath.Join(dir, ".git")
+	if !dirExists(gitDir) {
+		return
+	}
+	indexLock := filepath.Join(gitDir, "index.lock")
+	if _, err := os.Lstat(indexLock); err == nil {
+		_ = os.Remove(indexLock)
+	}
+	if dirExists(filepath.Join(gitDir, "rebase-merge")) || dirExists(filepath.Join(gitDir, "rebase-apply")) {
+		_, _, _ = g.runGit(ctx, dir, nil, "rebase", "--abort")
+	}
+	if _, err := os.Lstat(filepath.Join(gitDir, "MERGE_HEAD")); err == nil {
+		_, _, _ = g.runGit(ctx, dir, nil, "merge", "--abort")
+	}
+	if _, err := os.Lstat(filepath.Join(gitDir, "CHERRY_PICK_HEAD")); err == nil {
+		_, _, _ = g.runGit(ctx, dir, nil, "cherry-pick", "--abort")
+	}
+	if _, err := os.Lstat(filepath.Join(gitDir, "REVERT_HEAD")); err == nil {
+		_, _, _ = g.runGit(ctx, dir, nil, "revert", "--abort")
+	}
+}
+
+// ensureGitInfoExcludeLocked ensures atomic FileStore temp files
+// (.workspace-write-*) are ignored by git status and git add -A.
+func (g *GitFileStore) ensureGitInfoExcludeLocked(dir string) error {
+	gitDir := filepath.Join(dir, ".git")
+	if !dirExists(gitDir) {
+		return nil
+	}
+	infoDir := filepath.Join(gitDir, "info")
+	if err := os.MkdirAll(infoDir, 0o700); err != nil {
+		return err
+	}
+	excludePath := filepath.Join(infoDir, "exclude")
+	const pattern = workspaceTempFilePrefix + "*"
+	existing, err := os.ReadFile(excludePath)
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	for _, line := range strings.Split(string(existing), "\n") {
+		if strings.TrimSpace(line) == pattern {
+			return nil
+		}
+	}
+	var b strings.Builder
+	b.Write(existing)
+	if len(existing) > 0 && !strings.HasSuffix(string(existing), "\n") {
+		b.WriteByte('\n')
+	}
+	b.WriteString(pattern)
+	b.WriteByte('\n')
+	return writeFileAtomically(infoDir, excludePath, []byte(b.String()), 0o600, false)
 }
 
 func normalizePathspecs(paths []string) []string {
@@ -1508,6 +1878,3 @@ func dirExists(p string) bool {
 	info, err := os.Stat(p)
 	return err == nil && info.IsDir()
 }
-
-// Keep unused imports guard satisfied.
-var _ = io.EOF

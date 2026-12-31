@@ -125,6 +125,8 @@ func FindPathOverlap(projects []appsv1alpha1.Project, candidate *appsv1alpha1.Pr
 	if err != nil {
 		return "", "", err
 	}
+	// Deterministic winner tie-break so two concurrently created overlapping
+	// Projects never deadlock each other in PathOverlap forever.
 	for i := range projects {
 		other := &projects[i]
 		if other.Name == candidate.Name || other.DeletionTimestamp != nil || other.Spec.Repository == nil {
@@ -136,8 +138,10 @@ func FindPathOverlap(projects []appsv1alpha1.Project, candidate *appsv1alpha1.Pr
 		if ResolveRepositoryBranch(other, repo) != candBranch {
 			continue
 		}
+		candAttached := strings.TrimSpace(candidate.Spec.SourceWorkspaceRef) != ""
+		otherAttached := strings.TrimSpace(other.Spec.SourceWorkspaceRef) != ""
 		// Never let an unattached newcomer block an already-attached Project.
-		if strings.TrimSpace(candidate.Spec.SourceWorkspaceRef) != "" && strings.TrimSpace(other.Spec.SourceWorkspaceRef) == "" {
+		if candAttached && !otherAttached {
 			continue
 		}
 		otherPath, err := appsworkspace.NormalizeRepoPath(other.Spec.Repository.Path)
@@ -148,11 +152,33 @@ func FindPathOverlap(projects []appsv1alpha1.Project, candidate *appsv1alpha1.Pr
 		if err != nil {
 			continue
 		}
-		if overlap {
-			return other.Name, otherPath, nil
+		if !overlap {
+			continue
 		}
+		// When neither is attached yet, break ties deterministically by
+		// (CreationTimestamp, Name): the earlier Project wins and proceeds.
+		if !candAttached && !otherAttached && projectPrecedes(candidate, other) {
+			continue
+		}
+		return other.Name, otherPath, nil
 	}
 	return "", "", nil
+}
+
+// projectPrecedes reports whether a wins deterministic tie-breaking over b
+// (older CreationTimestamp first, then lexicographically smaller Name).
+func projectPrecedes(a, b *appsv1alpha1.Project) bool {
+	at, bt := a.CreationTimestamp.Time, b.CreationTimestamp.Time
+	if !at.IsZero() && !bt.IsZero() && !at.Equal(bt) {
+		return at.Before(bt)
+	}
+	if !at.IsZero() && bt.IsZero() {
+		return true
+	}
+	if at.IsZero() && !bt.IsZero() {
+		return false
+	}
+	return a.Name < b.Name
 }
 
 // ProjectsForRepository returns all non-deleting Projects referencing repoRef.
@@ -210,17 +236,33 @@ func HasOtherRepositoryUsers(projects []appsv1alpha1.Project, repoRef, excludeNa
 }
 
 // HasOtherSourceWorkspaceUsers reports whether any non-deleting Project other
-// than excludeName references swsName.
+// than excludeName references swsName (either via Spec.SourceWorkspaceRef or
+// via EffectiveSourceWorkspaceName for newborn Projects whose ref isn't patched
+// yet).
 func HasOtherSourceWorkspaceUsers(projects []appsv1alpha1.Project, swsName, excludeName string) bool {
+	return HasOtherSourceWorkspaceUsersWithRepo(projects, nil, swsName, excludeName)
+}
+
+// HasOtherSourceWorkspaceUsersWithRepo is like HasOtherSourceWorkspaceUsers
+// but also resolves default branches using repo when available.
+func HasOtherSourceWorkspaceUsersWithRepo(projects []appsv1alpha1.Project, repo *unstructured.Unstructured, swsName, excludeName string) bool {
 	name := strings.TrimSpace(swsName)
 	if name == "" {
 		return false
 	}
-	for _, p := range projects {
+	for i := range projects {
+		p := &projects[i]
 		if p.Name == excludeName || p.DeletionTimestamp != nil {
 			continue
 		}
 		if strings.TrimSpace(p.Spec.SourceWorkspaceRef) == name {
+			return true
+		}
+		var effectiveRepo *unstructured.Unstructured
+		if repo != nil && p.Spec.Repository != nil && strings.TrimSpace(p.Spec.Repository.RepositoryRef) == repo.GetName() {
+			effectiveRepo = repo
+		}
+		if EffectiveSourceWorkspaceName(p, effectiveRepo) == name {
 			return true
 		}
 	}

@@ -462,8 +462,10 @@ func TestReconcileLosesTheClaimRace(t *testing.T) {
 	if swsCond == nil || swsCond.Status != metav1.ConditionFalse || swsCond.Reason != "PathOverlap" {
 		t.Errorf("expected PathOverlap on overlapping sibling, got %+v", swsCond)
 	}
-	if checkouts != 0 {
-		t.Errorf("expected 0 checkouts while both projects overlap at \".\", got %d", checkouts)
+	// Deterministic (CreationTimestamp, Name) tie-break: "shop" wins over
+	// "shop-again", preventing mutual PathOverlap deadlock.
+	if checkouts != 1 {
+		t.Errorf("expected 1 checkout for winning project \"shop\" (not mutual deadlock), got %d", checkouts)
 	}
 }
 

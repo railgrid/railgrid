@@ -87,8 +87,9 @@ type engaged struct {
 	w *workspace
 }
 
-func (e engaged) GetClient() client.Client { return e.w.client }
-func (e engaged) GetConfig() *rest.Config  { return e.w.config }
+func (e engaged) GetClient() client.Client     { return e.w.client }
+func (e engaged) GetAPIReader() client.Reader  { return e.w.client }
+func (e engaged) GetConfig() *rest.Config      { return e.w.config }
 
 func (w *workspace) reconcile(t *testing.T, name string) error {
 	t.Helper()
@@ -413,8 +414,23 @@ func TestReconcileRefusesARepositoryItDoesNotClaim(t *testing.T) {
 		t.Errorf("the legacy Repository label was unexpectedly mutated: %v", repo.GetLabels())
 	}
 	swsCond := meta.FindStatusCondition(w.project(t, "shop").Status.Conditions, appsv1alpha1.ProjectConditionSourceWorkspaceReady)
+	if swsCond == nil || swsCond.Status != metav1.ConditionFalse || swsCond.Reason != "SourceWorkspacePending" {
+		t.Fatalf("expected SourceWorkspacePending before SourceWorkspace controller marks it Ready, got %+v", swsCond)
+	}
+	var sw appsv1alpha1.SourceWorkspace
+	if err := w.client.Get(t.Context(), types.NamespacedName{Name: w.project(t, "shop").Spec.SourceWorkspaceRef}, &sw); err != nil {
+		t.Fatal(err)
+	}
+	sw.Status.Phase = appsv1alpha1.SourceWorkspacePhaseReady
+	if err := w.client.Status().Update(t.Context(), &sw); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.reconcile(t, "shop"); err != nil {
+		t.Fatal(err)
+	}
+	swsCond = meta.FindStatusCondition(w.project(t, "shop").Status.Conditions, appsv1alpha1.ProjectConditionSourceWorkspaceReady)
 	if swsCond == nil || swsCond.Status != metav1.ConditionTrue {
-		t.Fatalf("expected SourceWorkspaceReady=True for non-overlapping N:1 binding, got %+v", swsCond)
+		t.Fatalf("expected SourceWorkspaceReady=True once SourceWorkspace is Ready, got %+v", swsCond)
 	}
 }
 

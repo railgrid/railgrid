@@ -458,11 +458,9 @@ func (s *Server) run(ctx context.Context, provider dynamic.Interface, identity u
 			err = publisher.VerifySnapshot(ctx, conn, credential, repo, snapshot)
 		} else {
 			err = publisher.PublishSnapshot(ctx, conn, credential, repo, snapshot, in.Branch, in.ExpectedHead)
-			if err == nil {
-				if deleter, ok := s.Snapshots.(snapshotstore.Deleter); ok {
-					_ = deleter.Delete(ctx, req.Cluster, s.snapshotScope(identity, in), in.BundleRef)
-				}
-			}
+			// Do not eagerly delete content-addressed staged snapshots on publish:
+			// concurrent replicas sharing identical content and retries after a
+			// dropped response depend on the TTL/sweeper lifecycle instead.
 		}
 		output = map[string]any{"commit": snapshot.Commit, "tree": snapshot.Tree}
 	}

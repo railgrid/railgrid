@@ -2251,11 +2251,6 @@ func (in *SourceWorkspaceStatus) DeepCopyInto(out *SourceWorkspaceStatus) {
 		*out = make([]string, len(*in))
 		copy(*out, *in)
 	}
-	if in.PendingCommit != nil {
-		in, out := &in.PendingCommit, &out.PendingCommit
-		*out = new(ProjectPendingCommit)
-		(*in).DeepCopyInto(*out)
-	}
 	if in.AttachedProjects != nil {
 		in, out := &in.AttachedProjects, &out.AttachedProjects
 		*out = make([]string, len(*in))
@@ -2265,21 +2260,6 @@ func (in *SourceWorkspaceStatus) DeepCopyInto(out *SourceWorkspaceStatus) {
 		in, out := &in.LastSourceChange, &out.LastSourceChange
 		*out = new(ProjectSourceChange)
 		**out = **in
-	}
-	if in.SourceDeletions != nil {
-		in, out := &in.SourceDeletions, &out.SourceDeletions
-		*out = make([]ProjectSourceDeletion, len(*in))
-		copy(*out, *in)
-	}
-	if in.SourcePathAttributions != nil {
-		in, out := &in.SourcePathAttributions, &out.SourcePathAttributions
-		*out = make([]ProjectSourcePathAttribution, len(*in))
-		copy(*out, *in)
-	}
-	if in.Settlement != nil {
-		in, out := &in.Settlement, &out.Settlement
-		*out = new(ProjectCommitSettlement)
-		(*in).DeepCopyInto(*out)
 	}
 	if in.LastSyncTime != nil {
 		in, out := &in.LastSyncTime, &out.LastSyncTime

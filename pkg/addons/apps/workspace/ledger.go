@@ -534,6 +534,25 @@ type SourceChange struct {
 }
 
 type mutationOriginContextKey struct{}
+type ledgerScopeContextKey struct{}
+
+// ContextWithLedgerScope attaches a full workspace Scope (including
+// ProjectName/ProjectUID) so SourceWorkspace-keyed operations like
+// GitFileStore.ReadClosureDelta can read SourceDeletions from Project-backed
+// ledgers such as projectledger.Ledger.
+func ContextWithLedgerScope(ctx context.Context, scope Scope) context.Context {
+	return context.WithValue(ctx, ledgerScopeContextKey{}, scope)
+}
+
+// LedgerScopeFromContext returns the Scope attached by ContextWithLedgerScope,
+// if any.
+func LedgerScopeFromContext(ctx context.Context) (Scope, bool) {
+	if ctx == nil {
+		return Scope{}, false
+	}
+	sc, ok := ctx.Value(ledgerScopeContextKey{}).(Scope)
+	return sc, ok
+}
 
 // ContextWithMutationOrigin attaches server-owned turn provenance to a short
 // workspace transaction. It is never parsed from client-provided headers.

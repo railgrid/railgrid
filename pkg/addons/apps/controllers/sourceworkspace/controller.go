@@ -29,7 +29,9 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"sync"
 	"time"
+	"unicode/utf8"
 
 	"k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -39,6 +41,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/rest"
+	"k8s.io/client-go/util/workqueue"
 	"k8s.io/klog/v2"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -55,6 +58,8 @@ import (
 	"sigs.k8s.io/multicluster-runtime/pkg/multicluster"
 	mcreconcile "sigs.k8s.io/multicluster-runtime/pkg/reconcile"
 
+	"net/url"
+
 	appsv1alpha1 "github.com/railgrid/railgrid/pkg/addons/apps/apis/v1alpha1"
 	"github.com/railgrid/railgrid/pkg/addons/apps/utils/bindings"
 	appsworkspace "github.com/railgrid/railgrid/pkg/addons/apps/workspace"
@@ -64,8 +69,15 @@ import (
 var connectionGVK = schema.GroupVersionKind{Group: "code.railgrid.ai", Version: "v1alpha1", Kind: "Connection"}
 
 const (
-	retryRequeueDelay = 30 * time.Second
-	convergeAttempts  = 3
+	retryRequeueDelay    = 30 * time.Second
+	conflictRequeueDelay = 2 * time.Minute
+	convergeAttempts     = 3
+
+	maxUncommittedPaths = 4096
+	maxConflictPaths    = 1024
+	maxAttachedProjects = 512
+	maxLastSyncErrorLen = 2048
+	maxConditionMsgLen  = 1024
 )
 
 // Reconciler reconciles SourceWorkspace objects across all bound workspaces.
@@ -84,7 +96,9 @@ type Reconciler struct {
 	// Now overrides time.Now in tests.
 	Now func() time.Time
 
-	clusters virtualworkspace.Clusters
+	clusters      virtualworkspace.Clusters
+	codeOnce      sync.Once
+	defaultClient *HTTPCodeClient
 }
 
 // SetupWithManager registers the SourceWorkspace controller with mgr.
@@ -94,11 +108,11 @@ func (r *Reconciler) SetupWithManager(mgr mcmanager.Manager) error {
 		Named("apps-sourceworkspace").
 		WithOptions(controller.TypedOptions[mcreconcile.Request]{MaxConcurrentReconciles: 4}).
 		For(&appsv1alpha1.SourceWorkspace{}, mcbuilder.WithPredicates(sourceWorkspaceWatchPredicate())).
-		Watches(&appsv1alpha1.Project{}, mchandler.EnqueueRequestsFromMapFunc(sourceWorkspacesOfProject))
+		Watches(&appsv1alpha1.Project{}, sourceWorkspacesOfProject)
 	if !r.SkipCodeWatch {
 		repo := &unstructured.Unstructured{}
 		repo.SetGroupVersionKind(bindings.RepositoryGVK)
-		b = b.Watches(repo, sourceWorkspacesOfRepository)
+		b = b.Watches(repo, sourceWorkspacesOfRepository, mcbuilder.WithPredicates(repositoryWatchPredicate()))
 	}
 	return b.Complete(r)
 }
@@ -118,6 +132,9 @@ func sourceWorkspaceWatchPredicate() predicate.Predicate {
 			if e.ObjectOld.GetDeletionTimestamp().IsZero() != e.ObjectNew.GetDeletionTimestamp().IsZero() {
 				return true
 			}
+			if !slices.Equal(e.ObjectOld.GetFinalizers(), e.ObjectNew.GetFinalizers()) {
+				return true
+			}
 			if !maps.Equal(e.ObjectOld.GetAnnotations(), e.ObjectNew.GetAnnotations()) {
 				return true
 			}
@@ -134,16 +151,73 @@ func sourceWorkspaceWatchPredicate() predicate.Predicate {
 	}
 }
 
-func sourceWorkspacesOfProject(_ context.Context, obj client.Object) []reconcile.Request {
-	p, ok := obj.(*appsv1alpha1.Project)
-	if !ok {
-		return nil
+func repositoryWatchPredicate() predicate.Predicate {
+	return predicate.Funcs{
+		CreateFunc:  func(event.CreateEvent) bool { return true },
+		DeleteFunc:  func(event.DeleteEvent) bool { return true },
+		GenericFunc: func(event.GenericEvent) bool { return true },
+		UpdateFunc: func(e event.UpdateEvent) bool {
+			oldRepo, okOld := e.ObjectOld.(*unstructured.Unstructured)
+			newRepo, okNew := e.ObjectNew.(*unstructured.Unstructured)
+			if !okOld || !okNew {
+				return true
+			}
+			if repositoryReady(oldRepo) != repositoryReady(newRepo) {
+				return true
+			}
+			oldBranch, _, _ := unstructured.NestedString(oldRepo.Object, "status", "defaultBranch")
+			newBranch, _, _ := unstructured.NestedString(newRepo.Object, "status", "defaultBranch")
+			if oldBranch != newBranch {
+				return true
+			}
+			oldConn, _, _ := unstructured.NestedString(oldRepo.Object, "spec", "connectionRef")
+			newConn, _, _ := unstructured.NestedString(newRepo.Object, "spec", "connectionRef")
+			return oldConn != newConn
+		},
 	}
-	ref := strings.TrimSpace(p.Spec.SourceWorkspaceRef)
-	if ref == "" {
-		return nil
+}
+
+func sourceWorkspacesOfProject(name multicluster.ClusterName, _ cluster.Cluster) handler.TypedEventHandler[client.Object, mcreconcile.Request] {
+	enqueue := func(q workqueue.TypedRateLimitingInterface[mcreconcile.Request], ref string) {
+		if ref = strings.TrimSpace(ref); ref != "" {
+			q.Add(mcreconcile.Request{ClusterName: name, Request: reconcile.Request{NamespacedName: types.NamespacedName{Name: ref}}})
+		}
 	}
-	return []reconcile.Request{{NamespacedName: types.NamespacedName{Name: ref}}}
+	return handler.TypedFuncs[client.Object, mcreconcile.Request]{
+		CreateFunc: func(_ context.Context, e event.TypedCreateEvent[client.Object], q workqueue.TypedRateLimitingInterface[mcreconcile.Request]) {
+			if p, ok := e.Object.(*appsv1alpha1.Project); ok {
+				enqueue(q, p.Spec.SourceWorkspaceRef)
+			}
+		},
+		DeleteFunc: func(_ context.Context, e event.TypedDeleteEvent[client.Object], q workqueue.TypedRateLimitingInterface[mcreconcile.Request]) {
+			if p, ok := e.Object.(*appsv1alpha1.Project); ok {
+				enqueue(q, p.Spec.SourceWorkspaceRef)
+			}
+		},
+		UpdateFunc: func(_ context.Context, e event.TypedUpdateEvent[client.Object], q workqueue.TypedRateLimitingInterface[mcreconcile.Request]) {
+			oldP, okOld := e.ObjectOld.(*appsv1alpha1.Project)
+			newP, okNew := e.ObjectNew.(*appsv1alpha1.Project)
+			if !okOld || !okNew {
+				return
+			}
+			oldRef := strings.TrimSpace(oldP.Spec.SourceWorkspaceRef)
+			newRef := strings.TrimSpace(newP.Spec.SourceWorkspaceRef)
+			// Only enqueue when SourceWorkspaceRef changes or deletion starts,
+			// avoiding status ping-pong storms.
+			if oldRef == newRef && oldP.DeletionTimestamp.IsZero() == newP.DeletionTimestamp.IsZero() {
+				return
+			}
+			enqueue(q, oldRef)
+			if newRef != oldRef {
+				enqueue(q, newRef)
+			}
+		},
+		GenericFunc: func(_ context.Context, e event.TypedGenericEvent[client.Object], q workqueue.TypedRateLimitingInterface[mcreconcile.Request]) {
+			if p, ok := e.Object.(*appsv1alpha1.Project); ok {
+				enqueue(q, p.Spec.SourceWorkspaceRef)
+			}
+		},
+	}
 }
 
 func sourceWorkspacesOfRepository(name multicluster.ClusterName, cl cluster.Cluster) handler.TypedEventHandler[client.Object, mcreconcile.Request] {
@@ -173,15 +247,18 @@ func (r *Reconciler) codeClient() CodeClient {
 	if r.Code != nil {
 		return r.Code
 	}
-	return &HTTPCodeClient{
-		Configs: func(ctx context.Context, clusterName string) (*rest.Config, error) {
-			cl, err := r.clusters.GetCluster(ctx, multicluster.ClusterName(clusterName))
-			if err != nil {
-				return nil, err
-			}
-			return cl.GetConfig(), nil
-		},
-	}
+	r.codeOnce.Do(func() {
+		r.defaultClient = &HTTPCodeClient{
+			Configs: func(ctx context.Context, clusterName string) (*rest.Config, error) {
+				cl, err := r.clusters.GetCluster(ctx, multicluster.ClusterName(clusterName))
+				if err != nil {
+					return nil, err
+				}
+				return cl.GetConfig(), nil
+			},
+		}
+	})
+	return r.defaultClient
 }
 
 // Reconcile brings one SourceWorkspace's local git checkout and remote sync
@@ -222,7 +299,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req mcreconcile.Request) (ct
 		if err := c.Update(ctx, &sws); err != nil {
 			return ctrl.Result{}, err
 		}
-		return ctrl.Result{}, nil
+		return ctrl.Result{Requeue: true}, nil
 	}
 
 	// Track attached Projects.
@@ -256,7 +333,8 @@ func (r *Reconciler) Reconcile(ctx context.Context, req mcreconcile.Request) (ct
 			headSHA = st.HeadCommitSHA
 			dirty = st.DirtyPaths
 		}
-		return ctrl.Result{}, r.updateStatus(ctx, c, &sws, func(s *appsv1alpha1.SourceWorkspaceStatus) {
+		var unattachedRev int64
+		err = r.updateStatus(ctx, c, &sws, func(s *appsv1alpha1.SourceWorkspaceStatus) {
 			s.AttachedProjects = attached
 			s.Phase = appsv1alpha1.SourceWorkspacePhaseUnattached
 			s.HeadCommitSHA = headSHA
@@ -268,10 +346,22 @@ func (r *Reconciler) Reconcile(ctx context.Context, req mcreconcile.Request) (ct
 			if s.SourceRevision == 0 {
 				s.SourceRevision = 1
 			}
+			unattachedRev = s.SourceRevision
 			setCondition(s, appsv1alpha1.SourceWorkspaceConditionReady, metav1.ConditionTrue, "Unattached", "Local git workspace ready; waiting for repository binding", sws.Generation)
 			setCondition(s, appsv1alpha1.SourceWorkspaceConditionSynced, metav1.ConditionTrue, "Unattached", "No remote attached", sws.Generation)
 			setCondition(s, appsv1alpha1.SourceWorkspaceConditionSyncConflict, metav1.ConditionFalse, "NoConflict", "No sync conflicts", sws.Generation)
 		})
+		if err == nil && r.Files != nil && unattachedRev > 0 {
+			fileScope := appsworkspace.Scope{
+				Cluster:             scope.Cluster,
+				SourceWorkspaceName: scope.Name,
+				SourceWorkspaceUID:  scope.UID,
+			}
+			if curLocal, lerr := r.Files.LocalTreeRevision(ctx, fileScope); lerr == nil && curLocal == 0 {
+				_ = r.Files.SetLocalTreeRevision(ctx, fileScope, uint64(unattachedRev))
+			}
+		}
+		return ctrl.Result{}, err
 	}
 
 	// Attached to a code Repository.
@@ -320,7 +410,11 @@ func (r *Reconciler) Reconcile(ctx context.Context, req mcreconcile.Request) (ct
 	if connRef != "" {
 		gotConn := &unstructured.Unstructured{}
 		gotConn.SetGroupVersionKind(connectionGVK)
-		if err := c.Get(ctx, types.NamespacedName{Name: connRef}, gotConn); err == nil {
+		if err := c.Get(ctx, types.NamespacedName{Name: connRef}, gotConn); err != nil {
+			if !apierrors.IsNotFound(err) {
+				return ctrl.Result{RequeueAfter: retryRequeueDelay}, r.recordSyncError(ctx, c, &sws, attached, sws.Status.HeadCommitSHA, sws.Status.UpstreamCommitSHA, now, fmt.Errorf("read Connection %q: %w", connRef, err))
+			}
+		} else {
 			conn = gotConn
 		}
 	}
@@ -375,11 +469,8 @@ func (r *Reconciler) Reconcile(ctx context.Context, req mcreconcile.Request) (ct
 		})
 	}
 	if syncRes.Conflict {
-		msg := fmt.Sprintf("Sync conflict on %d path(s): %s", len(syncRes.ConflictPaths), strings.Join(syncRes.ConflictPaths, ", "))
-		if len(msg) > 512 {
-			msg = msg[:512]
-		}
-		return ctrl.Result{}, r.updateStatus(ctx, c, &sws, func(s *appsv1alpha1.SourceWorkspaceStatus) {
+		msg := truncateUTF8Bytes(fmt.Sprintf("Sync conflict on %d path(s): %s", len(syncRes.ConflictPaths), strings.Join(syncRes.ConflictPaths, ", ")), 512)
+		return ctrl.Result{RequeueAfter: conflictRequeueDelay}, r.updateStatus(ctx, c, &sws, func(s *appsv1alpha1.SourceWorkspaceStatus) {
 			s.AttachedProjects = attached
 			s.Phase = appsv1alpha1.SourceWorkspacePhaseConflict
 			s.HeadCommitSHA = syncRes.HeadCommitSHA
@@ -400,23 +491,53 @@ func (r *Reconciler) Reconcile(ctx context.Context, req mcreconcile.Request) (ct
 		return ctrl.Result{RequeueAfter: retryRequeueDelay}, err
 	}
 
-	prRef, prURL := sws.Status.PullRequestRef, sws.Status.PullRequestURL
+	prRef, prURL := sws.Status.PullRequestRef, sanitizeHTTPURL(sws.Status.PullRequestURL)
 	headSHA := st.HeadCommitSHA
 	upstreamSHA := syncRes.UpstreamCommitSHA
 	if upstreamSHA == "" {
 		upstreamSHA = st.UpstreamCommitSHA
 	}
+	publishedSHA := sws.Status.PublishedCommitSHA
 	publishMode := strings.TrimSpace(sws.Spec.PublishMode)
 	if publishMode == "" {
 		publishMode = appsv1alpha1.SourcePublishModeDirect
 	}
 
-	// Publish dirty/ahead commits when not in conflict.
-	if len(st.DirtyPaths) > 0 || (headSHA != "" && upstreamSHA != "" && headSHA != upstreamSHA) {
+	// Determine whether local changes need committing and/or publishing.
+	// In PR mode, compare headSHA against PublishedCommitSHA (not base
+	// upstreamSHA) so we do not re-commit/re-bundle on every reconcile.
+	needPublish := len(st.DirtyPaths) > 0
+	if !needPublish && headSHA != "" {
+		if publishMode == appsv1alpha1.SourcePublishModePullRequest {
+			needPublish = headSHA != publishedSHA
+		} else {
+			needPublish = upstreamSHA == "" || headSHA != upstreamSHA
+		}
+	}
+
+	if needPublish {
+		targetBranch := branch
+		expectedHead := upstreamSHA
+		commitBase := upstreamSHA
+		if publishMode == appsv1alpha1.SourcePublishModePullRequest {
+			targetBranch = "railgrid/" + sws.Name
+			remoteHead, herr := code.BranchHead(ctx, id, targetBranch)
+			if herr != nil {
+				log.Info("Failed to read PR branch head; retrying", "branch", targetBranch, "err", herr)
+				return ctrl.Result{RequeueAfter: retryRequeueDelay}, r.recordSyncError(ctx, c, &sws, attached, headSHA, upstreamSHA, now, herr)
+			}
+			expectedHead = remoteHead
+			if remoteHead != "" {
+				// Base the next canonical PR commit directly on the current PR
+				// branch head so PublishSnapshot advances it cleanly instead of
+				// rejecting a non-fast-forward commit parented on baseBranch.
+				commitBase = remoteHead
+			}
+		}
 		pub, err := r.Git.CommitLocal(ctx, scope, appsworkspace.PublishOptions{
 			Message:      commitSubject(st.DirtyPaths),
 			Branch:       branch,
-			ExpectedHead: upstreamSHA,
+			ExpectedHead: commitBase,
 			PublishMode:  publishMode,
 			BaseBranch:   sws.Spec.BaseBranch,
 		})
@@ -424,31 +545,23 @@ func (r *Reconciler) Reconcile(ctx context.Context, req mcreconcile.Request) (ct
 			return ctrl.Result{RequeueAfter: retryRequeueDelay}, err
 		}
 		if len(pub.Bundle) > 0 {
-			targetBranch := branch
-			expectedHead := upstreamSHA
 			skipPublish := false
-			if publishMode == appsv1alpha1.SourcePublishModePullRequest {
-				targetBranch = "railgrid/" + sws.Name
-				expectedHead = ""
-				if remoteHead, herr := code.BranchHead(ctx, id, targetBranch); herr == nil {
-					expectedHead = remoteHead
-				}
-				if expectedHead != "" && expectedHead == pub.CommitSHA {
-					headSHA = pub.CommitSHA
-					skipPublish = true
-					if prURL == "" {
-						base := strings.TrimSpace(sws.Spec.BaseBranch)
-						if base == "" {
-							base = branch
-						}
-						pr, prErr := code.FindOrCreatePullRequest(ctx, id, targetBranch, base, pub.CommitSHA, "Railgrid sync: "+sws.Name, "Automated changes published from SourceWorkspace `"+sws.Name+"`.")
-						if prErr != nil {
-							log.Info("PullRequest creation failed; retrying", "err", prErr)
-							return ctrl.Result{RequeueAfter: retryRequeueDelay}, r.recordSyncError(ctx, c, &sws, attached, headSHA, upstreamSHA, now, prErr)
-						}
-						prRef = fmt.Sprintf("#%d", pr.Number)
-						prURL = pr.URL
+			if publishMode == appsv1alpha1.SourcePublishModePullRequest && expectedHead != "" && expectedHead == pub.CommitSHA {
+				headSHA = pub.CommitSHA
+				publishedSHA = pub.CommitSHA
+				skipPublish = true
+				if prURL == "" {
+					base := strings.TrimSpace(sws.Spec.BaseBranch)
+					if base == "" {
+						base = branch
 					}
+					pr, prErr := code.FindOrCreatePullRequest(ctx, id, targetBranch, base, pub.CommitSHA, "Railgrid sync: "+sws.Name, "Automated changes published from SourceWorkspace `"+sws.Name+"`.")
+					if prErr != nil {
+						log.Info("PullRequest creation failed; retrying", "err", prErr)
+						return ctrl.Result{RequeueAfter: retryRequeueDelay}, r.recordSyncError(ctx, c, &sws, attached, headSHA, upstreamSHA, now, prErr)
+					}
+					prRef = fmt.Sprintf("#%d", pr.Number)
+					prURL = sanitizeHTTPURL(pr.URL)
 				}
 			}
 			if !skipPublish {
@@ -488,6 +601,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req mcreconcile.Request) (ct
 					return ctrl.Result{RequeueAfter: retryRequeueDelay}, r.recordSyncError(ctx, c, &sws, attached, pub.CommitSHA, upstreamSHA, now, err)
 				}
 				headSHA = pub.CommitSHA
+				publishedSHA = pub.CommitSHA
 				if publishMode == appsv1alpha1.SourcePublishModePullRequest {
 					base := strings.TrimSpace(sws.Spec.BaseBranch)
 					if base == "" {
@@ -499,7 +613,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req mcreconcile.Request) (ct
 						return ctrl.Result{RequeueAfter: retryRequeueDelay}, r.recordSyncError(ctx, c, &sws, attached, headSHA, upstreamSHA, now, prErr)
 					}
 					prRef = fmt.Sprintf("#%d", pr.Number)
-					prURL = pr.URL
+					prURL = sanitizeHTTPURL(pr.URL)
 				} else {
 					upstreamSHA = pub.CommitSHA
 				}
@@ -517,6 +631,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req mcreconcile.Request) (ct
 		s.Phase = appsv1alpha1.SourceWorkspacePhaseReady
 		s.HeadCommitSHA = headSHA
 		s.UpstreamCommitSHA = upstreamSHA
+		s.PublishedCommitSHA = publishedSHA
 		s.UncommittedPaths = st.DirtyPaths
 		s.ConflictPaths = nil
 		s.PullRequestRef = prRef
@@ -573,7 +688,14 @@ func (r *Reconciler) updateStatus(ctx context.Context, c client.Client, sws *app
 		}
 		before := current.Status.DeepCopy()
 		mutate(&current.Status)
-		if equality.Semantic.DeepEqual(*before, current.Status) {
+		clampSourceWorkspaceStatus(&current.Status)
+		// Exclude timestamp-only churn from the equality check so healthy
+		// no-op reconciles do not trigger continuous watch storms.
+		beforeCmp := before.DeepCopy()
+		afterCmp := current.Status.DeepCopy()
+		beforeCmp.LastSyncTime, beforeCmp.UpdatedAt = nil, nil
+		afterCmp.LastSyncTime, afterCmp.UpdatedAt = nil, nil
+		if equality.Semantic.DeepEqual(*beforeCmp, *afterCmp) {
 			*sws = *current
 			return nil
 		}
@@ -586,6 +708,49 @@ func (r *Reconciler) updateStatus(ctx context.Context, c client.Client, sws *app
 			return err
 		}
 	}
+}
+
+func clampSourceWorkspaceStatus(s *appsv1alpha1.SourceWorkspaceStatus) {
+	if len(s.UncommittedPaths) > maxUncommittedPaths {
+		s.UncommittedPaths = s.UncommittedPaths[:maxUncommittedPaths]
+	}
+	if len(s.LastChangedPaths) > maxUncommittedPaths {
+		s.LastChangedPaths = s.LastChangedPaths[:maxUncommittedPaths]
+	}
+	if len(s.ConflictPaths) > maxConflictPaths {
+		s.ConflictPaths = s.ConflictPaths[:maxConflictPaths]
+	}
+	if len(s.AttachedProjects) > maxAttachedProjects {
+		s.AttachedProjects = s.AttachedProjects[:maxAttachedProjects]
+	}
+	s.LastSyncError = truncateUTF8Bytes(s.LastSyncError, maxLastSyncErrorLen)
+	s.PullRequestURL = sanitizeHTTPURL(s.PullRequestURL)
+}
+
+func truncateUTF8Bytes(s string, maxBytes int) string {
+	if len(s) <= maxBytes {
+		return s
+	}
+	n := maxBytes
+	for n > 0 && !utf8.RuneStart(s[n]) {
+		n--
+	}
+	return s[:n]
+}
+
+func sanitizeHTTPURL(raw string) string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return ""
+	}
+	u, err := url.Parse(raw)
+	if err != nil || u.Host == "" {
+		return ""
+	}
+	if u.Scheme != "https" && u.Scheme != "http" {
+		return ""
+	}
+	return raw
 }
 
 func attachedProjectNames(projects []appsv1alpha1.Project, swsName string) []string {
@@ -608,9 +773,7 @@ func repositoryReady(repo *unstructured.Unstructured) bool {
 }
 
 func setCondition(status *appsv1alpha1.SourceWorkspaceStatus, condType string, condStatus metav1.ConditionStatus, reason, message string, generation int64) {
-	if len(message) > 1024 {
-		message = message[:1024]
-	}
+	message = truncateUTF8Bytes(message, maxConditionMsgLen)
 	apimeta.SetStatusCondition(&status.Conditions, metav1.Condition{
 		Type:               condType,
 		Status:             condStatus,

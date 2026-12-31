@@ -118,7 +118,10 @@ func (r *Reconciler) seed(ctx context.Context, c client.Client, cluster string, 
 				if err := c.Get(ctx, types.NamespacedName{Name: strings.TrimSpace(p.Spec.SourceWorkspaceRef)}, &sw); err != nil {
 					return seedResult{condition: seedCondition(metav1.ConditionFalse, SeedPendingReason, "Waiting for the project's SourceWorkspace to be ready")}, nil
 				}
-				if sw.Status.Phase == appsv1alpha1.SourceWorkspacePhasePending || sw.Status.Phase == "" {
+				if sw.Status.Phase == appsv1alpha1.SourceWorkspacePhaseError {
+					return seedResult{condition: seedCondition(metav1.ConditionFalse, seedFailedReason, "SourceWorkspace failed: "+sw.Status.LastSyncError)}, nil
+				}
+				if sw.Status.Phase != appsv1alpha1.SourceWorkspacePhaseReady {
 					return seedResult{condition: seedCondition(metav1.ConditionFalse, SeedPendingReason, "Waiting for the project's SourceWorkspace to clone the repository")}, nil
 				}
 				next.RepositoryUID, next.CommitSHA, next.Importing = string(repo.GetUID()), sw.Status.HeadCommitSHA, nil

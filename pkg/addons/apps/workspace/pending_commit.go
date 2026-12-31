@@ -42,8 +42,8 @@ func (s *FileStore) RecordPendingCommit(ctx context.Context, scope Scope, pendin
 	if s == nil {
 		return errors.New("project workspace store is not configured")
 	}
-	s.mutationMu.Lock()
-	defer s.mutationMu.Unlock()
+	unlock := s.lockMutation(scope)
+	defer unlock()
 	ledger, err := s.ledgerFor(ctx)
 	if err != nil {
 		return err
@@ -74,8 +74,8 @@ func (s *FileStore) ReservePendingCommit(ctx context.Context, scope Scope, pendi
 	if s == nil {
 		return errors.New("project workspace store is not configured")
 	}
-	s.mutationMu.Lock()
-	defer s.mutationMu.Unlock()
+	unlock := s.lockMutation(scope)
+	defer unlock()
 	ledger, err := s.ledgerFor(ctx)
 	if err != nil {
 		return err
@@ -118,8 +118,8 @@ func (s *FileStore) BindPendingCommitName(ctx context.Context, scope Scope, requ
 	if requestID == "" || name == "" {
 		return errors.New("pending commit request ID and name are required")
 	}
-	s.mutationMu.Lock()
-	defer s.mutationMu.Unlock()
+	unlock := s.lockMutation(scope)
+	defer unlock()
 	ledger, err := s.ledgerFor(ctx)
 	if err != nil {
 		return err
@@ -186,8 +186,8 @@ func (s *FileStore) blockPendingCommit(ctx context.Context, scope Scope, request
 	if len(reason) > 64 || len(message) > 512 {
 		return false, errors.New("pending commit block reason or message exceeds its limit")
 	}
-	s.mutationMu.Lock()
-	defer s.mutationMu.Unlock()
+	unlock := s.lockMutation(scope)
+	defer unlock()
 	ledger, err := s.ledgerFor(ctx)
 	if err != nil {
 		return false, err
@@ -245,8 +245,8 @@ func (s *FileStore) ClearNamedPendingCommitBlock(ctx context.Context, scope Scop
 	if name == "" || reason == "" || blockedAt == nil {
 		return false, errors.New("clearing a named pending commit block requires its name, reason, and block timestamp")
 	}
-	s.mutationMu.Lock()
-	defer s.mutationMu.Unlock()
+	unlock := s.lockMutation(scope)
+	defer unlock()
 	ledger, err := s.ledgerFor(ctx)
 	if err != nil {
 		return false, err
@@ -278,8 +278,8 @@ func (s *FileStore) retryBlockedPendingCommit(ctx context.Context, scope Scope, 
 	if requestID == "" || token == "" || len(token) > 160 {
 		return false, errors.New("retrying a blocked commit requires its request ID and a token of at most 160 characters")
 	}
-	s.mutationMu.Lock()
-	defer s.mutationMu.Unlock()
+	unlock := s.lockMutation(scope)
+	defer unlock()
 	ledger, err := s.ledgerFor(ctx)
 	if err != nil {
 		return false, err
@@ -308,8 +308,8 @@ func (s *FileStore) PendingCommit(ctx context.Context, scope Scope) (PendingComm
 	if s == nil {
 		return PendingCommit{}, false, errors.New("project workspace store is not configured")
 	}
-	s.mutationMu.Lock()
-	defer s.mutationMu.Unlock()
+	unlock := s.lockMutation(scope)
+	defer unlock()
 	ledger, err := s.ledgerFor(ctx)
 	if err != nil {
 		return PendingCommit{}, false, err
@@ -365,8 +365,8 @@ func (s *FileStore) ClearPendingCommit(ctx context.Context, scope Scope, request
 	if requestID != "" && name == "" {
 		return false, errors.New("keyed pending commit clear requires its bound RepositoryCommit name")
 	}
-	s.mutationMu.Lock()
-	defer s.mutationMu.Unlock()
+	unlock := s.lockMutation(scope)
+	defer unlock()
 	ledger, err := s.ledgerFor(ctx)
 	if err != nil {
 		return false, err
@@ -391,8 +391,8 @@ func (s *FileStore) DiscardUnverifiedReservation(ctx context.Context, scope Scop
 	if requestID == "" {
 		return false, errors.New("pending commit request ID is required")
 	}
-	s.mutationMu.Lock()
-	defer s.mutationMu.Unlock()
+	unlock := s.lockMutation(scope)
+	defer unlock()
 	ledger, err := s.ledgerFor(ctx)
 	if err != nil {
 		return false, err
@@ -445,8 +445,8 @@ func (s *FileStore) failPendingCommit(ctx context.Context, scope Scope, requestI
 	if requestID != "" && name == "" {
 		return false, errors.New("keyed pending commit failure requires its bound RepositoryCommit name")
 	}
-	s.mutationMu.Lock()
-	defer s.mutationMu.Unlock()
+	unlock := s.lockMutation(scope)
+	defer unlock()
 	ledger, err := s.ledgerFor(ctx)
 	if err != nil {
 		return false, err

@@ -95,8 +95,8 @@ func (s *FileStore) WithReadSnapshot(
 		return err
 	}
 
-	s.mutationMu.Lock()
-	defer s.mutationMu.Unlock()
+	unlock := s.lockMutation(scope)
+	defer unlock()
 	if err := ctx.Err(); err != nil {
 		return err
 	}

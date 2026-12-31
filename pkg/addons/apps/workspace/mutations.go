@@ -158,8 +158,8 @@ func (s *FileStore) CreateFile(ctx context.Context, scope Scope, opts CreateOpti
 	if err := validateMutationContent(opts.Path, opts.Content); err != nil {
 		return MutationResult{}, err
 	}
-	s.mutationMu.Lock()
-	defer s.mutationMu.Unlock()
+	unlock := s.lockMutation(scope)
+	defer unlock()
 
 	clean, _ := cleanProjectPath(opts.Path)
 	_, existed, err := s.readMutationTarget(ctx, scope, clean)
@@ -191,8 +191,8 @@ func (s *FileStore) ReplaceFile(ctx context.Context, scope Scope, opts ReplaceOp
 	if err := validateExpectedVersion(clean, opts.ExpectedVersion); err != nil {
 		return MutationResult{}, err
 	}
-	s.mutationMu.Lock()
-	defer s.mutationMu.Unlock()
+	unlock := s.lockMutation(scope)
+	defer unlock()
 
 	before, existed, err := s.readMutationTargetLimited(ctx, scope, clean, MaxWriteBytes)
 	if err != nil {
@@ -308,8 +308,8 @@ func (s *FileStore) editFile(ctx context.Context, scope Scope, opts EditOptions,
 	if !requireVersion {
 		opts.ExpectedVersion = ""
 	}
-	s.mutationMu.Lock()
-	defer s.mutationMu.Unlock()
+	unlock := s.lockMutation(scope)
+	defer unlock()
 	before, existed, err := s.readMutationTargetLimited(ctx, scope, clean, MaxWriteBytes)
 	if err != nil {
 		var tooLarge *workspaceFileTooLargeError
@@ -388,8 +388,8 @@ func (s *FileStore) PutFile(ctx context.Context, scope Scope, opts PutOptions) (
 			return MutationResult{}, err
 		}
 	}
-	s.mutationMu.Lock()
-	defer s.mutationMu.Unlock()
+	unlock := s.lockMutation(scope)
+	defer unlock()
 
 	current, err := s.inspectMutationTarget(ctx, scope, clean)
 	if err != nil {
@@ -528,8 +528,8 @@ func (s *FileStore) DeleteFile(ctx context.Context, scope Scope, opts DeleteOpti
 	if err := validateExpectedVersion(clean, opts.ExpectedVersion); err != nil {
 		return MutationResult{}, err
 	}
-	s.mutationMu.Lock()
-	defer s.mutationMu.Unlock()
+	unlock := s.lockMutation(scope)
+	defer unlock()
 	current, err := s.inspectMutationTarget(ctx, scope, clean)
 	if err != nil {
 		return MutationResult{}, err
@@ -605,8 +605,8 @@ func (s *FileStore) MoveFile(ctx context.Context, scope Scope, opts MoveOptions)
 	if err := validateExpectedVersion(source, opts.ExpectedVersion); err != nil {
 		return MutationResult{}, err
 	}
-	s.mutationMu.Lock()
-	defer s.mutationMu.Unlock()
+	unlock := s.lockMutation(scope)
+	defer unlock()
 	current, err := s.inspectMutationTarget(ctx, scope, source)
 	if err != nil {
 		return MutationResult{}, err
