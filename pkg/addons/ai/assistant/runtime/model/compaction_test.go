@@ -1095,8 +1095,8 @@ func TestCalibrationTriggersTier1PruningAndResetsAfterPruneAndCompact(t *testing
 	if pruned := l.pruneToolResults(l.minPruneSavings()); pruned != 1 {
 		t.Fatalf("pruneToolResults = %d, want 1", pruned)
 	}
-	if l.lastInputTokens != 0 || l.lastMsgCount != 0 {
-		t.Fatalf("expected calibration reset after pruneToolResults, got input=%d count=%d", l.lastInputTokens, l.lastMsgCount)
+	if l.lastInputTokens >= 4400 || l.lastInputTokens <= 0 || l.lastMsgCount != len(msgs)-1 {
+		t.Fatalf("expected calibration decremented by pruned bytes before lastMsgCount, got input=%d count=%d", l.lastInputTokens, l.lastMsgCount)
 	}
 
 	// Verify calibration also resets after compact().
@@ -1168,5 +1168,167 @@ func TestCalibratedUsageFromStreamTriggersTier1Pruning(t *testing.T) {
 	}
 	if len(s.compacted) != 0 {
 		t.Fatalf("expected Tier-1 pruning without full compaction, got %d compactions", len(s.compacted))
+	}
+}
+
+func TestCompactionOmitsDynamicSystem(t *testing.T) {
+	var runs atomic.Int32
+	large := strings.Repeat("d", 1600)
+	ts := ledgered(t, tool("read", assistant.ToolRead, tools.ApprovalNever, &runs, func(json.RawMessage) (string, error) {
+		return large, nil
+	}))
+	in := input(ts)
+	in.TurnSystem = []string{"<turn_context>volatile annotation and slash skill</turn_context>"}
+	in.CacheKey = "cache-key-1"
+
+	model := &scripted{window: 400, steps: []func(llm.Request) (llm.Response, error){
+		func(req llm.Request) (llm.Response, error) {
+			if !slices.Equal(req.DynamicSystem, in.TurnSystem) {
+				return llm.Response{}, fmt.Errorf("work request DynamicSystem = %q, want %q", req.DynamicSystem, in.TurnSystem)
+			}
+			if req.CacheKey != in.CacheKey {
+				return llm.Response{}, fmt.Errorf("work request CacheKey = %q, want %q", req.CacheKey, in.CacheKey)
+			}
+			return llm.Response{ToolCalls: []runtime.ToolCall{{ID: "r1", Name: "read", Arguments: "{}"}}}, nil
+		},
+		func(req llm.Request) (llm.Response, error) {
+			if len(req.Tools) != 0 || len(req.Messages) == 0 || req.Messages[len(req.Messages)-1].Content != runtime.CompactionPrompt {
+				return llm.Response{}, fmt.Errorf("expected compaction request, got tools=%d", len(req.Tools))
+			}
+			if len(req.DynamicSystem) != 0 {
+				return llm.Response{}, fmt.Errorf("compaction request must omit DynamicSystem, got %q", req.DynamicSystem)
+			}
+			if req.CacheKey != in.CacheKey {
+				return llm.Response{}, fmt.Errorf("compaction request CacheKey = %q, want %q", req.CacheKey, in.CacheKey)
+			}
+			return llm.Response{Content: "clean summary"}, nil
+		},
+		func(req llm.Request) (llm.Response, error) {
+			if !slices.Equal(req.DynamicSystem, in.TurnSystem) {
+				return llm.Response{}, fmt.Errorf("post-compaction work request DynamicSystem = %q, want %q", req.DynamicSystem, in.TurnSystem)
+			}
+			return llm.Response{Content: "done"}, nil
+		},
+	}}
+
+	s := &sink{}
+	out, err := newRuntime(model).Start(context.Background(), turn, in, s)
+	if err != nil || out.Status != runtime.StatusCompleted || out.Final != "done" {
+		t.Fatalf("outcome %+v err=%v", out, err)
+	}
+	if len(s.compacted) != 1 {
+		t.Fatalf("expected 1 compaction, got %d", len(s.compacted))
+	}
+}
+
+func TestPartialPrunePreservesCalibrationAboveBudget(t *testing.T) {
+	// window=6000 => budget=4500, minPruneSavings=450.
+	// Raw runes/4 heuristic for 5 rounds (~2200 bytes each) is ~2800 < 4500.
+	// Provider reported InputTokens=6000 at lastMsgCount=len(msgs)-1; pruning r1
+	// saves ~538 tokens, leaving calibrated estimate well above 4500.
+	big := strings.Repeat("x", 2200)
+	msgs := []runtime.Message{{Role: runtime.RoleUser, Content: "inspect"}}
+	for i := 1; i <= 5; i++ {
+		id := fmt.Sprintf("r%d", i)
+		msgs = append(msgs,
+			runtime.Message{Role: runtime.RoleAssistant, ToolCalls: []runtime.ToolCall{{ID: id, Name: "read", Arguments: fmt.Sprintf(`{"path":"f%d.go"}`, i)}}},
+			runtime.Message{Role: runtime.RoleTool, ToolCallID: id, Name: "read", Content: big},
+		)
+	}
+
+	l := &loop{
+		r:               New(Options{ContextWindow: 6000}),
+		client:          &scripted{window: 6000, steps: []func(llm.Request) (llm.Response, error){say("summary")}},
+		sink:            &sink{},
+		st:              &state{Messages: msgs},
+		lastInputTokens: 6000,
+		lastMsgCount:    len(msgs) - 1,
+	}
+
+	origToolTokens := tokens(msgs[2].Content)
+	if pruned := l.pruneToolResults(l.minPruneSavings()); pruned != 1 {
+		t.Fatalf("pruneToolResults = %d, want 1", pruned)
+	}
+	wantSaved := origToolTokens - tokens(l.st.Messages[2].Content)
+	if l.lastInputTokens != 6000-int64(wantSaved) {
+		t.Fatalf("lastInputTokens = %d, want %d", l.lastInputTokens, 6000-int64(wantSaved))
+	}
+	if l.estimate() <= l.budget() {
+		t.Fatalf("expected calibrated estimate %d to remain > budget %d after partial prune", l.estimate(), l.budget())
+	}
+
+	// compact() still zeroes lastInputTokens and lastMsgCount.
+	if err := l.compact(context.Background(), false); err != nil {
+		t.Fatal(err)
+	}
+	if l.lastInputTokens != 0 || l.lastMsgCount != 0 {
+		t.Fatalf("expected calibration reset after compact, got input=%d count=%d", l.lastInputTokens, l.lastMsgCount)
+	}
+
+	// Subtraction clamps at 0 when savedBeforeCalib exceeds lastInputTokens.
+	msgs2 := []runtime.Message{{Role: runtime.RoleUser, Content: "inspect"}}
+	for i := 1; i <= 5; i++ {
+		id := fmt.Sprintf("r%d", i)
+		msgs2 = append(msgs2,
+			runtime.Message{Role: runtime.RoleAssistant, ToolCalls: []runtime.ToolCall{{ID: id, Name: "read", Arguments: fmt.Sprintf(`{"path":"f%d.go"}`, i)}}},
+			runtime.Message{Role: runtime.RoleTool, ToolCallID: id, Name: "read", Content: big},
+		)
+	}
+	l2 := &loop{
+		r:               New(Options{ContextWindow: 6000}),
+		st:              &state{Messages: msgs2},
+		lastInputTokens: 100,
+		lastMsgCount:    len(msgs2),
+	}
+	if pruned := l2.pruneToolResults(1); pruned != 1 {
+		t.Fatalf("pruneToolResults (clamp) = %d, want 1", pruned)
+	}
+	if l2.lastInputTokens != 0 {
+		t.Fatalf("expected clamped lastInputTokens = 0, got %d", l2.lastInputTokens)
+	}
+
+	// End-to-end: loop.run() proceeds to Tier-2 compaction after partial prune
+	// when calibrated usage remains over budget despite low runes/4 heuristic.
+	var runs atomic.Int32
+	ts := ledgered(t, tool("read", assistant.ToolRead, tools.ApprovalNever, &runs, func(json.RawMessage) (string, error) {
+		return big, nil
+	}))
+	client := &usageScriptedClient{window: 6000, steps: []func(llm.Request) (llm.Response, error){
+		func(llm.Request) (llm.Response, error) {
+			return llm.Response{ToolCalls: []runtime.ToolCall{{ID: "r1", Name: "read", Arguments: `{"path":"1.go"}`}}, Usage: assistant.Usage{InputTokens: 800, Completeness: assistant.UsageComplete}}, nil
+		},
+		func(llm.Request) (llm.Response, error) {
+			return llm.Response{ToolCalls: []runtime.ToolCall{{ID: "r2", Name: "read", Arguments: `{"path":"2.go"}`}}, Usage: assistant.Usage{InputTokens: 1600, Completeness: assistant.UsageComplete}}, nil
+		},
+		func(llm.Request) (llm.Response, error) {
+			return llm.Response{ToolCalls: []runtime.ToolCall{{ID: "r3", Name: "read", Arguments: `{"path":"3.go"}`}}, Usage: assistant.Usage{InputTokens: 2400, Completeness: assistant.UsageComplete}}, nil
+		},
+		func(llm.Request) (llm.Response, error) {
+			return llm.Response{ToolCalls: []runtime.ToolCall{{ID: "r4", Name: "read", Arguments: `{"path":"4.go"}`}}, Usage: assistant.Usage{InputTokens: 3200, Completeness: assistant.UsageComplete}}, nil
+		},
+		func(llm.Request) (llm.Response, error) {
+			return llm.Response{ToolCalls: []runtime.ToolCall{{ID: "r5", Name: "read", Arguments: `{"path":"5.go"}`}}, Usage: assistant.Usage{InputTokens: 6000, Completeness: assistant.UsageComplete}}, nil
+		},
+		func(req llm.Request) (llm.Response, error) {
+			if len(req.Tools) != 0 || len(req.Messages) == 0 || req.Messages[len(req.Messages)-1].Content != runtime.CompactionPrompt {
+				return llm.Response{}, fmt.Errorf("expected Tier-2 compaction after partial calibrated prune, got tools=%d len=%d", len(req.Tools), len(req.Messages))
+			}
+			if !strings.HasPrefix(req.Messages[2].Content, prunedToolOutputPrefix) {
+				return llm.Response{}, fmt.Errorf("expected r1 pruned before Tier-2 compaction, got len=%d", len(req.Messages[2].Content))
+			}
+			return llm.Response{Content: "compacted after partial prune"}, nil
+		},
+		func(llm.Request) (llm.Response, error) {
+			return llm.Response{Content: "done after tier2"}, nil
+		},
+	}}
+	rt := New(Options{NewClient: func([]resolve.Settings) (Client, error) { return client, nil }})
+	s := &sink{}
+	out, err := rt.Start(context.Background(), turn, input(ts), s)
+	if err != nil || out.Status != runtime.StatusCompleted || out.Final != "done after tier2" {
+		t.Fatalf("outcome %+v err=%v", out, err)
+	}
+	if len(s.compacted) != 1 {
+		t.Fatalf("expected 1 compaction after partial calibrated prune, got %d", len(s.compacted))
 	}
 }

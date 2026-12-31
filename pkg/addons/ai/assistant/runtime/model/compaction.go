@@ -286,12 +286,17 @@ func (l *loop) pruneToolResults(minSavingsTokens int) int {
 	if len(edits) == 0 || totalSaved < minSavingsTokens {
 		return 0
 	}
+	savedBeforeCalib := 0
 	for _, e := range edits {
 		l.st.Messages[e.idx].Content = e.stub
 		l.st.Messages[e.idx].Images = nil
+		if e.idx < l.lastMsgCount {
+			savedBeforeCalib += e.saved
+		}
 	}
-	l.lastInputTokens = 0
-	l.lastMsgCount = 0
+	if l.lastInputTokens > 0 {
+		l.lastInputTokens = max(l.lastInputTokens-int64(savedBeforeCalib), 0)
+	}
 	return len(edits)
 }
 
@@ -353,7 +358,9 @@ func (l *loop) compact(ctx context.Context, preserveTail bool) error {
 	var summary string
 	for attempt := 0; ; attempt++ {
 		input := append(append([]runtime.Message(nil), history...), runtime.Message{Role: runtime.RoleUser, Content: runtime.CompactionPrompt})
-		resp, err := l.client.Stream(ctx, l.request(input, nil), nil)
+		compactReq := l.request(input, nil)
+		compactReq.DynamicSystem = nil
+		resp, err := l.client.Stream(ctx, compactReq, nil)
 		if err == nil {
 			l.st.Usage = addUsage(l.st.Usage, resp.Usage)
 			summary = strings.TrimSpace(resp.Content)

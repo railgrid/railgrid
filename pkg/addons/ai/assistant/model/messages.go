@@ -359,6 +359,18 @@ func markLastCacheableMessageBlock(messages []messagesMessage) {
 				content[j] = b
 				return
 			case toolResultBlock:
+				switch c := b.Content.(type) {
+				case string:
+					if strings.TrimSpace(c) == "" {
+						continue
+					}
+				case []any:
+					if len(c) == 0 {
+						continue
+					}
+				case nil:
+					continue
+				}
 				b.CacheControl = ephemeralCache
 				content[j] = b
 				return

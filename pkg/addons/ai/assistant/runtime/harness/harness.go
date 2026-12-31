@@ -581,7 +581,7 @@ func (t *run) startRequest(ctx context.Context, in runtime.Input) (runner.StartR
 	req.ApprovedInput = approved
 	req.SystemPrompt = systemPrompt(in.System, in.Messages)
 	continuing := req.SessionID != "" && (t.session.hasPromptedTurn() || len(in.Messages) <= 1)
-	req.Instructions = instructions(in.Messages, continuing, t.cfg.TurnInstructions...)
+	req.Instructions = instructions(in.Messages, continuing, append(append([]string(nil), in.TurnSystem...), t.cfg.TurnInstructions...)...)
 	if strings.TrimSpace(req.Instructions) == "" {
 		return req, errors.New("the turn has nothing to ask the harness")
 	}

@@ -22,32 +22,37 @@ import (
 	aiv1alpha1 "github.com/railgrid/railgrid/pkg/addons/ai/apis/v1alpha1"
 )
 
+func hasModelFamily(id, fam string) bool {
+	return id == fam || strings.HasPrefix(id, fam+"-") || strings.HasPrefix(id, fam+".")
+}
+
 // DefaultContextWindow returns the built-in context window size in tokens for
 // well-known model families when a Model CR does not set spec.contextWindow.
 // Unknown models return 0 so callers keep their own fallback.
 func DefaultContextWindow(_ aiv1alpha1.ModelProviderType, modelID string) int64 {
 	id := strings.ToLower(strings.TrimSpace(modelID))
-	if _, after, ok := strings.Cut(id, "/"); ok {
-		id = after
+	if i := strings.LastIndex(id, "/"); i >= 0 {
+		id = id[i+1:]
 	}
 	switch {
-	case strings.HasPrefix(id, "gemini-2.5"),
-		strings.HasPrefix(id, "gemini-3"),
-		strings.HasPrefix(id, "gemini-4"):
+	case hasModelFamily(id, "gpt-5-chat"):
+		return 128_000
+	case hasModelFamily(id, "gemini-2.5"),
+		hasModelFamily(id, "gemini-3"),
+		hasModelFamily(id, "gemini-4"),
+		hasModelFamily(id, "gpt-4.1"):
 		return 1_000_000
-	case strings.HasPrefix(id, "claude-opus-4"),
-		strings.HasPrefix(id, "claude-sonnet-4"),
-		strings.HasPrefix(id, "claude-haiku-4"),
-		strings.HasPrefix(id, "claude-opus-5"),
-		strings.HasPrefix(id, "claude-sonnet-5"),
-		strings.HasPrefix(id, "claude-haiku-5"):
-		return 200_000
-	case strings.HasPrefix(id, "gpt-4.1"):
-		return 1_000_000
-	case strings.HasPrefix(id, "gpt-5"),
-		strings.HasPrefix(id, "o3"),
-		strings.HasPrefix(id, "o4"):
+	case hasModelFamily(id, "gpt-5"):
 		return 400_000
+	case hasModelFamily(id, "o3"),
+		hasModelFamily(id, "o4"),
+		hasModelFamily(id, "claude-opus-4"),
+		hasModelFamily(id, "claude-sonnet-4"),
+		hasModelFamily(id, "claude-haiku-4"),
+		hasModelFamily(id, "claude-opus-5"),
+		hasModelFamily(id, "claude-sonnet-5"),
+		hasModelFamily(id, "claude-haiku-5"):
+		return 200_000
 	default:
 		return 0
 	}

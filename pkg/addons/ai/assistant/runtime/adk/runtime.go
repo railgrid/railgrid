@@ -632,7 +632,8 @@ func (a *agent) build(ctx context.Context) (adk.TypedAgent[*schema.Message], err
 	if a.opts.MaxIterations > 0 {
 		iterations = a.opts.MaxIterations
 	}
-	instruction := strings.TrimSpace(strings.Join(nonEmpty(a.in.System), "\n\n"))
+	parts := append(append([]string(nil), a.in.System...), a.in.TurnSystem...)
+	instruction := strings.TrimSpace(strings.Join(nonEmpty(parts), "\n\n"))
 	t.mu.Lock()
 	t.instruction = instruction
 	t.mu.Unlock()

@@ -465,6 +465,34 @@ func TestMessagesPromptCaching(t *testing.T) {
 		}
 	})
 
+	t.Run("empty tool_result blocks are skipped by markLastCacheableMessageBlock", func(t *testing.T) {
+		for _, tc := range []struct {
+			name    string
+			content any
+		}{
+			{name: "empty string", content: ""},
+			{name: "whitespace string", content: "   \n\t"},
+			{name: "empty slice", content: []any{}},
+			{name: "nil content", content: nil},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				msgs := []messagesMessage{
+					{Role: "user", Content: []any{textBlock{Type: "text", Text: "prior"}}},
+					{Role: "user", Content: []any{toolResultBlock{Type: "tool_result", ToolUseID: "t1", Content: tc.content}}},
+				}
+				markLastCacheableMessageBlock(msgs)
+				emptyTR := msgs[1].Content[0].(toolResultBlock)
+				if emptyTR.CacheControl != nil {
+					t.Fatalf("empty tool_result received cache_control: %+v", emptyTR)
+				}
+				prior := msgs[0].Content[0].(textBlock)
+				if prior.CacheControl == nil || prior.CacheControl.Type != "ephemeral" {
+					t.Fatalf("prior textBlock missing cache_control: %+v", prior)
+				}
+			})
+		}
+	})
+
 	t.Run("dynamic system without static system goes to uncached trailing turn_context", func(t *testing.T) {
 		body, _, err := messagesBody(s, Request{DynamicSystem: []string{"volatile"}})
 		if err != nil {

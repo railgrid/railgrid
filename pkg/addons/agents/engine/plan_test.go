@@ -149,6 +149,7 @@ func TestAdapterPreparePrefixStabilityAcrossTurns(t *testing.T) {
 			DisplayName: "Helper",
 			Description: "Prefix stability test agent.",
 			Skills:      []agentsv1alpha1.LocalObjectReference{{Name: "pinned-skill"}},
+			SkillTags:   []string{"ops"},
 			Runtime: agentsv1alpha1.AgentRuntime{
 				Type: agentsv1alpha1.RuntimeModel,
 				Model: &agentsv1alpha1.AgentModelRuntime{
@@ -181,6 +182,12 @@ func TestAdapterPreparePrefixStabilityAcrossTurns(t *testing.T) {
 			Document: "---\nname: pinned-skill\ndescription: Always pinned.\n---\nPINNED_BODY_MARKER\n",
 		},
 	}
+	agentTaggedSkill := &aiv1alpha1.Skill{
+		ObjectMeta: metav1.ObjectMeta{Name: "ops-skill"},
+		Spec: aiv1alpha1.SkillSpec{
+			Document: "---\nname: ops-skill\ndescription: Shortlisted by agent tag.\ntags: [ops]\n---\nAGENT_TAGGED_BODY_MARKER\n",
+		},
+	}
 	selectedSkill := &aiv1alpha1.Skill{
 		ObjectMeta: metav1.ObjectMeta{Name: "slash-skill"},
 		Spec: aiv1alpha1.SkillSpec{
@@ -193,7 +200,7 @@ func TestAdapterPreparePrefixStabilityAcrossTurns(t *testing.T) {
 			Document: "---\nname: tagged-skill\ndescription: Shortlisted by turn tag.\ntags: [billing]\n---\nTAGGED_BODY_MARKER\n",
 		},
 	}
-	c := fakes.Client(agentObj, secret, provider, model, pinnedSkill, selectedSkill, taggedSkill)
+	c := fakes.Client(agentObj, secret, provider, model, pinnedSkill, agentTaggedSkill, selectedSkill, taggedSkill)
 	hooks := &Hooks{Clusters: fakes.Manager{C: c}, Identities: &recordingModelIdentities{}, Store: storememory.New()}
 	adapter, err := New(Options{
 		Hooks:    hooks,
@@ -203,21 +210,47 @@ func TestAdapterPreparePrefixStabilityAcrossTurns(t *testing.T) {
 	if err != nil {
 		t.Fatalf("New adapter: %v", err)
 	}
+	now := time.Date(2026, 12, 31, 2, 0, 0, 0, time.UTC)
+	adapter.now = func() time.Time { return now }
 	scope := assistant.Scope{Cluster: "root:ws", Owner: "helper", OwnerUID: "agent-uid"}
 
-	collect := func(p assistantengine.Plan) (staticSys, turnSys []string) {
+	type toolSig struct {
+		name   string
+		schema string
+	}
+	collect := func(p assistantengine.Plan) (staticSys, turnSys []string, toolSigs []toolSig) {
 		t.Helper()
 		staticSys = append(staticSys, p.System...)
 		turnSys = append(turnSys, p.TurnSystem...)
 		for _, src := range p.Sources {
 			set, err := src.Open(ctx, tools.TurnInfo{Scope: scope, SessionID: "s1", TurnID: "t"})
 			if err != nil {
-				continue
+				t.Fatalf("open source: %v", err)
+			}
+			if set.Close != nil {
+				if err := set.Close(); err != nil {
+					t.Fatalf("close source: %v", err)
+				}
 			}
 			staticSys = append(staticSys, set.Instructions...)
 			turnSys = append(turnSys, set.TurnInstructions...)
+			for _, tool := range set.Tools {
+				toolSigs = append(toolSigs, toolSig{name: tool.Name, schema: string(tool.Schema)})
+			}
 		}
-		return staticSys, turnSys
+		return staticSys, turnSys, toolSigs
+	}
+
+	assertSameTools := func(label string, got, want []toolSig) {
+		t.Helper()
+		if len(got) != len(want) {
+			t.Fatalf("%s: tool count = %d, want %d\ngot:  %v\nwant: %v", label, len(got), len(want), got, want)
+		}
+		for i := range want {
+			if got[i] != want[i] {
+				t.Fatalf("%s: tool[%d] diverged:\ngot:  %+v\nwant: %+v", label, i, got[i], want[i])
+			}
+		}
 	}
 
 	plan1, err := adapter.prepare(ctx, assistantengine.TurnContext{
@@ -227,14 +260,14 @@ func TestAdapterPreparePrefixStabilityAcrossTurns(t *testing.T) {
 	if err != nil {
 		t.Fatalf("prepare turn 1: %v", err)
 	}
-	// Cross a wall-clock second boundary so a leaked timestamp would mutate System.
-	time.Sleep(1100 * time.Millisecond)
 
+	// Advance fake clock across a second boundary without sleeping.
+	now = now.Add(2 * time.Second)
 	turn2Data, err := json.Marshal(map[string]any{
 		"attachments": []string{"att-crop"},
 		"annotations": []PreviewAnnotation{sampleAnnotation("ann-prefix")},
-		"skills":      []string{"slash-skill"},
-		"skillTags":   []string{"billing"},
+		"skills":      []string{"slash-skill", "ops-skill"},
+		"skillTags":   []string{"billing", "ops"},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -248,18 +281,47 @@ func TestAdapterPreparePrefixStabilityAcrossTurns(t *testing.T) {
 		t.Fatalf("prepare turn 2: %v", err)
 	}
 
-	static1, turn1 := collect(plan1)
-	static2, turn2 := collect(plan2)
+	now = now.Add(3 * time.Second)
+	planResume, err := adapter.prepare(ctx, assistantengine.TurnContext{
+		Session:       assistant.Session{ID: "s1", Scope: scope},
+		Turn:          assistant.Turn{ID: "t2", Trigger: "chat"},
+		Input:         assistant.Item{Data: turn2Data},
+		Resuming:      true,
+		HasCheckpoint: true,
+	})
+	if err != nil {
+		t.Fatalf("prepare resumed turn 2: %v", err)
+	}
+
+	if plan1.TurnSystem[0] == plan2.TurnSystem[0] {
+		t.Fatalf("expected TurnSystem timestamp to advance between turn 1 and turn 2, both were %q", plan1.TurnSystem[0])
+	}
+	if plan2.TurnSystem[0] == planResume.TurnSystem[0] {
+		t.Fatalf("expected TurnSystem timestamp to advance on resume, both were %q", plan2.TurnSystem[0])
+	}
+
+	static1, turn1, tools1 := collect(plan1)
+	static2, turn2, tools2 := collect(plan2)
+	staticResume, turnResume, toolsResume := collect(planResume)
 
 	joinedStatic1 := strings.Join(static1, "\n\n")
 	joinedStatic2 := strings.Join(static2, "\n\n")
+	joinedStaticResume := strings.Join(staticResume, "\n\n")
 	if joinedStatic1 != joinedStatic2 {
 		t.Fatalf("static system prefix diverged across turns:\nturn 1:\n%s\n---\nturn 2:\n%s", joinedStatic1, joinedStatic2)
 	}
-	if !strings.Contains(joinedStatic1, "PINNED_BODY_MARKER") {
-		t.Fatalf("expected pinned skill in static system instructions, got:\n%s", joinedStatic1)
+	if joinedStatic1 != joinedStaticResume {
+		t.Fatalf("static system prefix diverged on resume:\nturn 1:\n%s\n---\nresume:\n%s", joinedStatic1, joinedStaticResume)
 	}
-	for _, forbid := range []string{"The current time is ", "The time is ", "ann-prefix", "SELECTED_BODY_MARKER", "tagged-skill"} {
+	assertSameTools("turn 2", tools2, tools1)
+	assertSameTools("resume", toolsResume, tools1)
+
+	for _, want := range []string{"PINNED_BODY_MARKER", "ops-skill"} {
+		if !strings.Contains(joinedStatic1, want) {
+			t.Fatalf("expected %q in static system instructions, got:\n%s", want, joinedStatic1)
+		}
+	}
+	for _, forbid := range []string{"The current time is ", "The time is ", "ann-prefix", "SELECTED_BODY_MARKER", "AGENT_TAGGED_BODY_MARKER", "tagged-skill"} {
 		if strings.Contains(joinedStatic2, forbid) {
 			t.Errorf("static system prefix leaked volatile token %q:\n%s", forbid, joinedStatic2)
 		}
@@ -267,12 +329,16 @@ func TestAdapterPreparePrefixStabilityAcrossTurns(t *testing.T) {
 
 	joinedTurn1 := strings.Join(turn1, "\n\n")
 	joinedTurn2 := strings.Join(turn2, "\n\n")
+	joinedTurnResume := strings.Join(turnResume, "\n\n")
 	if !strings.Contains(joinedTurn1, "The current time is ") {
 		t.Errorf("turn 1 TurnSystem missing timestamp:\n%s", joinedTurn1)
 	}
-	for _, want := range []string{"The current time is ", `<user_annotation_instruction id="ann-prefix">`, "SELECTED_BODY_MARKER", "tagged-skill"} {
+	for _, want := range []string{"The current time is ", `<user_annotation_instruction id="ann-prefix">`, "SELECTED_BODY_MARKER", "AGENT_TAGGED_BODY_MARKER", "tagged-skill"} {
 		if !strings.Contains(joinedTurn2, want) {
 			t.Errorf("turn 2 TurnSystem/TurnInstructions missing %q:\n%s", want, joinedTurn2)
+		}
+		if !strings.Contains(joinedTurnResume, want) {
+			t.Errorf("resumed turn 2 TurnSystem/TurnInstructions missing %q:\n%s", want, joinedTurnResume)
 		}
 	}
 }

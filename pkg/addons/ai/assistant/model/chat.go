@@ -202,7 +202,22 @@ func chatBody(s resolve.Settings, req Request) chatRequest {
 	}
 	flush()
 	if tc := turnContextText(req.DynamicSystem); tc != "" {
-		body.Messages = append(body.Messages, chatMessage{Role: "user", Content: text(tc)})
+		if n := len(body.Messages); n > 0 && body.Messages[n-1].Role == "user" {
+			switch c := body.Messages[n-1].Content.(type) {
+			case []any:
+				body.Messages[n-1].Content = append(c, map[string]string{"type": "text", "text": tc})
+			case *string:
+				if c == nil || *c == "" {
+					body.Messages[n-1].Content = text(tc)
+				} else {
+					body.Messages[n-1].Content = text(*c + "\n\n" + tc)
+				}
+			default:
+				body.Messages = append(body.Messages, chatMessage{Role: "user", Content: text(tc)})
+			}
+		} else {
+			body.Messages = append(body.Messages, chatMessage{Role: "user", Content: text(tc)})
+		}
 	}
 	for _, t := range req.Tools {
 		var ct chatTool
@@ -239,6 +254,7 @@ func (chatWire) call(ctx context.Context, c *http.Client, s resolve.Settings, re
 		}
 		if chunk.Usage != nil {
 			out.Usage.InputTokens, out.Usage.OutputTokens = chunk.Usage.PromptTokens, chunk.Usage.CompletionTokens
+			out.cache.read = 0
 			if chunk.Usage.PromptTokensDetails != nil {
 				out.cache.read = chunk.Usage.PromptTokensDetails.CachedTokens
 			}
