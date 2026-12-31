@@ -969,12 +969,20 @@ func devCoordinatorEnv(comp infrav1alpha1.TemplateDevelopmentComponent, workingD
 			env = append(env, map[string]any{"name": "RAILGRID_DEV_RELOAD_RULES", "value": string(rules)})
 		}
 	}
-	return append(env, map[string]any{
-		"name": "RAILGRID_DEV_CONTROL_TOKEN",
-		"valueFrom": map[string]any{
-			"secretKeyRef": map[string]any{"name": "${railgridDevControlSecret.metadata.name}", "key": "token"},
+	return append(env,
+		map[string]any{
+			"name": "RAILGRID_DEV_CONTROL_TOKEN",
+			"valueFrom": map[string]any{
+				"secretKeyRef": map[string]any{"name": "${railgridDevControlSecret.metadata.name}", "key": "token"},
+			},
 		},
-	})
+		map[string]any{
+			"name": "RAILGRID_DEV_RUNTIME_TOKEN",
+			"valueFrom": map[string]any{
+				"secretKeyRef": map[string]any{"name": "${railgridDevControlSecret.metadata.name}", "key": "runtime-token"},
+			},
+		},
+	)
 }
 
 // devActionsTrustEnv points the app's Provider Actions TLS client at the
@@ -1103,6 +1111,12 @@ func appendDevRuntimeEnv(container map[string]any, comp infrav1alpha1.TemplateDe
 	env = append(env, []any{
 		map[string]any{"name": "RAILGRID_DEV_WORKDIR", "value": workingDir},
 		map[string]any{"name": "RAILGRID_DEV_START_COMMAND", "value": comp.StartCommand},
+		map[string]any{
+			"name": "RAILGRID_DEV_RUNTIME_TOKEN",
+			"valueFrom": map[string]any{
+				"secretKeyRef": map[string]any{"name": "${railgridDevControlSecret.metadata.name}", "key": "runtime-token"},
+			},
+		},
 	}...)
 	if port != "" {
 		env = append(env, map[string]any{"name": "RAILGRID_DEV_PORT", "value": port})
@@ -1131,12 +1145,7 @@ func appendDevRuntimeEnv(container map[string]any, comp infrav1alpha1.TemplateDe
 	// user/application environment entries, including secretKeyRef values and
 	// envFrom on the app container.
 	reserved := map[string]bool{
-		"RAILGRID_DEV_CONTROL_TOKEN":   true,
-		"RAILGRID_DEV_APP_DIR":         true,
-		"RAILGRID_DEV_INSTALL_COMMAND": true,
-		"RAILGRID_DEV_WATCH_PATHS":     true,
-		"RAILGRID_DEV_START_AT_ROOT":   true,
-		"NODE_EXTRA_CA_CERTS":          true,
+		"NODE_EXTRA_CA_CERTS": true,
 	}
 	for _, raw := range env {
 		entry, _ := raw.(map[string]any)
@@ -1149,7 +1158,7 @@ func appendDevRuntimeEnv(container map[string]any, comp infrav1alpha1.TemplateDe
 	for _, raw := range existing {
 		entry, _ := raw.(map[string]any)
 		name, _ := entry["name"].(string)
-		if reserved[name] || (!providerActions && (strings.HasPrefix(name, "RAILGRID_ACTIONS_") || strings.HasPrefix(name, "RAILGRID_PROJECT"))) {
+		if reserved[name] || strings.HasPrefix(name, "RAILGRID_DEV_") || (!providerActions && (strings.HasPrefix(name, "RAILGRID_ACTIONS_") || strings.HasPrefix(name, "RAILGRID_PROJECT"))) {
 			continue
 		}
 		filtered = append(filtered, raw)
@@ -1159,8 +1168,9 @@ func appendDevRuntimeEnv(container map[string]any, comp infrav1alpha1.TemplateDe
 
 // synthesizeControlToken is the instance-wide control-token Secret, gated to
 // development mode. The token authenticates every component's data-plane
-// control calls. The generated-secret controller fills it in once, from the
-// annotation (utils/secretgen); nothing in the graph runs to mint it.
+// control calls; runtime-token authenticates coordinator-to-supervisor loopback
+// calls and is never mounted in railgrid-exec-runner. The generated-secret
+// controller fills them in once, from the annotations (utils/secretgen).
 func synthesizeControlToken(templateName, namespace string, byID map[string]map[string]any) ([]any, error) {
 	if _, taken := byID["railgridDevControlSecret"]; taken {
 		return nil, fmt.Errorf("template %q: graph already declares resource id %q (reserved for the dev overlay)", templateName, "railgridDevControlSecret")
@@ -1175,7 +1185,8 @@ func synthesizeControlToken(templateName, namespace string, byID map[string]map[
 					"namespace": namespace,
 					"labels":    devLabels(templateName),
 					"annotations": map[string]any{
-						secretgen.AnnotationPrefix + "token": "bytes:hex:32",
+						secretgen.AnnotationPrefix + "token":         "bytes:hex:32",
+						secretgen.AnnotationPrefix + "runtime-token": "bytes:hex:32",
 					},
 				},
 				"type": "Opaque",

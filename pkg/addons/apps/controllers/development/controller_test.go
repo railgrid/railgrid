@@ -251,11 +251,11 @@ func TestReconcileKeepsOffsetsAndRefusals(t *testing.T) {
 		Components: []appsv1alpha1.ProjectDevelopmentComponentStatus{{Name: "web", RevisionOffset: 4}}}
 	w, s, r := setup(t, p, template(), instance("inst-1"))
 	s.err = devsandbox.ErrRevisionChanged
-	if _, err := w.reconcile(t, r); err != nil {
-		t.Fatal(err)
+	if _, err := w.reconcile(t, r); !errors.Is(err, devsandbox.ErrRevisionChanged) {
+		t.Fatalf("expected ErrRevisionChanged for backoff retry, got %v", err)
 	}
-	if dev := w.project(t).Status.Development; dev.InstanceUID != "inst-1" || len(dev.Components) != 1 || dev.Components[0].RevisionOffset != 4 {
-		t.Fatalf("an early failure reset status.development: %+v", dev)
+	if dev := w.project(t).Status.Development; dev.InstanceUID != "inst-1" || len(dev.Components) != 1 || dev.Components[0].RevisionOffset != 4 || dev.LastSyncError != "" {
+		t.Fatalf("an early ErrRevisionChanged failure mutated status.development: %+v", dev)
 	}
 
 	s.err = fmt.Errorf("component web: %w", devsandbox.ErrRefused)
@@ -348,6 +348,10 @@ func TestSourceWorkspaceFanOutAndRevisionAdvance(t *testing.T) {
 		Path:          "apps/api",
 	}
 
+	web.Status.Development = &appsv1alpha1.ProjectDevelopmentStatus{Instance: "shop-dev", InstanceUID: "inst-1", SyncedRevision: 4}
+	admin.Status.Development = &appsv1alpha1.ProjectDevelopmentStatus{Instance: "admin-dev", InstanceUID: "inst-2", SyncedRevision: 4}
+	api.Status.Development = &appsv1alpha1.ProjectDevelopmentStatus{Instance: "api-dev", InstanceUID: "inst-3", SyncedRevision: 4}
+
 	sw := &appsv1alpha1.SourceWorkspace{
 		ObjectMeta: metav1.ObjectMeta{Name: "sws-mono-main", UID: "sws-uid-1"},
 		Spec:       appsv1alpha1.SourceWorkspaceSpec{RepositoryRef: "mono", Branch: "main"},
@@ -399,5 +403,53 @@ func TestSourceWorkspaceFanOutAndRevisionAdvance(t *testing.T) {
 	}
 	if updated.Status.Development.SyncedRevision != 5 {
 		t.Fatalf("expected SyncedRevision=5, got %d", updated.Status.Development.SyncedRevision)
+	}
+
+	// Skipped revisions (SourceRevision > SyncedRevision+1) bypass LastChangedPaths filtering.
+	sw.Status.SourceRevision = 10
+	sw.Status.LastChangedPaths = []string{"apps/api/main.go"}
+	w3, _, _ := setup(t, updated, admin, api, sw, template(), instance("inst-1"))
+	reqs = projectsAffectedBySourceWorkspace(t.Context(), w3.client, sw)
+	if len(reqs) != 3 {
+		t.Fatalf("expected skipped revisions to bypass LastChangedPaths filter and enqueue all 3 projects, got %d", len(reqs))
+	}
+
+	// When SourceWorkspaceRef is explicitly set to sws-A, stale AttachedProjects on sws-B must not match.
+	webOther := web.DeepCopy()
+	webOther.Spec.SourceWorkspaceRef = "sws-other"
+	if projectMatchesSourceWorkspace(webOther, sw, map[string]bool{"web": true}) {
+		t.Fatal("expected projectMatchesSourceWorkspace to ignore AttachedProjects when SourceWorkspaceRef points elsewhere")
+	}
+}
+
+func TestReconcileResyncsOnSpecChange(t *testing.T) {
+	p := newProject(t, 3)
+	p.Spec.Development = &appsv1alpha1.ProjectDevelopmentSpec{StartCommand: "npm run dev"}
+	w, s, r := setup(t, p, template(), instance("inst-1"))
+	s.answer = devsandbox.Synced{Instance: "shop-dev", InstanceUID: "inst-1", Revision: 3}
+	if _, err := w.reconcile(t, r); err != nil {
+		t.Fatal(err)
+	}
+	if s.calls != 1 {
+		t.Fatalf("expected 1 initial sync, got %d", s.calls)
+	}
+	// Unchanged spec & revision: no sync.
+	if _, err := w.reconcile(t, r); err != nil {
+		t.Fatal(err)
+	}
+	if s.calls != 1 {
+		t.Fatalf("expected no re-sync on unchanged spec, got %d", s.calls)
+	}
+	// Modify Spec.Development.StartCommand without bumping SourceRevision: must re-sync!
+	cur := w.project(t)
+	cur.Spec.Development.StartCommand = "pnpm --filter web dev"
+	if err := w.client.Update(t.Context(), cur); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.reconcile(t, r); err != nil {
+		t.Fatal(err)
+	}
+	if s.calls != 2 {
+		t.Fatalf("expected re-sync after Spec.Development change, got %d", s.calls)
 	}
 }

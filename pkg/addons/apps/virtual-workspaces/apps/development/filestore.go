@@ -22,7 +22,9 @@ import (
 	"fmt"
 	"io/fs"
 	"strings"
-	"sync"
+	"time"
+
+	utilcache "k8s.io/apimachinery/pkg/util/cache"
 
 	"github.com/railgrid/railgrid/pkg/addons/apps/workspace"
 )
@@ -30,6 +32,11 @@ import (
 // FileStoreTree is the SourceTree of the working copies a workspace store
 // keeps.
 func FileStoreTree(store *workspace.FileStore) SourceTree { return fileStoreTree{store: store} }
+
+const (
+	syncedCommitsCacheSize = 4096
+	syncedCommitsCacheTTL  = 24 * time.Hour
+)
 
 // FileStoreAndGitTree wraps a FileStore together with a git-backed
 // SnapshotReader so development syncs can read scoped closures and incremental
@@ -41,114 +48,128 @@ func FileStoreAndGitTree(store *workspace.FileStore, git workspace.SnapshotReade
 	return &fileStoreAndGitTree{
 		fileStoreTree: fileStoreTree{store: store},
 		git:           git,
-		syncedCommits: map[syncedCommitKey]string{},
-		lastSWScope:   map[projectKey]workspace.SourceWorkspaceScope{},
+		syncedCommits: utilcache.NewLRUExpireCache(syncedCommitsCacheSize),
 	}
-}
-
-type projectKey struct {
-	cluster string
-	project string
 }
 
 type syncedCommitKey struct {
 	cluster  string
-	project  string
 	swName   string
+	swUID    string
 	revision uint64
 }
 
 type fileStoreAndGitTree struct {
 	fileStoreTree
-	git workspace.SnapshotReader
-
-	mu            sync.Mutex
-	syncedCommits map[syncedCommitKey]string
-	lastSWScope   map[projectKey]workspace.SourceWorkspaceScope
+	git           workspace.SnapshotReader
+	syncedCommits *utilcache.LRUExpireCache
 }
 
-func (t *fileStoreAndGitTree) ReadClosureSnapshot(ctx context.Context, scope Scope, sw workspace.SourceWorkspaceScope, closure workspace.ClosureSpec) (workspace.ClosureSnapshot, error) {
-	snap, err := t.git.ReadClosureSnapshot(ctx, sw, closure)
+func sourceWorkspaceScopeOf(scope Scope) (workspace.SourceWorkspaceScope, bool) {
+	name := strings.TrimSpace(scope.SourceWorkspaceName)
+	uid := strings.TrimSpace(scope.SourceWorkspaceUID)
+	if name == "" || uid == "" {
+		return workspace.SourceWorkspaceScope{}, false
+	}
+	return workspace.SourceWorkspaceScope{
+		Cluster: scope.Cluster,
+		Name:    name,
+		UID:     uid,
+	}, true
+}
+
+func (t *fileStoreAndGitTree) Read(ctx context.Context, scope Scope, maxTextBytes int64) (Tree, error) {
+	return t.ReadFiltered(ctx, scope, maxTextBytes, nil)
+}
+
+func (t *fileStoreAndGitTree) ReadFiltered(ctx context.Context, scope Scope, maxTextBytes int64, filter func(relPath string) bool) (Tree, error) {
+	var (
+		out     Tree
+		headSHA string
+	)
+	sw, hasSW := sourceWorkspaceScopeOf(scope)
+	hr, hasHR := t.git.(workspace.HistoryReader)
+	err := t.store.WithReadSnapshot(ctx, storeScope(scope), workspace.ListOptions{Limit: workspace.MaxListLimit, Filter: filter}, func(snap workspace.ReadSnapshot) error {
+		out = Tree{SourceRevision: snap.SourceRevision, Truncated: snap.Files.Truncated}
+		if hasSW && hasHR {
+			if head, headErr := hr.HeadCommit(ctx, sw); headErr == nil && head != "" {
+				headSHA = head
+			}
+		}
+		for _, info := range snap.Files.Files {
+			if maxTextBytes > workspace.MaxReadMaxBytes && info.Size > workspace.MaxReadMaxBytes && info.Size <= maxTextBytes {
+				data, err := snap.ReadFileBytes(info.Path, maxTextBytes)
+				if err != nil {
+					return err
+				}
+				if workspace.IsBinaryContent(data) {
+					out.Files = append(out.Files, TreeFile{Path: info.Path, Binary: true, Size: int64(len(data))})
+				} else {
+					out.Files = append(out.Files, TreeFile{Path: info.Path, Size: int64(len(data)), Content: string(data)})
+				}
+				continue
+			}
+			read, err := snap.ReadFileWithoutVersion(info.Path, int(maxTextBytes))
+			if err != nil {
+				return err
+			}
+			out.Files = append(out.Files, TreeFile{Path: read.Path, Binary: read.Binary, Size: read.Size, Content: read.Content, Truncated: read.Truncated})
+		}
+		return nil
+	})
 	if err != nil {
-		return workspace.ClosureSnapshot{}, treeError(err)
+		return out, treeError(err)
 	}
-	t.rememberSWScope(scope, sw)
-	if rev, revErr := t.store.SourceRevision(ctx, storeScope(scope)); revErr == nil && rev > 0 && snap.HeadCommitSHA != "" {
-		t.rememberCommit(scope, sw.Name, rev, snap.HeadCommitSHA)
+	if hasSW && headSHA != "" && out.SourceRevision > 0 {
+		t.rememberCommit(sw, out.SourceRevision, headSHA)
 	}
-	return snap, nil
+	return out, nil
 }
 
 func (t *fileStoreAndGitTree) ReadClosureDelta(ctx context.Context, scope Scope, sw workspace.SourceWorkspaceScope, sinceRevision uint64, sinceCommitSHA string, closure workspace.ClosureSpec) (workspace.ClosureDelta, error) {
-	t.rememberSWScope(scope, sw)
+	if sw.Name == "" || sw.UID == "" {
+		if derived, ok := sourceWorkspaceScopeOf(scope); ok {
+			sw = derived
+		}
+	}
 	if strings.TrimSpace(sinceCommitSHA) == "" && sinceRevision > 0 {
-		sinceCommitSHA = t.lookupCommit(scope, sw.Name, sinceRevision)
+		sinceCommitSHA = t.lookupCommit(sw, sinceRevision)
 	}
 	delta, err := t.git.ReadClosureDelta(ctx, sw, sinceRevision, sinceCommitSHA, closure)
 	if err != nil {
 		return workspace.ClosureDelta{}, treeError(err)
 	}
 	if delta.HeadCommitSHA != "" {
-		if rev, revErr := t.store.SourceRevision(ctx, storeScope(scope)); revErr == nil && rev > 0 {
-			t.rememberCommit(scope, sw.Name, rev, delta.HeadCommitSHA)
+		rev := delta.Revision
+		if rev == 0 {
+			if current, revErr := t.store.SourceRevision(ctx, storeScope(scope)); revErr == nil {
+				rev = current
+			}
+		}
+		if rev > 0 {
+			t.rememberCommit(sw, rev, delta.HeadCommitSHA)
 		}
 	}
 	return delta, nil
 }
 
-func (t *fileStoreAndGitTree) RecordPreviewCheckpoint(ctx context.Context, scope Scope, change SourceChange) error {
-	if err := t.fileStoreTree.RecordPreviewCheckpoint(ctx, scope, change); err != nil {
-		return err
-	}
-	if change.SourceRevision > 0 {
-		if hr, ok := t.git.(workspace.HistoryReader); ok {
-			t.mu.Lock()
-			sw, hasSW := t.lastSWScope[projectKey{cluster: scope.Cluster, project: scope.Project}]
-			t.mu.Unlock()
-			if !hasSW && scope.SourceWorkspaceName != "" {
-				sw = workspace.SourceWorkspaceScope{
-					Cluster: scope.Cluster,
-					Name:    scope.SourceWorkspaceName,
-					UID:     scope.SourceWorkspaceUID,
-				}
-				hasSW = true
-				t.rememberSWScope(scope, sw)
-			}
-			if hasSW {
-				if head, err := hr.HeadCommit(ctx, sw); err == nil && head != "" {
-					t.rememberCommit(scope, sw.Name, change.SourceRevision, head)
-				}
-			}
-		}
-	}
-	return nil
-}
-
-func (t *fileStoreAndGitTree) rememberSWScope(scope Scope, sw workspace.SourceWorkspaceScope) {
-	if sw.Name == "" {
+func (t *fileStoreAndGitTree) rememberCommit(sw workspace.SourceWorkspaceScope, revision uint64, commitSHA string) {
+	if sw.Name == "" || sw.UID == "" || revision == 0 || commitSHA == "" {
 		return
 	}
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	t.lastSWScope[projectKey{cluster: scope.Cluster, project: scope.Project}] = sw
+	t.syncedCommits.Add(syncedCommitKey{cluster: sw.Cluster, swName: sw.Name, swUID: sw.UID, revision: revision}, commitSHA, syncedCommitsCacheTTL)
 }
 
-func (t *fileStoreAndGitTree) rememberCommit(scope Scope, swName string, revision uint64, commitSHA string) {
-	if swName == "" || revision == 0 || commitSHA == "" {
-		return
+func (t *fileStoreAndGitTree) lookupCommit(sw workspace.SourceWorkspaceScope, revision uint64) string {
+	if sw.Name == "" || sw.UID == "" || revision == 0 {
+		return ""
 	}
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	if len(t.syncedCommits) > 4096 {
-		clear(t.syncedCommits)
+	v, ok := t.syncedCommits.Get(syncedCommitKey{cluster: sw.Cluster, swName: sw.Name, swUID: sw.UID, revision: revision})
+	if !ok {
+		return ""
 	}
-	t.syncedCommits[syncedCommitKey{cluster: scope.Cluster, project: scope.Project, swName: swName, revision: revision}] = commitSHA
-}
-
-func (t *fileStoreAndGitTree) lookupCommit(scope Scope, swName string, revision uint64) string {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	return t.syncedCommits[syncedCommitKey{cluster: scope.Cluster, project: scope.Project, swName: swName, revision: revision}]
+	sha, _ := v.(string)
+	return sha
 }
 
 type fileStoreTree struct{ store *workspace.FileStore }
@@ -224,24 +245,33 @@ func (t fileStoreTree) ReadFiltered(ctx context.Context, scope Scope, maxTextByt
 }
 
 func (t fileStoreTree) ReadBinary(ctx context.Context, scope Scope, revision uint64, paths []string, maxBytes int64) (map[string][]byte, error) {
+	sc := storeScope(scope)
+	current, err := t.store.SourceRevision(ctx, sc)
+	if err != nil {
+		return nil, treeError(err)
+	}
+	if current != revision {
+		return nil, ErrRevisionChanged
+	}
 	out := make(map[string][]byte, len(paths))
-	err := t.store.WithReadSnapshot(ctx, storeScope(scope), workspace.ListOptions{Limit: workspace.MaxListLimit}, func(snap workspace.ReadSnapshot) error {
-		if snap.SourceRevision != revision {
-			return ErrRevisionChanged
+	for _, filePath := range paths {
+		data, err := t.store.ReadFileBytes(ctx, sc, filePath, maxBytes)
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil, ErrRevisionChanged
 		}
-		for _, filePath := range paths {
-			data, err := snap.ReadFileBytes(filePath, maxBytes)
-			if errors.Is(err, fs.ErrNotExist) {
-				return ErrRevisionChanged
-			}
-			if err != nil {
-				return err
-			}
-			out[filePath] = data
+		if err != nil {
+			return nil, treeError(err)
 		}
-		return nil
-	})
-	return out, treeError(err)
+		out[filePath] = data
+	}
+	after, err := t.store.SourceRevision(ctx, sc)
+	if err != nil {
+		return nil, treeError(err)
+	}
+	if after != revision {
+		return nil, ErrRevisionChanged
+	}
+	return out, nil
 }
 
 func (t fileStoreTree) SourceDeletions(ctx context.Context, scope Scope, revision uint64) ([]string, error) {

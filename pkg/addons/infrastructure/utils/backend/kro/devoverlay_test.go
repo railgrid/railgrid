@@ -632,6 +632,22 @@ func TestDevOverlayThreeContainerDeploymentShape(t *testing.T) {
 	if hasTestEnv(app, "RAILGRID_DEV_CONTROL_TOKEN") {
 		t.Error("control token is present on app")
 	}
+	if !hasTestEnv(coordinator, "RAILGRID_DEV_RUNTIME_TOKEN") || !hasTestEnv(app, "RAILGRID_DEV_RUNTIME_TOKEN") {
+		t.Error("coordinator and app must both mount RAILGRID_DEV_RUNTIME_TOKEN for loopback auth")
+	}
+	if hasTestEnv(executor, "RAILGRID_DEV_RUNTIME_TOKEN") {
+		t.Error("executor must never receive RAILGRID_DEV_RUNTIME_TOKEN")
+	}
+	// Verify any custom RAILGRID_DEV_* env var on the production container is stripped.
+	stripped := appendDevRuntimeEnv(map[string]any{
+		"env": []any{map[string]any{"name": "RAILGRID_DEV_CUSTOM_OVERRIDE", "value": "bad"}},
+	}, infrav1alpha1.TemplateDevelopmentComponent{}, "/workspace", "8080", false)
+	for _, raw := range stripped {
+		entry, _ := raw.(map[string]any)
+		if entry["name"] == "RAILGRID_DEV_CUSTOM_OVERRIDE" {
+			t.Error("appendDevRuntimeEnv must strip all RAILGRID_DEV_* env vars")
+		}
+	}
 	// The token is the app's alone, and nothing exchanges for it.
 	for _, c := range []map[string]any{coordinator, app, executor} {
 		for _, envName := range []string{"RAILGRID_ACTIONS_EXCHANGE_URL", "RAILGRID_ACTIONS_BOOTSTRAP_TOKEN_FILE"} {

@@ -213,10 +213,6 @@ type closureTree struct {
 	delta workspace.ClosureDelta
 }
 
-func (c *closureTree) ReadClosureSnapshot(context.Context, Scope, workspace.SourceWorkspaceScope, workspace.ClosureSpec) (workspace.ClosureSnapshot, error) {
-	return workspace.ClosureSnapshot{}, nil
-}
-
 func (c *closureTree) ReadClosureDelta(context.Context, Scope, workspace.SourceWorkspaceScope, uint64, string, workspace.ClosureSpec) (workspace.ClosureDelta, error) {
 	return c.delta, nil
 }
@@ -305,5 +301,243 @@ func TestSyncMonorepoClosureAndDelta(t *testing.T) {
 	sentFiles, _ := gotReq["files"].([]any)
 	if len(sentFiles) != 1 || sentFiles[0].(map[string]any)["path"] != "packages/ui/Button.tsx" {
 		t.Fatalf("expected only delta file packages/ui/Button.tsx, got %+v", sentFiles)
+	}
+}
+
+func TestLegacyMultiComponentTemplateRuntimeConfigAndExec(t *testing.T) {
+	p := project(t)
+	p.Spec.Repository = nil // legacy 1:1 layout (Path: ".")
+	comp := templateinfo.Component{WorkspacePath: "web", Toolchain: "node", StartCommand: "npm run dev"}
+
+	if got := projectEffectiveAppDir(p, comp); got != "." {
+		t.Fatalf("projectEffectiveAppDir(legacy web) = %q, want %q", got, ".")
+	}
+	rt := runtimeConfigForComponent(ProjectClosureConfig(p), comp, true)
+	if rt == nil || rt.AppDir != "." {
+		t.Fatalf("runtimeConfigForComponent(legacy web, capable=true) = %+v, want AppDir=.", rt)
+	}
+	// Monorepo layout keeps effective appDir.
+	p.Spec.Repository = &appsv1alpha1.ProjectRepositoryBinding{Path: "apps/web"}
+	if got := projectEffectiveAppDir(p, templateinfo.Component{WorkspacePath: "."}); got != "apps/web" {
+		t.Fatalf("projectEffectiveAppDir(monorepo) = %q, want apps/web", got)
+	}
+}
+
+type filteredClosureTree struct {
+	closureTree
+	lastFilter func(relPath string) bool
+	onDelta    func()
+}
+
+func (f *filteredClosureTree) ReadFiltered(ctx context.Context, scope Scope, maxTextBytes int64, filter func(relPath string) bool) (Tree, error) {
+	f.lastFilter = filter
+	tr, err := f.tree.Read(ctx, scope, maxTextBytes)
+	if err != nil || filter == nil {
+		return tr, err
+	}
+	var kept []TreeFile
+	for _, tf := range tr.Files {
+		if filter(tf.Path) {
+			kept = append(kept, tf)
+		}
+	}
+	tr.Files = kept
+	return tr, nil
+}
+
+func (f *filteredClosureTree) ReadClosureDelta(ctx context.Context, scope Scope, sw workspace.SourceWorkspaceScope, sinceRev uint64, sinceSHA string, closure workspace.ClosureSpec) (workspace.ClosureDelta, error) {
+	if f.onDelta != nil {
+		f.onDelta()
+	}
+	return f.delta, nil
+}
+
+func TestNonMonorepoSourceWorkspaceSkipsDeltaAndMonorepoBinaryFallback(t *testing.T) {
+	// Part 1: Non-monorepo 1:1 SourceWorkspace project must use mode=full (never delta).
+	p := project(t)
+	p.Spec.SourceWorkspaceRef = "sws-legacy-main"
+	p.Spec.Repository = &appsv1alpha1.ProjectRepositoryBinding{RepositoryRef: "legacy", Branch: "main", Path: "."}
+	p.Status.Development = &appsv1alpha1.ProjectDevelopmentStatus{Instance: "shop-dev", InstanceUID: "inst-uid-1", SyncedRevision: 1}
+	sw := &appsv1alpha1.SourceWorkspace{
+		ObjectMeta: metav1.ObjectMeta{Name: "sws-legacy-main", UID: "sws-uid-1"},
+		Spec:       appsv1alpha1.SourceWorkspaceSpec{RepositoryRef: "legacy", Branch: "main"},
+	}
+	tmpl := template()
+	specDev := tmpl.Object["spec"].(map[string]any)["development"].(map[string]any)["components"].(map[string]any)
+	delete(specDev, "api")
+	inst := instance(map[string]any{}, nil)
+	inst.SetUID("inst-uid-1")
+	wc := &closureTree{
+		tree: tree{
+			revision: 2,
+			files:    map[string]string{"web/package.json": "{}"},
+			binaries: map[string][]byte{"web/logo.png": {0x89, 'P', 'N', 'G', 0, 1}},
+			change:   &SourceChange{SourceRevision: 2},
+		},
+		delta: workspace.ClosureDelta{Revision: 2, Changed: []workspace.File{{Path: "web/logo.png", Content: string([]byte{0x89, 'P', 'N', 'G', 0, 1})}}},
+	}
+	e := newEnv(t, Options{SourceTree: wc}, p, sw, tmpl, inst)
+	var gotReq syncRequest
+	e.runtime.answer = func(c call) (int, string) {
+		if c.Verb == verbProcess {
+			return http.StatusOK, `{"syncEncodings":["utf-8","base64"],"syncModes":["full","delta"],"sourceRevision":1,"sourceDigest":"` + strings.Repeat("a", 64) + `"}`
+		}
+		if c.Verb == verbSync {
+			_ = json.Unmarshal(c.Body, &gotReq)
+			return http.StatusOK, `{"phase":"Synced","mode":"full","sourceRevision":2}`
+		}
+		return http.StatusOK, `{}`
+	}
+	if rec := e.syncNow(); rec.Code != http.StatusOK {
+		t.Fatalf("legacy SourceWorkspace sync failed: %d: %s", rec.Code, rec.Body.String())
+	}
+	if gotReq.Mode == syncModeDelta {
+		t.Fatalf("non-monorepo SourceWorkspace must not send delta sync")
+	}
+	if gotReq.RuntimeConfig == nil || gotReq.RuntimeConfig.AppDir != "." {
+		t.Fatalf("expected runtimeConfig.AppDir='.' for legacy template, got %+v", gotReq.RuntimeConfig)
+	}
+
+	// Part 2: Monorepo delta returning binary bytes falls back cleanly to full sync.
+	mp := project(t)
+	mp.Spec.SourceWorkspaceRef = "sws-mono-main"
+	mp.Spec.Repository = &appsv1alpha1.ProjectRepositoryBinding{RepositoryRef: "mono", Branch: "main", Path: "apps/web"}
+	mp.Status.Development = &appsv1alpha1.ProjectDevelopmentStatus{Instance: "shop-dev", InstanceUID: "inst-uid-2", SyncedRevision: 1}
+	msw := &appsv1alpha1.SourceWorkspace{
+		ObjectMeta: metav1.ObjectMeta{Name: "sws-mono-main", UID: "sws-uid-2"},
+		Spec:       appsv1alpha1.SourceWorkspaceSpec{RepositoryRef: "mono", Branch: "main"},
+	}
+	mtmpl := template()
+	mspecDev := mtmpl.Object["spec"].(map[string]any)["development"].(map[string]any)["components"].(map[string]any)
+	delete(mspecDev, "api")
+	mspecDev["web"].(map[string]any)["workspacePath"] = "."
+	minst := instance(map[string]any{}, nil)
+	minst.SetUID("inst-uid-2")
+	mwc := &filteredClosureTree{
+		closureTree: closureTree{
+			tree: tree{
+				revision: 2,
+				files:    map[string]string{"apps/web/package.json": "{}", "apps/web/asset.bin": "text"},
+				change:   &SourceChange{SourceRevision: 2},
+			},
+			delta: workspace.ClosureDelta{
+				Revision: 2,
+				Changed:  []workspace.File{{Path: "apps/web/asset.bin", Content: string([]byte{0x89, 0x00, 0x01})}},
+			},
+		},
+	}
+	me := newEnv(t, Options{SourceTree: mwc}, mp, msw, mtmpl, minst)
+	var mGot syncRequest
+	me.runtime.answer = func(c call) (int, string) {
+		if c.Verb == verbProcess {
+			return http.StatusOK, `{"syncEncodings":["utf-8","base64"],"syncModes":["full","delta"],"sourceRevision":1,"sourceDigest":"` + strings.Repeat("b", 64) + `"}`
+		}
+		if c.Verb == verbSync {
+			_ = json.Unmarshal(c.Body, &mGot)
+			return http.StatusOK, `{"phase":"Synced","mode":"full","sourceRevision":2}`
+		}
+		return http.StatusOK, `{}`
+	}
+	if rec := me.syncNow(); rec.Code != http.StatusOK {
+		t.Fatalf("monorepo binary-delta fallback failed: %d: %s", rec.Code, rec.Body.String())
+	}
+	if mGot.Mode != syncModeFull {
+		t.Fatalf("expected fallback to full sync when delta contains unknown binary, got mode=%q", mGot.Mode)
+	}
+
+	// Part 3: Revision advancing during ReadClosureDelta returns ErrRevisionChanged (502/retryable).
+	mwc.onDelta = func() { mwc.revision = 3 }
+	if _, _, err := newServer(me.opts).sync(t.Context(), me.client, sandbox{config: me.ws.ws.Config}, scopeOf("ws1", mp), mp, Target{ResourceName: "shop-dev", Components: map[string]templateinfo.Component{"web": {WorkspacePath: ".", Toolchain: "node"}}}, revisions{}); err == nil || !strings.Contains(err.Error(), ErrRevisionChanged.Error()) {
+		t.Fatalf("expected ErrRevisionChanged when revision moved during delta read, got %v", err)
+	}
+}
+
+func TestWatchPathsIncludedInFilteredReadAndClosureGlobLinear(t *testing.T) {
+	cfg := ClosureConfig{
+		Path:         "apps/web",
+		IncludePaths: []string{"packages/ui/**"},
+		WatchPaths:   []string{"packages/config/**", "packages/ui/**"},
+	}
+	ws := toWorkspaceClosure(cfg)
+	if !reflect.DeepEqual(ws.IncludePaths, []string{"packages/ui/**", "packages/config/**"}) {
+		t.Fatalf("toWorkspaceClosure IncludePaths = %v, want deduped WatchPaths merged", ws.IncludePaths)
+	}
+	if !workspace.MatchesClosure("packages/config/tsconfig.json", ws) {
+		t.Fatal("expected watchPath file to match toWorkspaceClosure")
+	}
+
+	// Linear matcher handles pathological backtracking pattern without hanging.
+	pat := strings.Repeat("**/a", 16) + "/**/b"
+	target := strings.Repeat("a/", 32) + "c"
+	if matchClosureGlob(pat, target) {
+		t.Fatal("expected non-matching ReDoS pattern to return false")
+	}
+	// "." alignment with workspace/sourceworkspace.go.
+	if !matchClosureGlob(".", "apps/web/index.ts") {
+		t.Fatal("expected '.' pattern to match repo-relative file")
+	}
+
+	// startCommandTargetsRepoRoot token matching.
+	for cmd, want := range map[string]bool{
+		"node -w index.js":                 false,
+		"pnpm -w":                          true,
+		"pnpm dev -w":                      true,
+		"npm --workspace=apps/web run dev": true,
+		"turbo dev":                        true,
+		"echo apps/web-2":                  false,
+		"sh ./apps/web/start.sh":           true,
+	} {
+		if got := startCommandTargetsRepoRoot(cmd, "apps/web"); got != want {
+			t.Errorf("startCommandTargetsRepoRoot(%q, apps/web) = %v, want %v", cmd, got, want)
+		}
+	}
+}
+
+func TestOldDevAgentRejectedAndHTTP413Permanent(t *testing.T) {
+	p := project(t)
+	p.Spec.Repository = &appsv1alpha1.ProjectRepositoryBinding{Path: "apps/web"}
+	tmpl := template()
+	specDev := tmpl.Object["spec"].(map[string]any)["development"].(map[string]any)["components"].(map[string]any)
+	delete(specDev, "api")
+	specDev["web"].(map[string]any)["workspacePath"] = "."
+	inst := instance(map[string]any{}, nil)
+	wc := &tree{
+		revision: 1,
+		files:    map[string]string{"apps/web/package.json": "{}"},
+		change:   &SourceChange{SourceRevision: 1},
+	}
+	e := newEnv(t, Options{SourceTree: wc}, p, tmpl, inst)
+	e.runtime.answer = func(c call) (int, string) {
+		if c.Verb == verbProcess {
+			return http.StatusOK, `{"syncEncodings":["utf-8"]}`
+		}
+		return http.StatusOK, `{}`
+	}
+	rec := e.syncNow()
+	if rec.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("expected 422 precondition error for old dev-agent, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	// HTTP 413 is permanent (ErrRefused) and mapped to 413.
+	err413 := &syncHTTPError{component: "web", status: http.StatusRequestEntityTooLarge, detail: "too large"}
+	if !Permanent(err413) {
+		t.Fatal("expected HTTP 413 sync error to be Permanent (ErrRefused)")
+	}
+	if verr := syncError(err413); verr.Status != http.StatusRequestEntityTooLarge {
+		t.Fatalf("syncError(413).Status = %d, want 413", verr.Status)
+	}
+}
+
+func TestMissingSourceWorkspaceFailsFast(t *testing.T) {
+	p := project(t)
+	p.Spec.SourceWorkspaceRef = "sws-missing"
+	tmpl := template()
+	inst := instance(map[string]any{}, nil)
+	wc := &tree{revision: 1, files: map[string]string{"web/package.json": "{}"}}
+	e := newEnv(t, Options{SourceTree: wc}, p, tmpl, inst)
+	s := newServer(e.opts)
+	_, _, err := s.sync(t.Context(), e.client, sandbox{config: e.ws.ws.Config}, scopeOf("ws1", p), p, Target{ResourceName: "shop-dev", Components: map[string]templateinfo.Component{"web": {WorkspacePath: "web", Toolchain: "node"}}}, revisions{})
+	if err == nil || !strings.Contains(err.Error(), "sws-missing") {
+		t.Fatalf("expected error referencing missing SourceWorkspace, got %v", err)
 	}
 }
