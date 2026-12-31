@@ -251,3 +251,47 @@ func TestSiblingPublishModeConflictDoesNotThrash(t *testing.T) {
 	}
 	_ = apimeta.IsStatusConditionTrue
 }
+
+func TestUpgradeCleanLegacyProjectPreservesRevision(t *testing.T) {
+	root := t.TempDir()
+	files := appsworkspace.NewFileStore(root)
+
+	swsName := appsv1alpha1.UnattachedSourceWorkspaceName("clean-legacy")
+	sws := &appsv1alpha1.SourceWorkspace{
+		ObjectMeta: metav1.ObjectMeta{Name: swsName, UID: "sws-uid-clean"},
+		Status:     appsv1alpha1.SourceWorkspaceStatus{Phase: appsv1alpha1.SourceWorkspacePhaseUnattached, SourceRevision: 1},
+	}
+	p := &appsv1alpha1.Project{
+		ObjectMeta: metav1.ObjectMeta{Name: "clean-legacy", UID: "uid-clean", Generation: 1, Finalizers: []string{appsv1alpha1.ProjectFinalizer}},
+		Spec:       appsv1alpha1.ProjectSpec{DisplayName: "Clean Legacy"},
+		Status:     appsv1alpha1.ProjectStatus{Workspace: &appsv1alpha1.ProjectWorkspaceStatus{SourceRevision: 5}},
+	}
+	// Identical file already present in both legacy and target SWS dirs (len(migrated) == 0).
+	for _, dir := range []string{
+		filepath.Join(root, testCluster, p.Name, string(p.UID)),
+		filepath.Join(root, "sourceworkspaces", testCluster, sws.Name, string(sws.UID)),
+	} {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "same.txt"), []byte("identical\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	w := newMonoWorkspace(t, sws, p)
+	r := &Reconciler{Files: files, clusters: w}
+	if _, err := r.ensureSourceWorkspace(t.Context(), w.client, testCluster, p, nil); err != nil {
+		t.Fatal(err)
+	}
+	var gotSW appsv1alpha1.SourceWorkspace
+	if err := w.client.Get(t.Context(), types.NamespacedName{Name: swsName}, &gotSW); err != nil {
+		t.Fatal(err)
+	}
+	if gotSW.Status.SourceRevision != 5 {
+		t.Fatalf("expected SourceWorkspace.Status.SourceRevision advanced to 5, got %d", gotSW.Status.SourceRevision)
+	}
+	newScope := appsworkspace.Scope{Cluster: testCluster, SourceWorkspaceName: sws.Name, SourceWorkspaceUID: string(sws.UID)}
+	if rev, err := files.LocalTreeRevision(t.Context(), newScope); err != nil || rev != 5 {
+		t.Fatalf("expected LocalTreeRevision seeded to 5, got %d (err=%v)", rev, err)
+	}
+}

@@ -17,6 +17,7 @@ limitations under the License.
 package sourceworkspace
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"strings"
@@ -184,5 +185,78 @@ func TestSanitizeHTTPURLAndClampStatus(t *testing.T) {
 	}
 	if s.PullRequestURL != "" {
 		t.Fatalf("expected unsafe PullRequestURL cleared, got %q", s.PullRequestURL)
+	}
+}
+
+type strictPRCodeClient struct {
+	*fakeCodeClient
+	expectedHeads []string
+}
+
+func (s *strictPRCodeClient) PublishSnapshot(ctx context.Context, id RepoIdentity, bundleRef, branch, expectedHead string) error {
+	if current := s.branchHeads[branch]; current != expectedHead {
+		return ErrPushRejected
+	}
+	last := s.staged[len(s.staged)-1]
+	if expectedHead != "" && last.BaseCommit != expectedHead {
+		return ErrPushRejected
+	}
+	s.expectedHeads = append(s.expectedHeads, expectedHead)
+	s.branchHeads[branch] = last.Commit
+	return s.fakeCodeClient.PublishSnapshot(ctx, id, bundleRef, branch, expectedHead)
+}
+
+func TestReconcilePRModeSecondCommitBasesOnPRBranchHead(t *testing.T) {
+	remoteURL, _ := initTestRemote(t, map[string]string{"app.txt": "v1\n"})
+	sws := &appsv1alpha1.SourceWorkspace{
+		ObjectMeta: metav1.ObjectMeta{Name: "sws-pr-2nd", UID: "sws-uid-pr2", Generation: 1, Finalizers: []string{appsv1alpha1.SourceWorkspaceFinalizer}},
+		Spec:       appsv1alpha1.SourceWorkspaceSpec{RepositoryRef: "mono", Branch: "main", PublishMode: appsv1alpha1.SourcePublishModePullRequest, BaseBranch: "main"},
+	}
+	c := newTestClient(sws, readyRepo("mono"))
+	gitStore := appsworkspace.NewGitFileStore(t.TempDir())
+	gitStore.AllowFileProtocol = true
+	now := time.Date(2026, 12, 31, 12, 0, 0, 0, time.UTC)
+	gitStore.Now = func() time.Time { return now }
+	code := &strictPRCodeClient{
+		fakeCodeClient: &fakeCodeClient{creds: appsworkspace.CloneCredentials{RemoteURL: remoteURL}, branchHeads: map[string]string{}},
+	}
+	r := &Reconciler{Git: gitStore, Code: code, clusters: &fakeClusters{client: c}, Now: func() time.Time { return now }}
+	req := mcreconcile.Request{ClusterName: testCluster, Request: reconcile.Request{NamespacedName: types.NamespacedName{Name: "sws-pr-2nd"}}}
+
+	// Initial clone.
+	if _, err := r.Reconcile(t.Context(), req); err != nil {
+		t.Fatal(err)
+	}
+	dir, _ := gitStore.CheckoutDir(appsworkspace.SourceWorkspaceScope{Cluster: testCluster, Name: "sws-pr-2nd", UID: "sws-uid-pr2"})
+
+	// 1st edit -> PR branch created from baseBranch.
+	if err := os.WriteFile(filepath.Join(dir, "app.txt"), []byte("v2\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.Reconcile(t.Context(), req); err != nil {
+		t.Fatal(err)
+	}
+	if len(code.staged) != 1 || len(code.expectedHeads) != 1 || code.expectedHeads[0] != "" {
+		t.Fatalf("unexpected 1st PR publish: staged=%d expectedHeads=%v", len(code.staged), code.expectedHeads)
+	}
+	firstPRCommit := code.staged[0].Commit
+
+	// 2nd edit -> MUST base directly on firstPRCommit (PR branch head), not baseBranch!
+	if err := os.WriteFile(filepath.Join(dir, "app.txt"), []byte("v3\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.Reconcile(t.Context(), req); err != nil {
+		t.Fatal(err)
+	}
+	if len(code.staged) != 2 || len(code.expectedHeads) != 2 {
+		t.Fatalf("expected 2nd PR publish to succeed, got staged=%d expectedHeads=%v", len(code.staged), code.expectedHeads)
+	}
+	if code.staged[1].BaseCommit != firstPRCommit || code.expectedHeads[1] != firstPRCommit {
+		t.Fatalf("2nd PR commit must parent on PR branch head %s, got base=%s expectedHead=%s", firstPRCommit, code.staged[1].BaseCommit, code.expectedHeads[1])
+	}
+	var got appsv1alpha1.SourceWorkspace
+	_ = c.Get(t.Context(), types.NamespacedName{Name: "sws-pr-2nd"}, &got)
+	if got.Status.Phase != appsv1alpha1.SourceWorkspacePhaseReady || got.Status.PublishedCommitSHA != code.staged[1].Commit {
+		t.Fatalf("expected Ready with PublishedCommitSHA=%s, got %+v", code.staged[1].Commit, got.Status)
 	}
 }

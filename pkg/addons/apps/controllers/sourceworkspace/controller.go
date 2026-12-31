@@ -516,10 +516,28 @@ func (r *Reconciler) Reconcile(ctx context.Context, req mcreconcile.Request) (ct
 	}
 
 	if needPublish {
+		targetBranch := branch
+		expectedHead := upstreamSHA
+		commitBase := upstreamSHA
+		if publishMode == appsv1alpha1.SourcePublishModePullRequest {
+			targetBranch = "railgrid/" + sws.Name
+			remoteHead, herr := code.BranchHead(ctx, id, targetBranch)
+			if herr != nil {
+				log.Info("Failed to read PR branch head; retrying", "branch", targetBranch, "err", herr)
+				return ctrl.Result{RequeueAfter: retryRequeueDelay}, r.recordSyncError(ctx, c, &sws, attached, headSHA, upstreamSHA, now, herr)
+			}
+			expectedHead = remoteHead
+			if remoteHead != "" {
+				// Base the next canonical PR commit directly on the current PR
+				// branch head so PublishSnapshot advances it cleanly instead of
+				// rejecting a non-fast-forward commit parented on baseBranch.
+				commitBase = remoteHead
+			}
+		}
 		pub, err := r.Git.CommitLocal(ctx, scope, appsworkspace.PublishOptions{
 			Message:      commitSubject(st.DirtyPaths),
 			Branch:       branch,
-			ExpectedHead: upstreamSHA,
+			ExpectedHead: commitBase,
 			PublishMode:  publishMode,
 			BaseBranch:   sws.Spec.BaseBranch,
 		})
@@ -527,34 +545,23 @@ func (r *Reconciler) Reconcile(ctx context.Context, req mcreconcile.Request) (ct
 			return ctrl.Result{RequeueAfter: retryRequeueDelay}, err
 		}
 		if len(pub.Bundle) > 0 {
-			targetBranch := branch
-			expectedHead := upstreamSHA
 			skipPublish := false
-			if publishMode == appsv1alpha1.SourcePublishModePullRequest {
-				targetBranch = "railgrid/" + sws.Name
-				remoteHead, herr := code.BranchHead(ctx, id, targetBranch)
-				if herr != nil {
-					log.Info("Failed to read PR branch head; retrying", "branch", targetBranch, "err", herr)
-					return ctrl.Result{RequeueAfter: retryRequeueDelay}, r.recordSyncError(ctx, c, &sws, attached, pub.CommitSHA, upstreamSHA, now, herr)
-				}
-				expectedHead = remoteHead
-				if expectedHead != "" && expectedHead == pub.CommitSHA {
-					headSHA = pub.CommitSHA
-					publishedSHA = pub.CommitSHA
-					skipPublish = true
-					if prURL == "" {
-						base := strings.TrimSpace(sws.Spec.BaseBranch)
-						if base == "" {
-							base = branch
-						}
-						pr, prErr := code.FindOrCreatePullRequest(ctx, id, targetBranch, base, pub.CommitSHA, "Railgrid sync: "+sws.Name, "Automated changes published from SourceWorkspace `"+sws.Name+"`.")
-						if prErr != nil {
-							log.Info("PullRequest creation failed; retrying", "err", prErr)
-							return ctrl.Result{RequeueAfter: retryRequeueDelay}, r.recordSyncError(ctx, c, &sws, attached, headSHA, upstreamSHA, now, prErr)
-						}
-						prRef = fmt.Sprintf("#%d", pr.Number)
-						prURL = sanitizeHTTPURL(pr.URL)
+			if publishMode == appsv1alpha1.SourcePublishModePullRequest && expectedHead != "" && expectedHead == pub.CommitSHA {
+				headSHA = pub.CommitSHA
+				publishedSHA = pub.CommitSHA
+				skipPublish = true
+				if prURL == "" {
+					base := strings.TrimSpace(sws.Spec.BaseBranch)
+					if base == "" {
+						base = branch
 					}
+					pr, prErr := code.FindOrCreatePullRequest(ctx, id, targetBranch, base, pub.CommitSHA, "Railgrid sync: "+sws.Name, "Automated changes published from SourceWorkspace `"+sws.Name+"`.")
+					if prErr != nil {
+						log.Info("PullRequest creation failed; retrying", "err", prErr)
+						return ctrl.Result{RequeueAfter: retryRequeueDelay}, r.recordSyncError(ctx, c, &sws, attached, headSHA, upstreamSHA, now, prErr)
+					}
+					prRef = fmt.Sprintf("#%d", pr.Number)
+					prURL = sanitizeHTTPURL(pr.URL)
 				}
 			}
 			if !skipPublish {

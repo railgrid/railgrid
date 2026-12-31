@@ -17,6 +17,8 @@ limitations under the License.
 package workspace
 
 import (
+	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
@@ -234,5 +236,59 @@ func TestDeleteCheckoutCleansMetaDir(t *testing.T) {
 	}
 	if _, err := os.Stat(metaDir); !os.IsNotExist(err) {
 		t.Fatalf("expected meta dir %s removed by DeleteCheckout, got err=%v (P2 #8)", metaDir, err)
+	}
+}
+
+type strictProjectLedger struct {
+	record LedgerRecord
+}
+
+func (l *strictProjectLedger) Read(_ context.Context, scope Scope) (LedgerRecord, error) {
+	if strings.TrimSpace(scope.ProjectName) == "" {
+		return LedgerRecord{}, errors.New("scope carries no project name")
+	}
+	return l.record.DeepCopy(), nil
+}
+func (l *strictProjectLedger) Update(_ context.Context, scope Scope, _ func(*LedgerRecord) (bool, error)) (LedgerRecord, error) {
+	if strings.TrimSpace(scope.ProjectName) == "" {
+		return LedgerRecord{}, errors.New("scope carries no project name")
+	}
+	return l.record.DeepCopy(), nil
+}
+
+func TestReadClosureDeltaUsesLedgerScopeFromContext(t *testing.T) {
+	remoteURL, _ := initBareRemote(t, map[string]string{
+		"apps/web/a.txt": "v1\n",
+	})
+	store := NewGitFileStore(t.TempDir())
+	store.AllowFileProtocol = true
+	scope := SourceWorkspaceScope{Cluster: "ws1", Name: "sws-delta-l", UID: "uid-dl"}
+	creds := CloneCredentials{RemoteURL: remoteURL}
+	cs, err := store.EnsureCheckout(t.Context(), scope, CheckoutOptions{Branch: "main", Credentials: &creds})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ledger := &strictProjectLedger{
+		record: LedgerRecord{
+			SourceRevision: 3,
+			SourceDeletions: []SourceDeletion{
+				{Path: "apps/web/untracked-temp.ts", Revision: 2},
+			},
+		},
+	}
+	ctx := ContextWithLedger(t.Context(), ledger)
+	ctx = ContextWithLedgerScope(ctx, Scope{
+		Cluster:             "ws1",
+		ProjectName:         "web",
+		ProjectUID:          "uid-web",
+		SourceWorkspaceName: scope.Name,
+		SourceWorkspaceUID:  scope.UID,
+	})
+	delta, err := store.ReadClosureDelta(ctx, scope, 1, cs.HeadCommitSHA, ClosureSpec{Path: "apps/web"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Contains(delta.Deleted, "apps/web/untracked-temp.ts") {
+		t.Fatalf("expected SourceDeletion from project-scoped ledger in delta.Deleted, got %+v", delta)
 	}
 }

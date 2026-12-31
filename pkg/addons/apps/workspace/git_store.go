@@ -1231,17 +1231,34 @@ func (g *GitFileStore) ReadClosureDelta(ctx context.Context, scope SourceWorkspa
 
 	// Incorporate ledger SourceDeletions since sinceRevision so deletions of
 	// previously untracked/uncommitted files are not silently missed.
+	// Project-backed ledgers (projectledger.Ledger) require ProjectName, so
+	// callers attach the full Scope via ContextWithLedgerScope.
 	if ledger, ok := LedgerFromContext(ctx); ok && ledger != nil {
-		if rec, lerr := ledger.Read(ctx, Scope{
+		readScope := Scope{
 			Cluster:             scope.Cluster,
 			SourceWorkspaceName: scope.Name,
 			SourceWorkspaceUID:  scope.UID,
-		}); lerr == nil {
-			for _, del := range rec.SourceDeletions {
-				if del.Revision > sinceRevision && del.Path != "" {
-					if _, statErr := os.Lstat(filepath.Join(dir, filepath.FromSlash(del.Path))); errors.Is(statErr, fs.ErrNotExist) {
-						deletedSet[del.Path] = struct{}{}
-						delete(changedSet, del.Path)
+		}
+		if sc, hasScope := LedgerScopeFromContext(ctx); hasScope && strings.TrimSpace(sc.ProjectName) != "" {
+			if sc.Cluster == "" {
+				sc.Cluster = scope.Cluster
+			}
+			if sc.SourceWorkspaceName == "" {
+				sc.SourceWorkspaceName = scope.Name
+			}
+			if sc.SourceWorkspaceUID == "" {
+				sc.SourceWorkspaceUID = scope.UID
+			}
+			readScope = sc
+		}
+		if strings.TrimSpace(readScope.ProjectName) != "" {
+			if rec, lerr := ledger.Read(ctx, readScope); lerr == nil {
+				for _, del := range rec.SourceDeletions {
+					if del.Revision > sinceRevision && del.Path != "" {
+						if _, statErr := os.Lstat(filepath.Join(dir, filepath.FromSlash(del.Path))); errors.Is(statErr, fs.ErrNotExist) {
+							deletedSet[del.Path] = struct{}{}
+							delete(changedSet, del.Path)
+						}
 					}
 				}
 			}

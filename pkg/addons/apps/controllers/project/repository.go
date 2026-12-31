@@ -252,7 +252,12 @@ func (r *Reconciler) ensureSourceWorkspace(ctx context.Context, c client.Client,
 			if herr != nil {
 				return sourceWorkspaceResult{}, herr
 			}
-			if hasFiles {
+			var projRev int64
+			if p.Status.Workspace != nil {
+				projRev = p.Status.Workspace.SourceRevision
+			}
+			needsRevBump := projRev > sws.Status.SourceRevision
+			if hasFiles || needsRevBump {
 				if !swsReady || sws.UID == "" {
 					return sourceWorkspaceResult{condition: &metav1.Condition{
 						Type: appsv1alpha1.ProjectConditionSourceWorkspaceReady, Status: metav1.ConditionFalse, Reason: "SourceWorkspacePending",
@@ -264,22 +269,24 @@ func (r *Reconciler) ensureSourceWorkspace(ctx context.Context, c client.Client,
 					SourceWorkspaceName: sws.Name,
 					SourceWorkspaceUID:  string(sws.UID),
 				}
-				migrated, cerr := r.Files.CopyTree(ctx, oldScope, newScope)
-				if cerr != nil {
-					return sourceWorkspaceResult{}, cerr
+				var migrated []string
+				if hasFiles {
+					var cerr error
+					migrated, cerr = r.Files.CopyTree(ctx, oldScope, newScope)
+					if cerr != nil {
+						return sourceWorkspaceResult{}, cerr
+					}
 				}
-				if len(migrated) > 0 {
-					var projRev int64
-					if p.Status.Workspace != nil {
-						projRev = p.Status.Workspace.SourceRevision
-					}
-					targetRev := max(int64(1), projRev, sws.Status.SourceRevision)
-					if sws.Status.SourceRevision > 0 && targetRev <= sws.Status.SourceRevision {
-						targetRev = sws.Status.SourceRevision + 1
-					}
+				targetRev := max(int64(1), projRev, sws.Status.SourceRevision)
+				if len(migrated) > 0 && sws.Status.SourceRevision > 0 && targetRev <= sws.Status.SourceRevision {
+					targetRev = sws.Status.SourceRevision + 1
+				}
+				if targetRev > sws.Status.SourceRevision || len(migrated) > 0 {
 					if err := r.bumpSourceWorkspaceRevision(ctx, c, sws, targetRev, migrated); err != nil {
 						return sourceWorkspaceResult{}, err
 					}
+				}
+				if curLocal, lerr := r.Files.LocalTreeRevision(ctx, newScope); lerr == nil && curLocal < uint64(targetRev) {
 					if err := r.Files.SetLocalTreeRevision(ctx, newScope, uint64(targetRev)); err != nil {
 						return sourceWorkspaceResult{}, err
 					}
@@ -296,7 +303,7 @@ func (r *Reconciler) ensureSourceWorkspace(ctx context.Context, c client.Client,
 		// sws-local-* prefixes).
 		if previousSWS != "" {
 			var allProjects appsv1alpha1.ProjectList
-			if listErr := c.List(ctx, &allProjects); listErr == nil && !bindings.HasOtherSourceWorkspaceUsersWithRepo(allProjects.Items, nil, previousSWS, p.Name) {
+			if listErr := c.List(ctx, &allProjects); listErr == nil && !bindings.HasOtherSourceWorkspaceUsersWithRepo(allProjects.Items, repo, previousSWS, p.Name) {
 				old := &appsv1alpha1.SourceWorkspace{}
 				old.SetName(previousSWS)
 				_ = c.Delete(ctx, old)
