@@ -87,10 +87,10 @@ function stateLabel(): string {
         :aria-controls="$slots.details && detailsId ? detailsId : undefined"
         @click="emit('toggle')"
       >
-        <span class="k-ai-action-row__title">{{ title }}</span>
+        <span class="k-ai-action-row__title"><span class="k-ai-action-row__title-text" :class="{ 'k-ai-shimmer-text': busy }">{{ title }}</span></span>
         <ChevronRight class="k-ai-action-row__chevron" :class="{ 'is-expanded': expanded }" :stroke-width="1.75" aria-hidden="true" />
       </button>
-      <span v-else class="k-ai-action-row__title">{{ title }}</span>
+      <span v-else class="k-ai-action-row__title"><span class="k-ai-action-row__title-text" :class="{ 'k-ai-shimmer-text': busy }">{{ title }}</span></span>
       <span v-if="target" class="k-ai-action-row__target">{{ target }}</span>
       <span v-if="outcome" class="k-ai-action-row__outcome">{{ outcome }}</span>
       <slot name="after-outcome" />
