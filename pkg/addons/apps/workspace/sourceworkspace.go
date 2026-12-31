@@ -23,6 +23,7 @@ import (
 	"path"
 	"strings"
 	"time"
+	"unicode"
 )
 
 // ErrSyncConflict reports that upstream diverged on paths that also have local
@@ -260,17 +261,24 @@ type GitWorkspace interface {
 }
 
 // NormalizeRepoPath returns the canonical repo-relative directory path for a
-// Project binding. Empty or "." returns ".".
+// Project binding. Empty or "." returns ".". Rejects control characters,
+// whitespace, GitHub Actions expression syntax ("${{"), absolute paths, "..",
+// and ".git".
 func NormalizeRepoPath(raw string) (string, error) {
 	trimmed := strings.TrimSpace(strings.ReplaceAll(raw, "\\", "/"))
 	if trimmed == "" || trimmed == "." || trimmed == "./" {
 		return ".", nil
 	}
+	for _, r := range trimmed {
+		if r < 0x20 || r == 0x7f || unicode.IsSpace(r) {
+			return "", fmt.Errorf("repository path %q cannot contain control characters or whitespace", raw)
+		}
+	}
+	if strings.Contains(trimmed, "${{") {
+		return "", fmt.Errorf("repository path %q cannot contain workflow expression syntax", raw)
+	}
 	if strings.HasPrefix(trimmed, "/") || path.IsAbs(trimmed) {
 		return "", fmt.Errorf("repository path %q must be relative", raw)
-	}
-	if strings.ContainsRune(trimmed, '\x00') {
-		return "", fmt.Errorf("repository path %q cannot contain NUL", raw)
 	}
 	for _, seg := range strings.Split(trimmed, "/") {
 		if seg == ".." {
@@ -320,7 +328,7 @@ func MatchesClosure(relPath string, closure ClosureSpec) bool {
 	}
 	owned, err := NormalizeRepoPath(closure.Path)
 	if err != nil {
-		owned = "."
+		return false
 	}
 	if owned == "." || p == owned || strings.HasPrefix(p, owned+"/") {
 		return true
@@ -344,8 +352,9 @@ func MatchesClosure(relPath string, closure ClosureSpec) bool {
 }
 
 // NormalizeIncludeGlob validates and normalizes a repo-relative include/watch
-// glob pattern, rejecting absolute paths, "..", ".git", and NUL bytes.
-// Consecutive "**" segments are collapsed to prevent backtracking blowups.
+// glob pattern, rejecting absolute paths, "..", ".git", control chars,
+// whitespace, and "${{". Consecutive "**" segments are collapsed to prevent
+// backtracking blowups.
 func NormalizeIncludeGlob(raw string) (string, error) {
 	trimmed := strings.TrimSpace(strings.ReplaceAll(raw, "\\", "/"))
 	if trimmed == "" {
@@ -354,11 +363,16 @@ func NormalizeIncludeGlob(raw string) (string, error) {
 	if len([]byte(trimmed)) > MaxProjectPathBytes {
 		return "", fmt.Errorf("include path %q is too long", raw)
 	}
+	for _, r := range trimmed {
+		if r < 0x20 || r == 0x7f || unicode.IsSpace(r) {
+			return "", fmt.Errorf("include path %q cannot contain control characters or whitespace", raw)
+		}
+	}
+	if strings.Contains(trimmed, "${{") {
+		return "", fmt.Errorf("include path %q cannot contain workflow expression syntax", raw)
+	}
 	if strings.HasPrefix(trimmed, "/") || path.IsAbs(trimmed) {
 		return "", fmt.Errorf("include path %q must be relative", raw)
-	}
-	if strings.ContainsRune(trimmed, '\x00') {
-		return "", fmt.Errorf("include path %q cannot contain NUL", raw)
 	}
 	trimmed = strings.TrimPrefix(trimmed, "./")
 	trimmed = strings.TrimSuffix(trimmed, "/")
@@ -407,7 +421,7 @@ func ClassifyPathOwnership(relPath, ownedPath string, includePaths []string, wor
 	}
 	owned, err := NormalizeRepoPath(ownedPath)
 	if err != nil {
-		owned = "."
+		return OwnershipWorkspace
 	}
 	if owned == "." || p == owned || strings.HasPrefix(p, owned+"/") {
 		return OwnershipOwned

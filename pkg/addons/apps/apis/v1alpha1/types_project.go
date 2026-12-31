@@ -878,6 +878,12 @@ type ProjectDevelopmentStatus struct {
 	// +optional
 	// +kubebuilder:validation:MaxLength=64
 	ObservedSyncRequest string `json:"observedSyncRequest,omitempty"`
+
+	// ObservedSpecDigest is the digest of the last development/repository spec
+	// configuration synced to the sandbox.
+	// +optional
+	// +kubebuilder:validation:MaxLength=64
+	ObservedSpecDigest string `json:"observedSpecDigest,omitempty"`
 }
 
 // ProjectDevelopmentComponentStatus is one development component's revision

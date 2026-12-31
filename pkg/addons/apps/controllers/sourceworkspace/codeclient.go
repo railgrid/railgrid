@@ -27,6 +27,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"sync"
 	"time"
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -101,6 +102,35 @@ type ConfigsProvider func(ctx context.Context, cluster string) (*rest.Config, er
 // HTTPCodeClient invokes code add-on action subresources over kcp.
 type HTTPCodeClient struct {
 	Configs ConfigsProvider
+
+	mu      sync.Mutex
+	clients map[string]*http.Client
+}
+
+func (c *HTTPCodeClient) httpClientFor(cluster, host string, cfg *rest.Config) (*http.Client, error) {
+	key := cluster + "\x00" + host
+	c.mu.Lock()
+	if c.clients == nil {
+		c.clients = map[string]*http.Client{}
+	}
+	if cl, ok := c.clients[key]; ok {
+		c.mu.Unlock()
+		return cl, nil
+	}
+	c.mu.Unlock()
+
+	cl, err := rest.HTTPClientFor(cfg)
+	if err != nil {
+		return nil, err
+	}
+	c.mu.Lock()
+	if existing, ok := c.clients[key]; ok {
+		c.mu.Unlock()
+		return existing, nil
+	}
+	c.clients[key] = cl
+	c.mu.Unlock()
+	return cl, nil
 }
 
 var _ CodeClient = (*HTTPCodeClient)(nil)
@@ -233,7 +263,7 @@ func (c *HTTPCodeClient) invoke(ctx context.Context, id RepoIdentity, action str
 	}
 	endpoint := strings.TrimSuffix(cfg.Host, "/") + "/apis/" + RepositoriesGVR.Group + "/" + RepositoriesGVR.Version + "/" +
 		RepositoriesGVR.Resource + "/" + url.PathEscape(id.RepositoryRef) + "/" + action
-	httpClient, err := rest.HTTPClientFor(cfg)
+	httpClient, err := c.httpClientFor(id.Cluster, cfg.Host, cfg)
 	if err != nil {
 		return err
 	}

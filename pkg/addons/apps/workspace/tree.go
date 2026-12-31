@@ -94,8 +94,8 @@ func (s *FileStore) ReplaceTree(ctx context.Context, scope Scope, opts ReplaceTr
 	if s == nil {
 		return ReplaceTreeResult{}, errors.New("project workspace store is not configured")
 	}
-	s.mutationMu.Lock()
-	defer s.mutationMu.Unlock()
+	unlock := s.lockMutation(scope)
+	defer unlock()
 
 	if err := ctx.Err(); err != nil {
 		return ReplaceTreeResult{}, err

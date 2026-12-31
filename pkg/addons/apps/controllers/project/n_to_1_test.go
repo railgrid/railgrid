@@ -127,6 +127,30 @@ func TestNToOneSharedRepositoryAndPathOverlap(t *testing.T) {
 	if gotWeb.Spec.SourceWorkspaceRef != wantSWS || gotAPI.Spec.SourceWorkspaceRef != wantSWS {
 		t.Fatalf("expected both Projects to share %q, got web=%q api=%q", wantSWS, gotWeb.Spec.SourceWorkspaceRef, gotAPI.Spec.SourceWorkspaceRef)
 	}
+	// Before SourceWorkspace reaches Ready, both Projects report SourceWorkspacePending.
+	for _, p := range []*appsv1alpha1.Project{gotWeb, gotAPI} {
+		cond := apimeta.FindStatusCondition(p.Status.Conditions, appsv1alpha1.ProjectConditionSourceWorkspaceReady)
+		if cond == nil || cond.Status != metav1.ConditionFalse || cond.Reason != "SourceWorkspacePending" {
+			t.Fatalf("%s: expected SourceWorkspacePending before Ready, got %+v", p.Name, cond)
+		}
+	}
+	// Once SourceWorkspace controller marks it Ready, both siblings report True.
+	var sharedSW appsv1alpha1.SourceWorkspace
+	if err := w.client.Get(t.Context(), types.NamespacedName{Name: wantSWS}, &sharedSW); err != nil {
+		t.Fatal(err)
+	}
+	sharedSW.Status.Phase = appsv1alpha1.SourceWorkspacePhaseReady
+	if err := w.client.Status().Update(t.Context(), &sharedSW); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.reconcile(t, "web"); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.reconcile(t, "api"); err != nil {
+		t.Fatal(err)
+	}
+	gotWeb = w.project(t, "web")
+	gotAPI = w.project(t, "api")
 	if !apimeta.IsStatusConditionTrue(gotWeb.Status.Conditions, appsv1alpha1.ProjectConditionSourceWorkspaceReady) ||
 		!apimeta.IsStatusConditionTrue(gotAPI.Status.Conditions, appsv1alpha1.ProjectConditionSourceWorkspaceReady) {
 		t.Fatalf("expected SourceWorkspaceReady=True on both siblings")

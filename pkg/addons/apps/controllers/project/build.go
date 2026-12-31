@@ -87,6 +87,10 @@ func (b buildResult) apply(status *appsv1alpha1.ProjectStatus) {
 // reconcileBuild converges the request of the current commit's run, and
 // what status.build says of it.
 func (r *Reconciler) reconcileBuild(ctx context.Context, c client.Client, p *appsv1alpha1.Project) (buildResult, error) {
+	return r.reconcileBuildInCluster(ctx, c, "", p)
+}
+
+func (r *Reconciler) reconcileBuildInCluster(ctx context.Context, c client.Client, cluster string, p *appsv1alpha1.Project) (buildResult, error) {
 	repository := ""
 	if p.Spec.Repository != nil {
 		repository = strings.TrimSpace(p.Spec.Repository.RepositoryRef)
@@ -112,7 +116,7 @@ func (r *Reconciler) reconcileBuild(ctx context.Context, c client.Client, p *app
 			WorkflowFile: wf,
 		}
 	}
-	commit, err := buildrun.CurrentCommitSHAForClosure(ctx, c, repository, branch, closure)
+	commit, err := r.resolveCurrentCommitForClosure(ctx, c, cluster, p, repository, branch, closure)
 	if err != nil {
 		return buildResult{}, err
 	}
@@ -181,6 +185,44 @@ func (r *Reconciler) reconcileBuild(ctx context.Context, c client.Client, p *app
 	result.pollIn = max(r.buildWait(next), 0)
 	// The answer is mirrored; the request is done.
 	return result, pruneBuildRequests(ctx, c, p, "")
+}
+
+// resolveCurrentCommitForClosure resolves the newest commit touching closure
+// via git history when SourceWorkspace git history is available, falling back
+// to RepositoryCommit CRs only when git history is unavailable or unborn.
+func (r *Reconciler) resolveCurrentCommitForClosure(ctx context.Context, c client.Client, cluster string, p *appsv1alpha1.Project, repository, branch string, closure appsworkspace.ClosureSpec) (string, error) {
+	if r.History != nil && strings.TrimSpace(p.Spec.SourceWorkspaceRef) != "" {
+		scope := bindings.ResolveProjectScope(ctx, c, cluster, p)
+		if scope.SourceWorkspaceName != "" && scope.SourceWorkspaceUID != "" {
+			swScope := appsworkspace.SourceWorkspaceScope{
+				Cluster: scope.Cluster,
+				Name:    scope.SourceWorkspaceName,
+				UID:     scope.SourceWorkspaceUID,
+			}
+			head, herr := r.History.HeadCommit(ctx, swScope)
+			if herr == nil && head != "" {
+				var closurePaths []string
+				if closure.Path != "" && closure.Path != "." {
+					closurePaths = append(closurePaths, closure.Path)
+					closurePaths = append(closurePaths, closure.IncludePaths...)
+					if wf := strings.TrimSpace(closure.WorkflowFile); wf != "" {
+						closurePaths = append(closurePaths, wf)
+					}
+				}
+				commits, lerr := r.History.Log(ctx, swScope, appsworkspace.LogOptions{
+					ClosurePaths: closurePaths,
+					Limit:        1,
+				})
+				if lerr == nil {
+					if len(commits) == 0 {
+						return "", nil
+					}
+					return commits[0].SHA, nil
+				}
+			}
+		}
+	}
+	return buildrun.CurrentCommitSHAForClosure(ctx, c, repository, branch, closure)
 }
 
 // buildWait is how long until an answered lookup is asked again: positive

@@ -40,7 +40,7 @@ func (b *Backend) PublishSnapshot(ctx context.Context, conn *api.Connection, cre
 	})
 }
 func (b *Backend) withSnapshot(ctx context.Context, conn *api.Connection, cred backend.Credential, repo *api.Repository, input backend.Snapshot, apply func(context.Context, *snapshotGit, string) error) error {
-	if !objectID.MatchString(input.BaseCommit) || !objectID.MatchString(input.Commit) || !objectID.MatchString(input.Tree) || input.BaseCommit == input.Commit || len(input.Bundle) == 0 || len(input.Bundle) > MaxSnapshotBundleBytes || !validSnapshotMessage(input.Message) {
+	if (input.BaseCommit != "" && !objectID.MatchString(input.BaseCommit)) || !objectID.MatchString(input.Commit) || !objectID.MatchString(input.Tree) || input.BaseCommit == input.Commit || len(input.Bundle) == 0 || len(input.Bundle) > MaxSnapshotBundleBytes || !validSnapshotMessage(input.Message) {
 		return errors.New("invalid bounded Git snapshot")
 	}
 	if _, err := b.collaborationClient(ctx, conn, cred, repo); err != nil {
@@ -68,11 +68,13 @@ func (b *Backend) withSnapshot(ctx context.Context, conn *api.Connection, cred b
 	if _, err = g.run(ctx, "init", "--bare", "."); err != nil {
 		return err
 	}
-	if _, stderr, err := g.runWithStderr(ctx, "fetch", "--no-tags", "--depth=1", "--filter=blob:none", remote, input.BaseCommit); err != nil {
-		if isForbiddenGitStderr(sanitizeGitStderr(stderr, g.token)) {
-			return fmt.Errorf("%w: connection credential cannot access %s (verify token repository permissions)", backend.ErrPushForbidden, g.repoSlug)
+	if input.BaseCommit != "" {
+		if _, stderr, err := g.runWithStderr(ctx, "fetch", "--no-tags", "--depth=1", "--filter=blob:none", remote, input.BaseCommit); err != nil {
+			if isForbiddenGitStderr(sanitizeGitStderr(stderr, g.token)) {
+				return fmt.Errorf("%w: connection credential cannot access %s (verify token repository permissions)", backend.ErrPushForbidden, g.repoSlug)
+			}
+			return errors.New("snapshot base commit unavailable")
 		}
-		return errors.New("snapshot base commit unavailable")
 	}
 	if err := g.verify(ctx, input); err != nil {
 		return err
@@ -160,14 +162,24 @@ func verifySnapshotCommit(raw, tree, base, subject string, now time.Time) error 
 		return invalid
 	}
 	lines := strings.Split(headers, "\n")
-	if len(lines) != 4 || lines[0] != "tree "+tree || lines[1] != "parent "+base {
-		return invalid
+	var authorIdx int
+	if base == "" {
+		// Unborn/initial root commit has no parent header.
+		if len(lines) != 3 || lines[0] != "tree "+tree {
+			return invalid
+		}
+		authorIdx = 1
+	} else {
+		if len(lines) != 4 || lines[0] != "tree "+tree || lines[1] != "parent "+base {
+			return invalid
+		}
+		authorIdx = 2
 	}
-	author, ok := strings.CutPrefix(lines[2], "author ")
+	author, ok := strings.CutPrefix(lines[authorIdx], "author ")
 	if !ok {
 		return invalid
 	}
-	committer, ok := strings.CutPrefix(lines[3], "committer ")
+	committer, ok := strings.CutPrefix(lines[authorIdx+1], "committer ")
 	if !ok || committer != author {
 		return invalid
 	}

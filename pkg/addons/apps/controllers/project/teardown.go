@@ -48,13 +48,21 @@ import (
 
 // finalize runs the teardown of a deleted Project and releases its finalizer.
 func (r *Reconciler) finalize(ctx context.Context, c client.Client, scope appsworkspace.Scope, p *appsv1alpha1.Project) error {
+	return r.finalizeWithReader(ctx, c, r.APIReader, scope, p)
+}
+
+func (r *Reconciler) finalizeWithReader(ctx context.Context, c client.Client, apiReader client.Reader, scope appsworkspace.Scope, p *appsv1alpha1.Project) error {
 	if !controllerutil.ContainsFinalizer(p, appsv1alpha1.ProjectFinalizer) {
 		return nil
 	}
-	if err := settleRepository(ctx, c, p); err != nil {
+	listReader := client.Reader(c)
+	if apiReader != nil {
+		listReader = apiReader
+	}
+	if err := settleRepository(ctx, c, listReader, p); err != nil {
 		return err
 	}
-	if err := settleSourceWorkspace(ctx, c, p); err != nil {
+	if err := settleSourceWorkspace(ctx, c, listReader, p); err != nil {
 		return err
 	}
 	if err := pruneInstances(ctx, c, p, nil); err != nil {
@@ -78,17 +86,26 @@ func (r *Reconciler) finalize(ctx context.Context, c client.Client, scope appswo
 }
 
 // settleSourceWorkspace deletes p's SourceWorkspace only when no other
-// non-deleting Project references it.
-func settleSourceWorkspace(ctx context.Context, c client.Client, p *appsv1alpha1.Project) error {
+// non-deleting Project references it (checked against the uncached APIReader
+// when available to avoid informer-cache TOCTOU races).
+func settleSourceWorkspace(ctx context.Context, c client.Client, listReader client.Reader, p *appsv1alpha1.Project) error {
 	swsName := strings.TrimSpace(p.Spec.SourceWorkspaceRef)
 	if swsName == "" {
 		return nil
 	}
 	var projects appsv1alpha1.ProjectList
-	if err := c.List(ctx, &projects); err != nil {
+	if err := listReader.List(ctx, &projects); err != nil {
 		return fmt.Errorf("listing Projects for SourceWorkspace %q teardown: %w", swsName, err)
 	}
-	if bindings.HasOtherSourceWorkspaceUsers(projects.Items, swsName, p.Name) {
+	var repo *unstructured.Unstructured
+	if p.Spec.Repository != nil && strings.TrimSpace(p.Spec.Repository.RepositoryRef) != "" {
+		got := &unstructured.Unstructured{}
+		got.SetGroupVersionKind(bindings.RepositoryGVK)
+		if err := listReader.Get(ctx, types.NamespacedName{Name: strings.TrimSpace(p.Spec.Repository.RepositoryRef)}, got); err == nil {
+			repo = got
+		}
+	}
+	if bindings.HasOtherSourceWorkspaceUsersWithRepo(projects.Items, repo, swsName, p.Name) {
 		klog.FromContext(ctx).Info("Keeping shared SourceWorkspace; sibling Projects still reference it", "sourceWorkspace", swsName, "deletingProject", p.Name)
 		return nil
 	}
@@ -103,9 +120,12 @@ func settleSourceWorkspace(ctx context.Context, c client.Client, p *appsv1alpha1
 // settleRepository releases any legacy claim on p's Repository, or deletes it
 // only when p is the last referencing Project, deletion was explicitly
 // requested via annotation, and the Repository was not adopted.
-func settleRepository(ctx context.Context, c client.Client, p *appsv1alpha1.Project) error {
+func settleRepository(ctx context.Context, c client.Client, listReader client.Reader, p *appsv1alpha1.Project) error {
 	if err := releaseSupersededRepository(ctx, c, p); err != nil {
-		return err
+		if !kindUnavailable(err) {
+			return err
+		}
+		return nil
 	}
 	if p.Spec.Repository == nil || strings.TrimSpace(p.Spec.Repository.RepositoryRef) == "" {
 		return nil
@@ -113,7 +133,7 @@ func settleRepository(ctx context.Context, c client.Client, p *appsv1alpha1.Proj
 	ref := strings.TrimSpace(p.Spec.Repository.RepositoryRef)
 
 	var projects appsv1alpha1.ProjectList
-	if err := c.List(ctx, &projects); err != nil {
+	if err := listReader.List(ctx, &projects); err != nil {
 		return fmt.Errorf("listing Projects for Repository %q teardown: %w", ref, err)
 	}
 	shared := bindings.HasOtherRepositoryUsers(projects.Items, ref, p.Name)
@@ -121,7 +141,7 @@ func settleRepository(ctx context.Context, c client.Client, p *appsv1alpha1.Proj
 	repo := &unstructured.Unstructured{}
 	repo.SetGroupVersionKind(bindings.RepositoryGVK)
 	if err := c.Get(ctx, types.NamespacedName{Name: ref}, repo); err != nil {
-		if apierrors.IsNotFound(err) {
+		if apierrors.IsNotFound(err) || kindUnavailable(err) {
 			return nil
 		}
 		return fmt.Errorf("reading Repository %q: %w", ref, err)
@@ -132,7 +152,7 @@ func settleRepository(ctx context.Context, c client.Client, p *appsv1alpha1.Proj
 		// it, but never delete a Repository still used by sibling Projects.
 		if claimedBy(p, repo) {
 			release(repo)
-			if err := c.Update(ctx, repo); err != nil && !apierrors.IsNotFound(err) {
+			if err := c.Update(ctx, repo); err != nil && !apierrors.IsNotFound(err) && !kindUnavailable(err) {
 				return fmt.Errorf("releasing shared Repository %q: %w", ref, err)
 			}
 		}
@@ -149,13 +169,13 @@ func settleRepository(ctx context.Context, c client.Client, p *appsv1alpha1.Proj
 				return fmt.Errorf("setting deletionPolicy on Repository %q: %w", ref, err)
 			}
 			if err := c.Update(ctx, repo); err != nil {
-				if apierrors.IsNotFound(err) {
+				if apierrors.IsNotFound(err) || kindUnavailable(err) {
 					return nil
 				}
 				return fmt.Errorf("setting deletionPolicy on Repository %q: %w", ref, err)
 			}
 		}
-		if err := c.Delete(ctx, repo); err != nil && !apierrors.IsNotFound(err) {
+		if err := c.Delete(ctx, repo); err != nil && !apierrors.IsNotFound(err) && !kindUnavailable(err) {
 			return fmt.Errorf("deleting Repository %q: %w", ref, err)
 		}
 		klog.FromContext(ctx).Info("Deleted the project's Repository, as its deletion asked", "repository", ref)
@@ -164,7 +184,7 @@ func settleRepository(ctx context.Context, c client.Client, p *appsv1alpha1.Proj
 
 	if claimedBy(p, repo) {
 		release(repo)
-		if err := c.Update(ctx, repo); err != nil && !apierrors.IsNotFound(err) {
+		if err := c.Update(ctx, repo); err != nil && !apierrors.IsNotFound(err) && !kindUnavailable(err) {
 			return fmt.Errorf("releasing Repository %q: %w", ref, err)
 		}
 	}

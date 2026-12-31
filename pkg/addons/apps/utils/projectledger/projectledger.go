@@ -44,7 +44,6 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
-	"k8s.io/klog/v2"
 	ctrlclient "sigs.k8s.io/controller-runtime/pkg/client"
 
 	appsv1alpha1 "github.com/railgrid/railgrid/pkg/addons/apps/apis/v1alpha1"
@@ -179,7 +178,9 @@ func (l *Ledger) Update(ctx context.Context, scope workspace.Scope, mutate func(
 		}
 		err = l.projects.PatchStatus(ctx, scope.ProjectName, patch)
 		if err == nil {
-			l.mirrorSourceWorkspace(ctx, scope, current, next)
+			if merr := l.mirrorSourceWorkspace(ctx, scope, current, next); merr != nil {
+				return next, merr
+			}
 			return next, nil
 		}
 		if apierrors.IsNotFound(err) {
@@ -548,6 +549,12 @@ type sourceWorkspaceMirror interface {
 	PatchSourceWorkspaceStatus(ctx context.Context, name string, patch []byte) error
 }
 
+const (
+	// MaxSourceWorkspaceUncommittedPaths mirrors the CRD MaxItems on
+	// SourceWorkspace.status.uncommittedPaths and lastChangedPaths.
+	MaxSourceWorkspaceUncommittedPaths = 4096
+)
+
 func (l *Ledger) overlaySourceWorkspaceRevision(ctx context.Context, scope workspace.Scope, record *workspace.LedgerRecord) {
 	swName := strings.TrimSpace(scope.SourceWorkspaceName)
 	if swName == "" || record == nil {
@@ -564,7 +571,9 @@ func (l *Ledger) overlaySourceWorkspaceRevision(ctx context.Context, scope works
 	if swUID := strings.TrimSpace(scope.SourceWorkspaceUID); swUID != "" && string(sw.UID) != swUID {
 		return
 	}
-	if sw.Status.SourceRevision > 0 {
+	// Never regress record.SourceRevision downward if mirroring lagged behind
+	// Project.status.workspace (avoids permanently wedging writes with stale 409).
+	if sw.Status.SourceRevision > 0 && uint64(sw.Status.SourceRevision) > record.SourceRevision {
 		record.SourceRevision = uint64(sw.Status.SourceRevision)
 	}
 	if sw.Status.LastSourceChange != nil && sw.Status.LastSourceChange.SourceRevision > 0 {
@@ -585,35 +594,43 @@ func (l *Ledger) overlaySourceWorkspaceRevision(ctx context.Context, scope works
 	}
 }
 
-func (l *Ledger) mirrorSourceWorkspace(ctx context.Context, scope workspace.Scope, current, next workspace.LedgerRecord) {
+func (l *Ledger) mirrorSourceWorkspace(ctx context.Context, scope workspace.Scope, current, next workspace.LedgerRecord) error {
 	swName := strings.TrimSpace(scope.SourceWorkspaceName)
 	if swName == "" {
-		return
+		return nil
 	}
 	mirror, ok := l.projects.(sourceWorkspaceMirror)
 	if !ok {
-		return
+		return nil
 	}
 	changedPaths := mutationChangedPaths(current, next)
 	revAdvanced := next.SourceRevision > current.SourceRevision
 	if len(changedPaths) == 0 && !revAdvanced {
-		return
+		return nil
 	}
 	swUID := strings.TrimSpace(scope.SourceWorkspaceUID)
+	var lastConflict error
 	for attempt := 0; attempt < updateAttempts; attempt++ {
 		sw, err := mirror.GetSourceWorkspace(ctx, swName)
 		if err != nil {
 			if apierrors.IsNotFound(err) {
-				return
+				return nil
 			}
-			klog.FromContext(ctx).Error(err, "read SourceWorkspace to mirror mutation", "sourceWorkspace", swName, "project", scope.ProjectName)
-			return
+			return fmt.Errorf("read SourceWorkspace %s to mirror mutation: %w", swName, err)
 		}
 		if swUID != "" && string(sw.UID) != swUID {
-			return
+			return nil
 		}
 		nextRev := sw.Status.SourceRevision
-		if int64(next.SourceRevision) > nextRev {
+		if revAdvanced {
+			// Ensure concurrent sibling writes that both read the same prior
+			// revision still produce strictly monotonic revisions on SourceWorkspace.
+			candidate := sw.Status.SourceRevision + 1
+			if int64(next.SourceRevision) > candidate {
+				candidate = int64(next.SourceRevision)
+			}
+			nextRev = candidate
+		} else if int64(next.SourceRevision) > nextRev {
 			nextRev = int64(next.SourceRevision)
 		}
 		now := metav1.NewTime(l.clock())
@@ -633,7 +650,13 @@ func (l *Ledger) mirrorSourceWorkspace(ctx context.Context, scope workspace.Scop
 			}
 		}
 		if len(changedPaths) > 0 {
+			if len(changedPaths) > MaxSourceWorkspaceUncommittedPaths {
+				changedPaths = changedPaths[:MaxSourceWorkspaceUncommittedPaths]
+			}
 			uncommitted := mergeUniqueSorted(sw.Status.UncommittedPaths, changedPaths)
+			if len(uncommitted) > MaxSourceWorkspaceUncommittedPaths {
+				uncommitted = uncommitted[:MaxSourceWorkspaceUncommittedPaths]
+			}
 			statusPatch["lastChangedPaths"] = changedPaths
 			statusPatch["uncommittedPaths"] = nullIfEmpty(uncommitted)
 		}
@@ -642,23 +665,21 @@ func (l *Ledger) mirrorSourceWorkspace(ctx context.Context, scope workspace.Scop
 			"status":   statusPatch,
 		})
 		if err != nil {
-			return
+			return fmt.Errorf("encode SourceWorkspace %s status patch: %w", swName, err)
 		}
 		err = mirror.PatchSourceWorkspaceStatus(ctx, swName, patch)
 		if err == nil || apierrors.IsNotFound(err) {
-			return
+			return nil
 		}
 		if !apierrors.IsConflict(err) {
-			klog.FromContext(ctx).Error(err, "patch SourceWorkspace status for mutation", "sourceWorkspace", swName, "project", scope.ProjectName)
-			return
+			return fmt.Errorf("patch SourceWorkspace %s status for mutation: %w", swName, err)
 		}
+		lastConflict = err
 	}
+	return fmt.Errorf("mirror SourceWorkspace %s status: gave up after %d conflicting attempts: %w", swName, updateAttempts, lastConflict)
 }
 
 func mutationChangedPaths(current, next workspace.LedgerRecord) []string {
-	if next.SourceRevision <= current.SourceRevision && len(next.UncommittedPaths) == len(current.UncommittedPaths) {
-		return nil
-	}
 	seen := map[string]struct{}{}
 	add := func(p string) {
 		p = strings.TrimSpace(p)
@@ -666,14 +687,16 @@ func mutationChangedPaths(current, next workspace.LedgerRecord) []string {
 			seen[p] = struct{}{}
 		}
 	}
-	for _, attr := range next.SourcePathAttributions {
-		if attr.SourceRevision == next.SourceRevision {
-			add(attr.Path)
+	if next.SourceRevision > current.SourceRevision {
+		for _, attr := range next.SourcePathAttributions {
+			if attr.SourceRevision == next.SourceRevision {
+				add(attr.Path)
+			}
 		}
-	}
-	for _, del := range next.SourceDeletions {
-		if del.Revision == next.SourceRevision {
-			add(del.Path)
+		for _, del := range next.SourceDeletions {
+			if del.Revision == next.SourceRevision {
+				add(del.Path)
+			}
 		}
 	}
 	prevDirty := make(map[string]struct{}, len(current.UncommittedPaths))

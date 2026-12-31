@@ -262,8 +262,8 @@ func (s *FileStore) ApplyFiles(ctx context.Context, scope Scope, files []File) e
 	if s == nil {
 		return errors.New("project workspace store is not configured")
 	}
-	s.mutationMu.Lock()
-	defer s.mutationMu.Unlock()
+	unlock := s.lockMutation(scope)
+	defer unlock()
 	return s.applyFiles(ctx, scope, files)
 }
 
@@ -352,8 +352,8 @@ func (s *FileStore) WriteFile(ctx context.Context, scope Scope, opts WriteOption
 	if err := validateMutationContent(opts.Path, opts.Content); err != nil {
 		return MutationResult{}, err
 	}
-	s.mutationMu.Lock()
-	defer s.mutationMu.Unlock()
+	unlock := s.lockMutation(scope)
+	defer unlock()
 
 	clean, _ := cleanProjectPath(opts.Path)
 	before, existed, err := s.readMutationTarget(ctx, scope, clean)

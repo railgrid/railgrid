@@ -100,8 +100,8 @@ func (s *FileStore) ApplyManagedTransaction(ctx context.Context, scope Scope, ch
 		return nil, newMutationError(MutationErrorInvalid, "", "managed transaction contains too many files")
 	}
 
-	s.mutationMu.Lock()
-	defer s.mutationMu.Unlock()
+	unlock := s.lockMutation(scope)
+	defer unlock()
 
 	if err := ctx.Err(); err != nil {
 		return nil, err

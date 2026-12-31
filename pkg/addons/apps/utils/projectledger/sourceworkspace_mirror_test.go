@@ -138,3 +138,38 @@ func TestSharedSourceWorkspaceFileStoreAndLedgerMirror(t *testing.T) {
 		t.Fatalf("api file vanished after DeleteProject on sibling web: %v", err)
 	}
 }
+
+func TestOverlayNeverRegressesDownward(t *testing.T) {
+	scheme := runtime.NewScheme()
+	if err := appsv1alpha1.AddToScheme(scheme); err != nil {
+		t.Fatalf("add scheme: %v", err)
+	}
+	// SourceWorkspace lags at rev 2 while Project.status.workspace is already at rev 5.
+	sw := &appsv1alpha1.SourceWorkspace{
+		ObjectMeta: metav1.ObjectMeta{Name: "sws-lag", UID: types.UID("sws-uid-lag")},
+		Status:     appsv1alpha1.SourceWorkspaceStatus{SourceRevision: 2},
+	}
+	proj := &appsv1alpha1.Project{
+		ObjectMeta: metav1.ObjectMeta{Name: "proj-ahead", UID: types.UID("proj-uid-ahead")},
+		Spec:       appsv1alpha1.ProjectSpec{SourceWorkspaceRef: sw.Name},
+		Status: appsv1alpha1.ProjectStatus{
+			Workspace: &appsv1alpha1.ProjectWorkspaceStatus{SourceRevision: 5},
+		},
+	}
+	cl := fake.NewClientBuilder().
+		WithScheme(scheme).
+		WithStatusSubresource(sw, proj).
+		WithObjects(sw, proj).
+		Build()
+	l := projectledger.FromControllerClient(cl)
+	rec, err := l.Read(context.Background(), workspace.Scope{
+		Cluster: "c1", ProjectName: proj.Name, ProjectUID: string(proj.UID),
+		SourceWorkspaceName: sw.Name, SourceWorkspaceUID: string(sw.UID),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rec.SourceRevision != 5 {
+		t.Fatalf("overlaySourceWorkspaceRevision regressed SourceRevision from 5 to %d (P0 #4)", rec.SourceRevision)
+	}
+}

@@ -131,11 +131,6 @@ type SourceWorkspaceStatus struct {
 	// +kubebuilder:validation:Minimum=0
 	SourceRevision int64 `json:"sourceRevision,omitempty"`
 
-	// SourceMutationID uniquely identifies the mutation owning SourceRevision.
-	// +optional
-	// +kubebuilder:validation:MaxLength=64
-	SourceMutationID string `json:"sourceMutationID,omitempty"`
-
 	// HeadCommitSHA is the local git HEAD commit SHA.
 	// +optional
 	// +kubebuilder:validation:MaxLength=64
@@ -145,6 +140,13 @@ type SourceWorkspaceStatus struct {
 	// +optional
 	// +kubebuilder:validation:MaxLength=64
 	UpstreamCommitSHA string `json:"upstreamCommitSHA,omitempty"`
+
+	// PublishedCommitSHA is the last commit SHA confirmed published to the
+	// remote target branch (in pullRequest mode this is the PR branch head,
+	// whereas UpstreamCommitSHA tracks the base branch).
+	// +optional
+	// +kubebuilder:validation:MaxLength=64
+	PublishedCommitSHA string `json:"publishedCommitSHA,omitempty"`
 
 	// UncommittedPaths lists working-tree paths differing from HEAD, sorted.
 	// +optional
@@ -171,10 +173,6 @@ type SourceWorkspaceStatus struct {
 	// +kubebuilder:validation:items:MaxLength=1024
 	ConflictPaths []string `json:"conflictPaths,omitempty"`
 
-	// PendingCommit tracks an in-flight publish/commit operation.
-	// +optional
-	PendingCommit *ProjectPendingCommit `json:"pendingCommit,omitempty"`
-
 	// PullRequestRef names the code.railgrid.ai PullRequest CR when
 	// PublishMode is "pullRequest".
 	// +optional
@@ -198,25 +196,6 @@ type SourceWorkspaceStatus struct {
 	// LastSourceChange is the session and turn that wrote SourceRevision.
 	// +optional
 	LastSourceChange *ProjectSourceChange `json:"lastSourceChange,omitempty"`
-
-	// SourceDeletions records intentional removals pending commit/sync.
-	// +optional
-	// +listType=map
-	// +listMapKey=path
-	// +kubebuilder:validation:MaxItems=4096
-	SourceDeletions []ProjectSourceDeletion `json:"sourceDeletions,omitempty"`
-
-	// SourcePathAttributions records the last turn that alone changed each
-	// uncommitted path.
-	// +optional
-	// +listType=map
-	// +listMapKey=path
-	// +kubebuilder:validation:MaxItems=4096
-	SourcePathAttributions []ProjectSourcePathAttribution `json:"sourcePathAttributions,omitempty"`
-
-	// Settlement records cleanup owed by a landed commit.
-	// +optional
-	Settlement *ProjectCommitSettlement `json:"settlement,omitempty"`
 
 	// LastSyncError records the most recent checkout, fetch, rebase, or push
 	// failure. Empty when healthy.

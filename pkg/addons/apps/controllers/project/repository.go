@@ -18,7 +18,9 @@ package project
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -91,6 +93,23 @@ func ensureRepository(ctx context.Context, c client.Client, p *appsv1alpha1.Proj
 // or resolves the matching SourceWorkspace CR (unattached when repo-less), and
 // persists p.Spec.SourceWorkspaceRef.
 func ensureSourceWorkspace(ctx context.Context, c client.Client, p *appsv1alpha1.Project, repo *unstructured.Unstructured) (sourceWorkspaceResult, error) {
+	return (&Reconciler{}).ensureSourceWorkspace(ctx, c, "", p, repo)
+}
+
+func (r *Reconciler) ensureSourceWorkspace(ctx context.Context, c client.Client, cluster string, p *appsv1alpha1.Project, repo *unstructured.Unstructured) (sourceWorkspaceResult, error) {
+	var projects appsv1alpha1.ProjectList
+	haveProjects := false
+	listProjects := func() error {
+		if haveProjects {
+			return nil
+		}
+		if err := c.List(ctx, &projects); err != nil {
+			return err
+		}
+		haveProjects = true
+		return nil
+	}
+
 	if p.Spec.Repository != nil {
 		if _, err := appsworkspace.NormalizeRepoPath(p.Spec.Repository.Path); err != nil {
 			return sourceWorkspaceResult{condition: &metav1.Condition{
@@ -104,8 +123,7 @@ func ensureSourceWorkspace(ctx context.Context, c client.Client, p *appsv1alpha1
 				Message: err.Error(),
 			}}, nil
 		}
-		var projects appsv1alpha1.ProjectList
-		if err := c.List(ctx, &projects); err != nil {
+		if err := listProjects(); err != nil {
 			return sourceWorkspaceResult{}, err
 		}
 		sib, sibPath, err := bindings.FindPathOverlap(projects.Items, p, repo)
@@ -157,8 +175,13 @@ func ensureSourceWorkspace(ctx context.Context, c client.Client, p *appsv1alpha1
 			},
 			Spec: wantSpec,
 		}
-		if err := c.Create(ctx, sws); err != nil && !apierrors.IsAlreadyExists(err) {
-			return sourceWorkspaceResult{}, err
+		createErr := c.Create(ctx, sws)
+		if apierrors.IsAlreadyExists(createErr) {
+			if gerr := c.Get(ctx, types.NamespacedName{Name: swsName}, sws); gerr != nil {
+				return sourceWorkspaceResult{}, gerr
+			}
+		} else if createErr != nil {
+			return sourceWorkspaceResult{}, createErr
 		}
 	} else if err != nil {
 		if kindUnavailable(err) {
@@ -166,15 +189,28 @@ func ensureSourceWorkspace(ctx context.Context, c client.Client, p *appsv1alpha1
 		}
 		return sourceWorkspaceResult{}, err
 	} else if p.Spec.Repository != nil {
-		// Propagate explicit publishMode / baseBranch changes to the existing SourceWorkspace.
+		// Propagate explicit publishMode / baseBranch changes to the existing
+		// SourceWorkspace only when no sibling Project explicitly requests a
+		// conflicting setting (preventing hot-loop fighting).
+		if err := listProjects(); err != nil {
+			return sourceWorkspaceResult{}, err
+		}
+		wantPM := strings.TrimSpace(p.Spec.Repository.PublishMode)
+		wantBB := strings.TrimSpace(p.Spec.Repository.BaseBranch)
+		if conflictMsg := siblingPublishSettingConflict(projects.Items, swsName, p.Name, wantPM, wantBB); conflictMsg != "" {
+			return sourceWorkspaceResult{condition: &metav1.Condition{
+				Type: appsv1alpha1.ProjectConditionSourceWorkspaceReady, Status: metav1.ConditionFalse, Reason: "PublishModeConflict",
+				Message: conflictMsg,
+			}}, nil
+		}
 		updated := false
 		next := sws.DeepCopy()
-		if pm := strings.TrimSpace(p.Spec.Repository.PublishMode); pm != "" && next.Spec.PublishMode != pm {
-			next.Spec.PublishMode = pm
+		if wantPM != "" && next.Spec.PublishMode != wantPM {
+			next.Spec.PublishMode = wantPM
 			updated = true
 		}
-		if bb := strings.TrimSpace(p.Spec.Repository.BaseBranch); bb != "" && next.Spec.BaseBranch != bb {
-			next.Spec.BaseBranch = bb
+		if wantBB != "" && next.Spec.BaseBranch != wantBB {
+			next.Spec.BaseBranch = wantBB
 			updated = true
 		}
 		if updated {
@@ -185,18 +221,82 @@ func ensureSourceWorkspace(ctx context.Context, c client.Client, p *appsv1alpha1
 		}
 	}
 
-	// Transparently populate/update p.Spec.SourceWorkspaceRef, cleaning up an
-	// unreferenced old sws-local-* CR when binding a repo-less Project to a repo.
+	swsReady := sws.Status.Phase == appsv1alpha1.SourceWorkspacePhaseReady ||
+		sws.Status.Phase == appsv1alpha1.SourceWorkspacePhaseUnattached
+
+	// Transparently populate/update p.Spec.SourceWorkspaceRef. Before switching
+	// away from a legacy 1:1 Project dir or an old SourceWorkspace dir that
+	// holds working-tree files, wait until the target SourceWorkspace is
+	// initialized (Ready/Unattached), migrate non-.git files safely, advance
+	// revision + tree-revision.json, and only then switch the ref and GC the
+	// old unreferenced SourceWorkspace.
 	previousSWS := strings.TrimSpace(p.Spec.SourceWorkspaceRef)
 	if previousSWS != swsName {
+		if r.Files != nil && cluster != "" {
+			oldScope := appsworkspace.Scope{
+				Cluster:     cluster,
+				ProjectName: p.Name,
+				ProjectUID:  string(p.UID),
+			}
+			if previousSWS != "" {
+				var oldSW appsv1alpha1.SourceWorkspace
+				if gerr := c.Get(ctx, types.NamespacedName{Name: previousSWS}, &oldSW); gerr == nil && oldSW.UID != "" {
+					oldScope = appsworkspace.Scope{
+						Cluster:             cluster,
+						SourceWorkspaceName: oldSW.Name,
+						SourceWorkspaceUID:  string(oldSW.UID),
+					}
+				}
+			}
+			hasFiles, herr := r.Files.HasWorkingFiles(ctx, oldScope)
+			if herr != nil {
+				return sourceWorkspaceResult{}, herr
+			}
+			if hasFiles {
+				if !swsReady || sws.UID == "" {
+					return sourceWorkspaceResult{condition: &metav1.Condition{
+						Type: appsv1alpha1.ProjectConditionSourceWorkspaceReady, Status: metav1.ConditionFalse, Reason: "SourceWorkspacePending",
+						Message: fmt.Sprintf("Waiting for SourceWorkspace %s to initialize before migrating working-tree files", swsName),
+					}}, nil
+				}
+				newScope := appsworkspace.Scope{
+					Cluster:             cluster,
+					SourceWorkspaceName: sws.Name,
+					SourceWorkspaceUID:  string(sws.UID),
+				}
+				migrated, cerr := r.Files.CopyTree(ctx, oldScope, newScope)
+				if cerr != nil {
+					return sourceWorkspaceResult{}, cerr
+				}
+				if len(migrated) > 0 {
+					var projRev int64
+					if p.Status.Workspace != nil {
+						projRev = p.Status.Workspace.SourceRevision
+					}
+					targetRev := max(int64(1), projRev, sws.Status.SourceRevision)
+					if sws.Status.SourceRevision > 0 && targetRev <= sws.Status.SourceRevision {
+						targetRev = sws.Status.SourceRevision + 1
+					}
+					if err := r.bumpSourceWorkspaceRevision(ctx, c, sws, targetRev, migrated); err != nil {
+						return sourceWorkspaceResult{}, err
+					}
+					if err := r.Files.SetLocalTreeRevision(ctx, newScope, uint64(targetRev)); err != nil {
+						return sourceWorkspaceResult{}, err
+					}
+				}
+			}
+		}
+
 		patch := client.MergeFromWithOptions(p.DeepCopy(), client.MergeFromWithOptimisticLock{})
 		p.Spec.SourceWorkspaceRef = swsName
 		if err := c.Patch(ctx, p, patch); err != nil {
 			return sourceWorkspaceResult{}, err
 		}
-		if strings.HasPrefix(previousSWS, "sws-local-") {
-			var projects appsv1alpha1.ProjectList
-			if listErr := c.List(ctx, &projects); listErr == nil && !bindings.HasOtherSourceWorkspaceUsers(projects.Items, previousSWS, p.Name) {
+		// Garbage-collect any unreferenced previous SourceWorkspace (not only
+		// sws-local-* prefixes).
+		if previousSWS != "" {
+			var allProjects appsv1alpha1.ProjectList
+			if listErr := c.List(ctx, &allProjects); listErr == nil && !bindings.HasOtherSourceWorkspaceUsersWithRepo(allProjects.Items, nil, previousSWS, p.Name) {
 				old := &appsv1alpha1.SourceWorkspace{}
 				old.SetName(previousSWS)
 				_ = c.Delete(ctx, old)
@@ -217,10 +317,78 @@ func ensureSourceWorkspace(ctx context.Context, c client.Client, p *appsv1alpha1
 			Message: sws.Status.LastSyncError,
 		}}, nil
 	}
+	if !swsReady {
+		return sourceWorkspaceResult{condition: &metav1.Condition{
+			Type: appsv1alpha1.ProjectConditionSourceWorkspaceReady, Status: metav1.ConditionFalse, Reason: "SourceWorkspacePending",
+			Message: fmt.Sprintf("Waiting for SourceWorkspace %s to become ready", swsName),
+		}}, nil
+	}
 	return sourceWorkspaceResult{condition: &metav1.Condition{
 		Type: appsv1alpha1.ProjectConditionSourceWorkspaceReady, Status: metav1.ConditionTrue, Reason: "Ready",
 		Message: fmt.Sprintf("Attached to SourceWorkspace %s", swsName),
 	}}, nil
+}
+
+func siblingPublishSettingConflict(projects []appsv1alpha1.Project, swsName, excludeName, wantPM, wantBB string) string {
+	for i := range projects {
+		other := &projects[i]
+		if other.Name == excludeName || other.DeletionTimestamp != nil || other.Spec.Repository == nil {
+			continue
+		}
+		if strings.TrimSpace(other.Spec.SourceWorkspaceRef) != swsName {
+			continue
+		}
+		if otherPM := strings.TrimSpace(other.Spec.Repository.PublishMode); wantPM != "" && otherPM != "" && otherPM != wantPM {
+			return fmt.Sprintf("publishMode %q conflicts with sibling project %q (%q) on SourceWorkspace %s", wantPM, other.Name, otherPM, swsName)
+		}
+		if otherBB := strings.TrimSpace(other.Spec.Repository.BaseBranch); wantBB != "" && otherBB != "" && otherBB != wantBB {
+			return fmt.Sprintf("baseBranch %q conflicts with sibling project %q (%q) on SourceWorkspace %s", wantBB, other.Name, otherBB, swsName)
+		}
+	}
+	return ""
+}
+
+func (r *Reconciler) bumpSourceWorkspaceRevision(ctx context.Context, c client.Client, sws *appsv1alpha1.SourceWorkspace, targetRev int64, changedPaths []string) error {
+	if len(changedPaths) > 4096 {
+		changedPaths = changedPaths[:4096]
+	}
+	for attempt := 0; attempt < 3; attempt++ {
+		cur := &appsv1alpha1.SourceWorkspace{}
+		if err := c.Get(ctx, types.NamespacedName{Name: sws.Name}, cur); err != nil {
+			if apierrors.IsNotFound(err) {
+				return errors.New("target SourceWorkspace vanished during file migration")
+			}
+			return err
+		}
+		if cur.Status.SourceRevision >= targetRev {
+			*sws = *cur
+			return nil
+		}
+		cur.Status.SourceRevision = targetRev
+		if len(changedPaths) > 0 {
+			cur.Status.LastChangedPaths = changedPaths
+			merged := append([]string(nil), cur.Status.UncommittedPaths...)
+			for _, p := range changedPaths {
+				if !slices.Contains(merged, p) {
+					merged = append(merged, p)
+				}
+			}
+			slices.Sort(merged)
+			if len(merged) > 4096 {
+				merged = merged[:4096]
+			}
+			cur.Status.UncommittedPaths = merged
+		}
+		err := c.Status().Update(ctx, cur)
+		if err == nil {
+			*sws = *cur
+			return nil
+		}
+		if !apierrors.IsConflict(err) {
+			return err
+		}
+	}
+	return fmt.Errorf("failed to advance SourceWorkspace %s revision during migration", sws.Name)
 }
 
 type sourceWorkspaceResult struct {
