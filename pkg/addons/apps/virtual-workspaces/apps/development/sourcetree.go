@@ -19,7 +19,17 @@ package development
 import (
 	"context"
 	"errors"
+
+	"github.com/railgrid/railgrid/pkg/addons/apps/workspace"
 )
+
+// ClosureSourceTree is optionally implemented by a SourceTree backed by a
+// shared git SourceWorkspace so development syncs can read scoped closures and
+// incremental deltas directly.
+type ClosureSourceTree interface {
+	ReadClosureSnapshot(ctx context.Context, scope Scope, sw workspace.SourceWorkspaceScope, closure workspace.ClosureSpec) (workspace.ClosureSnapshot, error)
+	ReadClosureDelta(ctx context.Context, scope Scope, sw workspace.SourceWorkspaceScope, sinceRevision uint64, sinceCommitSHA string, closure workspace.ClosureSpec) (workspace.ClosureDelta, error)
+}
 
 // SourceTree is a project's working copy, as the development sync reads it:
 // its files at one source revision, the paths removed from it, and the

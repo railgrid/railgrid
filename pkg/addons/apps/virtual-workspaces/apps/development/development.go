@@ -236,6 +236,12 @@ func (s *server) exec(w http.ResponseWriter, r *http.Request, call verbs.Call) {
 			return
 		}
 	}
+	workdir := strings.TrimSpace(in.Workdir)
+	if workdir == "" {
+		if appDir := projectEffectiveAppDir(p, target.Components[component]); appDir != "." {
+			workdir = appDir
+		}
+	}
 	payload, err := json.Marshal(struct {
 		Action         string   `json:"action"`
 		Argv           []string `json:"argv"`
@@ -244,7 +250,7 @@ func (s *server) exec(w http.ResponseWriter, r *http.Request, call verbs.Call) {
 	}{
 		Action:         "run",
 		Argv:           in.Argv,
-		Workdir:        strings.TrimSpace(in.Workdir),
+		Workdir:        workdir,
 		TimeoutSeconds: in.TimeoutSeconds,
 	})
 	if err != nil {

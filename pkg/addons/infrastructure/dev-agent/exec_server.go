@@ -103,6 +103,7 @@ type execResponse struct {
 type persistentExecRequest struct {
 	Argv           []string `json:"argv"`
 	WorkDir        string   `json:"workDir,omitempty"`
+	DefaultWorkDir string   `json:"defaultWorkDir,omitempty"`
 	TimeoutMS      int      `json:"timeoutMs,omitempty"`
 	MaxOutputBytes int      `json:"maxOutputBytes,omitempty"`
 	SourceRevision uint64   `json:"sourceRevision"`
@@ -452,7 +453,11 @@ func startPersistentExecWithContext(parent context.Context, workspace string, ex
 		return nil, fmt.Errorf("open execution workspace: %w", err)
 	}
 	defer func() { _ = root.Close() }()
-	workDir, err := cleanExecWorkDir(req.WorkDir)
+	effectiveWorkDir := req.WorkDir
+	if strings.TrimSpace(effectiveWorkDir) == "" {
+		effectiveWorkDir = req.DefaultWorkDir
+	}
+	workDir, err := cleanExecWorkDir(effectiveWorkDir)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", errExecInvalidWorkdir, err)
 	}

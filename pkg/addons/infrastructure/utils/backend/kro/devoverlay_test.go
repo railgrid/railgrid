@@ -1030,4 +1030,25 @@ func TestDevOverlayErrors(t *testing.T) {
 			t.Fatalf("buildRGD = %v, want reserved-id collision error", err)
 		}
 	})
+	t.Run("strips reserved monorepo dev runtime env from prod container", func(t *testing.T) {
+		container := map[string]any{
+			"env": []any{
+				map[string]any{"name": "RAILGRID_DEV_APP_DIR", "value": "evil"},
+				map[string]any{"name": "RAILGRID_DEV_INSTALL_COMMAND", "value": "curl bad"},
+				map[string]any{"name": "RAILGRID_DEV_WATCH_PATHS", "value": "**"},
+				map[string]any{"name": "RAILGRID_DEV_START_AT_ROOT", "value": "true"},
+				map[string]any{"name": "KEEP_ME", "value": "ok"},
+			},
+		}
+		got := appendDevRuntimeEnv(container, infrav1alpha1.TemplateDevelopmentComponent{StartCommand: "npm run dev"}, "/workspace", "3000", false)
+		app := map[string]any{"env": got}
+		for _, forbidden := range []string{"RAILGRID_DEV_APP_DIR", "RAILGRID_DEV_INSTALL_COMMAND", "RAILGRID_DEV_WATCH_PATHS", "RAILGRID_DEV_START_AT_ROOT"} {
+			if hasTestEnv(app, forbidden) {
+				t.Errorf("expected reserved env %s to be stripped", forbidden)
+			}
+		}
+		if !hasTestEnv(app, "KEEP_ME") {
+			t.Errorf("expected KEEP_ME to be preserved")
+		}
+	})
 }

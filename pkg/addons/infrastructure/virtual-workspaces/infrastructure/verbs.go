@@ -489,7 +489,10 @@ func resolveExecWorkdir(requested, base string) (string, error) {
 		return "", fmt.Errorf("development workingDir must be absolute")
 	}
 	requested = strings.TrimSpace(requested)
-	if requested == "" || requested == "." {
+	if requested == "" {
+		return "", nil
+	}
+	if requested == "." {
 		return ".", nil
 	}
 	relative, err := normalizeExecPath(requested)

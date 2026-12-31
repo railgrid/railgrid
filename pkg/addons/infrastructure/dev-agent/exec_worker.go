@@ -349,10 +349,11 @@ type execCoordinator struct {
 	workspace    string
 	stateDir     string
 	recordDir    string
-	token        string
-	dispatcher   execDispatcher
-	mutationMu   *sync.Mutex
-	writeSession func(execSessionRecord) error
+	token            string
+	dispatcher       execDispatcher
+	mutationMu       *sync.Mutex
+	getRuntimeConfig func() sandboxRuntimeConfig
+	writeSession     func(execSessionRecord) error
 	exit         func(int)
 	logf         func(string, ...any)
 	mu           sync.Mutex
@@ -416,6 +417,10 @@ func (w *execCoordinator) ServeHTTP(rw http.ResponseWriter, r *http.Request) {
 	}
 	if err := validateWorkerIdentity(req); err != nil {
 		http.Error(rw, err.Error(), http.StatusBadRequest)
+		return
+	}
+	if strings.TrimSpace(req.DefaultWorkDir) != "" {
+		http.Error(rw, "defaultWorkDir is platform-managed and cannot be supplied by callers", http.StatusBadRequest)
 		return
 	}
 	var result workerExecResult
@@ -655,7 +660,14 @@ func (w *execCoordinator) run(ctx context.Context, req workerExecRequest) {
 		w.clearActive(req.SessionID)
 		return
 	}
-	execution, err := w.dispatcher.Start(ctx, req.persistentExecRequest)
+	execReq := req.persistentExecRequest
+	execReq.DefaultWorkDir = ""
+	if strings.TrimSpace(execReq.WorkDir) == "" && w.getRuntimeConfig != nil {
+		if appDir := w.getRuntimeConfig().normalizedAppDir(); appDir != "" && appDir != "." {
+			execReq.DefaultWorkDir = appDir
+		}
+	}
+	execution, err := w.dispatcher.Start(ctx, execReq)
 	w.mutationMu.Unlock()
 	if err != nil {
 		result := workerResultFromStartError(err)

@@ -53,14 +53,15 @@ const (
 	// maxTextBytes is the largest text file a sync carries, matching the
 	// workspace and commit ceilings (2 MiB).
 	maxTextBytes = workspace.MaxTextFileBytes
-	// maxFiles is the most files a working copy holds.
-	maxFiles = 500
+	// maxFiles is the most files a working copy snapshot or sync carries.
+	// Raised from 500 to support real Tier 2 monorepo closures (app + shared packages).
+	maxFiles = 5000
 	// binaryFileMaxBytes bounds one binary file.
 	binaryFileMaxBytes = 25 << 20
 	// bundleMaxBytes and bundleMaxFiles bound the decoded bytes and the files
 	// of one sync, as the development agent does.
 	bundleMaxBytes = 48 << 20
-	bundleMaxFiles = 500
+	bundleMaxFiles = 5000
 	// encodingBase64 marks a binary file on the wire.
 	encodingBase64 = "base64"
 )
@@ -96,9 +97,23 @@ type syncRequest struct {
 	// An agent requires exactly one digest field alongside the revision:
 	// sourceDigest for a full working copy (pruning removed managed files),
 	// explicitSourceDigest when files were skipped so they are preserved.
-	SourceDigest         string `json:"sourceDigest,omitempty"`
-	ExplicitSourceDigest string `json:"explicitSourceDigest,omitempty"`
-	Restart              string `json:"restart,omitempty"`
+	SourceDigest         string             `json:"sourceDigest,omitempty"`
+	ExplicitSourceDigest string             `json:"explicitSourceDigest,omitempty"`
+	Restart              string             `json:"restart,omitempty"`
+	Mode                 string             `json:"mode,omitempty"`
+	BaseRevision         uint64             `json:"baseRevision,omitempty"`
+	BaseDigest           string             `json:"baseDigest,omitempty"`
+	RuntimeConfig        *syncRuntimeConfig `json:"runtimeConfig,omitempty"`
+}
+
+// agentCapabilities records what a component's dev agent reports on /status.
+type agentCapabilities struct {
+	Base64         bool
+	Delta          bool
+	SourceRevision uint64
+	SourceDigest   string
+	AppDir         string
+	ConfigDigest   string
 }
 
 type skippedFile struct {
@@ -231,6 +246,7 @@ func (s *server) sync(ctx context.Context, reader client.Reader, rt sandbox, sco
 		}
 	}
 	p = current
+	closureCfg := ProjectClosureConfig(p)
 
 	var (
 		origin                SourceChange
@@ -244,9 +260,12 @@ func (s *server) sync(ctx context.Context, reader client.Reader, rt sandbox, sco
 		if err != nil {
 			return nil, 0, err
 		}
-		binaryComponents = s.binaryComponents(ctx, rt, scope, target, snap.BinaryPaths)
-		routedText := routeFiles(snap.Files, target.Components)
-		routedBinaryPaths := routeFiles(pathEntries(snap.BinaryPaths), target.Components)
+		if isMonorepoClosure(closureCfg) {
+			closureCfg.RootManifests = detectRootManifests(snap.Files)
+		}
+		binaryComponents = s.binaryComponentsForClosure(ctx, rt, scope, target, snap.BinaryPaths, closureCfg)
+		routedText := routeClosureFiles(snap.Files, target.Components, closureCfg)
+		routedBinaryPaths := routeClosureFiles(pathEntries(snap.BinaryPaths), target.Components, closureCfg)
 		overBoundsByComponent = map[string][]string{}
 		eligibleSet := map[string]struct{}{}
 		for _, component := range target.sortedComponents() {
@@ -257,7 +276,10 @@ func (s *server) sync(ctx context.Context, reader client.Reader, rt sandbox, sco
 			candidates := make([]binaryCandidate, 0, len(routedBinaryPaths[component]))
 			fullPaths := make(map[string]string, len(routedBinaryPaths[component]))
 			for _, binary := range routedBinaryPaths[component] {
-				fullPath := path.Join(componentInfo.WorkspacePath, binary.Path)
+				fullPath := binary.Path
+				if !isMonorepoClosure(closureCfg) {
+					fullPath = path.Join(componentInfo.WorkspacePath, binary.Path)
+				}
 				size, ok := snap.BinarySizes[fullPath]
 				if !ok {
 					continue
@@ -314,14 +336,19 @@ func (s *server) sync(ctx context.Context, reader client.Reader, rt sandbox, sco
 	if err := validateInstance(ctx, reader, target); err != nil {
 		return nil, 0, err
 	}
+	instUID := ""
+	if inst, instErr := readInstance(ctx, reader, target); instErr == nil {
+		instUID = string(inst.GetUID())
+	}
 
-	// Each component gets the files under its directory, the prefix
-	// stripped; files outside every component (a README) go nowhere.
-	routed := routeFiles(snap.Files, target.Components)
-	routedBinaries := routeFiles(snap.BinaryFiles, target.Components)
-	routedBinaryPaths := routeFiles(pathEntries(snap.BinaryPaths), target.Components)
-	routedOversized := routeFiles(pathEntries(snap.OversizedPaths), target.Components)
-	routedDeleted := routeDeletedPaths(snap.DeletedPaths, target.Components)
+	// Route files using repo-relative closure layout for monorepo projects,
+	// preserving legacy prefix-stripping behavior when path=="." and no
+	// includePaths/rootManifests exist.
+	routed := routeClosureFiles(snap.Files, target.Components, closureCfg)
+	routedBinaries := routeClosureFiles(snap.BinaryFiles, target.Components, closureCfg)
+	routedBinaryPaths := routeClosureFiles(pathEntries(snap.BinaryPaths), target.Components, closureCfg)
+	routedOversized := routeClosureFiles(pathEntries(snap.OversizedPaths), target.Components, closureCfg)
+	routedDeleted := routeClosureDeletedPaths(snap.DeletedPaths, target.Components, closureCfg)
 	// A working copy whose files are all outside every component would
 	// "succeed" and ship nothing: the app never starts and nothing says why.
 	if len(snap.Files) > 0 && countRouted(routed) == 0 {
@@ -329,8 +356,23 @@ func (s *server) sync(ctx context.Context, reader client.Reader, rt sandbox, sco
 			"none of the %d workspace files are under a development component directory (%s); application source must live under those directories to reach the development sandbox",
 			len(snap.Files), target.componentWorkspacePathSummary())}
 	}
-	if err := validateToolchains(routed, target.Components); err != nil {
+	if err := validateToolchainsForClosure(routed, target.Components, closureCfg); err != nil {
 		return nil, 0, err
+	}
+	closureTree, hasClosureTree := s.opts.SourceTree.(ClosureSourceTree)
+	swName := strings.TrimSpace(p.Spec.SourceWorkspaceRef)
+	canTryDelta := hasClosureTree && swName != "" &&
+		p.Status.Development != nil &&
+		instUID != "" &&
+		p.Status.Development.InstanceUID == instUID &&
+		p.Status.Development.SyncedRevision > 0
+	var swScope workspace.SourceWorkspaceScope
+	if canTryDelta {
+		swScope = workspace.SourceWorkspaceScope{Cluster: scope.Cluster, Name: swName}
+		sw := &appsv1alpha1.SourceWorkspace{}
+		if getErr := reader.Get(ctx, client.ObjectKey{Name: swName}, sw); getErr == nil {
+			swScope.UID = string(sw.UID)
+		}
 	}
 	results := map[string]json.RawMessage{}
 	var applied []string
@@ -349,17 +391,80 @@ func (s *server) sync(ctx context.Context, reader client.Reader, rt sandbox, sco
 			overBounds,
 			binaryComponents[component])
 		digest := syncDigest(files)
-		request := syncRequest{
-			Files:        files,
-			DeletedPaths: routedDeleted[component],
-			Restart:      "auto",
+		targetRef := ref{Name: target.ResourceName, Component: component}
+		var (
+			caps   agentCapabilities
+			capsOK bool
+		)
+		if canTryDelta || p.Status.Development != nil || isMonorepoClosure(closureCfg) || hasRuntimeOverrides(closureCfg) {
+			caps, capsOK = s.readAgentCapabilities(ctx, rt, scope, targetRef)
+		}
+		agentSupportsRuntimeCfg := capsOK && (caps.Delta || caps.ConfigDigest != "")
+		rtCfg := runtimeConfigForComponent(closureCfg, target.Components[component], agentSupportsRuntimeCfg)
+		fullReq := syncRequest{
+			Files:         files,
+			DeletedPaths:  routedDeleted[component],
+			Restart:       "auto",
+			RuntimeConfig: rtCfg,
+		}
+		if rtCfg != nil {
+			fullReq.Mode = syncModeFull
 		}
 		if len(skipped) > 0 {
-			request.ExplicitSourceDigest = digest
+			fullReq.ExplicitSourceDigest = digest
 		} else {
-			request.SourceDigest = digest
+			fullReq.SourceDigest = digest
 		}
-		body, err := s.postComponentSync(ctx, rt, offsets, ref{Name: target.ResourceName, Component: component}, snap.SourceRevision, request)
+		var (
+			body []byte
+			sent bool
+		)
+		if canTryDelta && capsOK && caps.Delta && caps.SourceRevision > 0 && caps.SourceDigest != "" {
+			wsClosure := toWorkspaceClosure(closureCfg)
+			delta, deltaErr := closureTree.ReadClosureDelta(ctx, scope, swScope, uint64(p.Status.Development.SyncedRevision), "", wsClosure)
+			if deltaErr == nil && !delta.FullRequired {
+				binaryByPath := make(map[string]syncFile, len(routedBinaries[component]))
+				for _, bf := range routedBinaries[component] {
+					binaryByPath[bf.Path] = bf
+				}
+				skippedSet := make(map[string]bool, len(skipped))
+				for _, sf := range skipped {
+					skippedSet[sf.Path] = true
+				}
+				deltaFiles := make([]syncFile, 0, len(delta.Changed))
+				for _, cf := range delta.Changed {
+					if skippedSet[cf.Path] {
+						continue
+					}
+					if bf, isBin := binaryByPath[cf.Path]; isBin {
+						deltaFiles = append(deltaFiles, bf)
+						continue
+					}
+					deltaFiles = append(deltaFiles, syncFile{Path: cf.Path, Content: cf.Content})
+				}
+				deltaDeleted := append([]string(nil), delta.Deleted...)
+				sort.Strings(deltaDeleted)
+				deltaReq := syncRequest{
+					Mode:          syncModeDelta,
+					BaseRevision:  caps.SourceRevision,
+					BaseDigest:    caps.SourceDigest,
+					Files:         deltaFiles,
+					DeletedPaths:  deltaDeleted,
+					Restart:       "auto",
+					RuntimeConfig: rtCfg,
+				}
+				if len(skipped) > 0 {
+					deltaReq.ExplicitSourceDigest = digest
+				} else {
+					deltaReq.SourceDigest = digest
+				}
+				body, err = s.postComponentSyncWithFallback(ctx, rt, offsets, targetRef, snap.SourceRevision, deltaReq, &fullReq)
+				sent = true
+			}
+		}
+		if !sent {
+			body, err = s.postComponentSync(ctx, rt, offsets, targetRef, snap.SourceRevision, fullReq)
+		}
 		if err != nil {
 			if len(applied) > 0 {
 				return nil, 0, &partialError{AppliedComponents: applied, Stage: "sync component " + component, Err: err}
@@ -550,6 +655,74 @@ func revisionConflict(body []byte) bool {
 	detail := strings.ToLower(string(body))
 	return strings.Contains(detail, "older than the applied revision") ||
 		strings.Contains(detail, "already applied with a different digest")
+}
+
+// resyncRequired reports whether a 409/400 response asks the sender to fall
+// back from an incremental delta sync to a full sync.
+func resyncRequired(status int, body []byte) bool {
+	if status == http.StatusBadRequest && strings.Contains(strings.ToLower(string(body)), "unsupported sync mode") {
+		return true
+	}
+	if status != http.StatusConflict {
+		return false
+	}
+	var parsed struct {
+		ResyncRequired bool `json:"resyncRequired"`
+	}
+	if json.Unmarshal(body, &parsed) == nil && parsed.ResyncRequired {
+		return true
+	}
+	detail := strings.ToLower(string(body))
+	return strings.Contains(detail, "resync required") || strings.Contains(detail, "baseline")
+}
+
+// postComponentSyncWithFallback sends a sync request (possibly mode:"delta")
+// and automatically falls back to mode:"full" once if the dev agent reports a
+// missing/mismatched delta baseline or does not support delta mode.
+func (s *server) postComponentSyncWithFallback(ctx context.Context, rt sandbox, offsets revisions, target ref, workspaceRevision uint64, request syncRequest, fullFallback *syncRequest) ([]byte, error) {
+	if request.Mode == syncModeDelta && fullFallback != nil {
+		request.SourceRevision = offsets.mapped(target.Component, workspaceRevision)
+		payload, err := json.Marshal(request)
+		if err != nil {
+			return nil, fmt.Errorf("encode %s delta sync payload: %w", target.Component, err)
+		}
+		body, status, err := rt.post(ctx, target, verbSync, payload, componentSyncTimeout)
+		if err != nil {
+			return nil, fmt.Errorf("component %s: %w", target.Component, err)
+		}
+		for resend := time.Now().Add(componentSyncTimeout); status == http.StatusGatewayTimeout && time.Now().Before(resend); {
+			select {
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			case <-time.After(syncResendPause):
+			}
+			if body, status, err = rt.post(ctx, target, verbSync, payload, componentSyncTimeout); err != nil {
+				return nil, fmt.Errorf("component %s: %w", target.Component, err)
+			}
+		}
+		if resyncRequired(status, body) {
+			klog.FromContext(ctx).Info("Delta sync requires full resync; retrying full sync", "instance", target.Name, "component", target.Component, "status", status)
+			fallback := *fullFallback
+			fallback.Mode = syncModeFull
+			return s.postComponentSync(ctx, rt, offsets, target, workspaceRevision, fallback)
+		}
+		if status == http.StatusConflict && revisionConflict(body) {
+			fallback := *fullFallback
+			fallback.Mode = syncModeFull
+			return s.postComponentSync(ctx, rt, offsets, target, workspaceRevision, fallback)
+		}
+		if err := validateSyncResponse(target.Component, status, body); err != nil {
+			return nil, err
+		}
+		var synced struct {
+			SourceRevision uint64 `json:"sourceRevision"`
+		}
+		if json.Unmarshal(body, &synced) == nil && synced.SourceRevision > request.SourceRevision {
+			offsets.adopt(target.Component, workspaceRevision, synced.SourceRevision)
+		}
+		return body, nil
+	}
+	return s.postComponentSync(ctx, rt, offsets, target, workspaceRevision, request)
 }
 
 // appliedRevision is the component's applied source revision, from its
@@ -793,6 +966,26 @@ func syncDigest(files []syncFile) string {
 	return hex.EncodeToString(hash.Sum(nil))
 }
 
+func (s *server) binaryComponentsForClosure(ctx context.Context, rt sandbox, scope Scope, target Target, binaryPaths []string, cfg ClosureConfig) map[string]bool {
+	if len(binaryPaths) == 0 {
+		return nil
+	}
+	routed := routeClosureFiles(pathEntries(binaryPaths), target.Components, cfg)
+	out := map[string]bool{}
+	for _, component := range target.sortedComponents() {
+		if len(routed[component]) == 0 {
+			continue
+		}
+		r := ref{Name: target.ResourceName, Component: component}
+		if s.agentTakesBase64(ctx, rt, scope, r) {
+			out[component] = true
+			continue
+		}
+		s.noteBinariesSkipped(ctx, scope, r, len(routed[component]))
+	}
+	return out
+}
+
 // binaryComponents is the components that get a binary and whose agent takes
 // base64. One that does not is logged once and gets text only.
 func (s *server) binaryComponents(ctx context.Context, rt sandbox, scope Scope, target Target, binaryPaths []string) map[string]bool {
@@ -813,6 +1006,45 @@ func (s *server) binaryComponents(ctx context.Context, rt sandbox, scope Scope, 
 		s.noteBinariesSkipped(ctx, scope, r, len(routed[component]))
 	}
 	return out
+}
+
+// readAgentCapabilities queries /status for a component's supported sync
+// encodings/modes and current applied source revision/digest.
+func (s *server) readAgentCapabilities(ctx context.Context, rt sandbox, scope Scope, target ref) (agentCapabilities, bool) {
+	body, status, err := rt.get(ctx, target, verbProcess, 64<<10)
+	if err != nil || status < 200 || status >= 300 {
+		return agentCapabilities{}, false
+	}
+	var agent struct {
+		SyncEncodings  []string `json:"syncEncodings"`
+		SyncModes      []string `json:"syncModes"`
+		SourceRevision uint64   `json:"sourceRevision"`
+		SourceDigest   string   `json:"sourceDigest"`
+		AppDir         string   `json:"appDir"`
+		ConfigDigest   string   `json:"configDigest"`
+	}
+	if json.Unmarshal(body, &agent) != nil {
+		return agentCapabilities{}, false
+	}
+	caps := agentCapabilities{
+		SourceRevision: agent.SourceRevision,
+		SourceDigest:   agent.SourceDigest,
+		AppDir:         agent.AppDir,
+		ConfigDigest:   agent.ConfigDigest,
+	}
+	for _, encoding := range agent.SyncEncodings {
+		if strings.EqualFold(strings.TrimSpace(encoding), encodingBase64) {
+			caps.Base64 = true
+		}
+	}
+	for _, mode := range agent.SyncModes {
+		if strings.EqualFold(strings.TrimSpace(mode), syncModeDelta) {
+			caps.Delta = true
+		}
+	}
+	key := componentKey(scope.Cluster, target)
+	s.syncBinary.Add(key, caps.Base64, syncBinaryTTL)
+	return caps, true
 }
 
 // agentTakesBase64 reads the agent's status for syncEncodings and remembers a
