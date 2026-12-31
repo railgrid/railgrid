@@ -18,6 +18,7 @@ package kcp
 
 import (
 	"bufio"
+	"context"
 	"fmt"
 	"net"
 	"net/http"
@@ -33,11 +34,11 @@ import (
 	"k8s.io/apimachinery/pkg/util/sets"
 	genericapifilters "k8s.io/apiserver/pkg/endpoints/filters"
 	apirequest "k8s.io/apiserver/pkg/endpoints/request"
-	genericapiserver "k8s.io/apiserver/pkg/server"
 	genericfilters "k8s.io/apiserver/pkg/server/filters"
 
+	"github.com/kcp-dev/kcp/pkg/server"
+	serveroptions "github.com/kcp-dev/kcp/pkg/server/options"
 	"github.com/kcp-dev/virtual-workspace-framework/pkg/longrunning"
-	"github.com/kcp-dev/virtual-workspace-framework/pkg/rootapiserver"
 )
 
 // kubeDefault is the check kcp's generic control plane installs
@@ -359,25 +360,59 @@ func assertIncremental(t *testing.T, arrivals []time.Duration) {
 	}
 }
 
-// The virtual-workspace root server, which an add-on calls another add-on's
-// verb through (sdk/verbcall), has a deadline and a check of its own.
-func TestVirtualWorkspaceServerExemptsForwardedVerbs(t *testing.T) {
-	recommended := genericapiserver.NewRecommendedConfig(serializer.NewCodecFactory(runtime.NewScheme()))
-	config, err := rootapiserver.NewConfig(recommended)
+// kcp has two handler chains with a deadline and a check of their own: the
+// mini-aggregator, the front door of /clusters/..., which takes a copy of the
+// generic config; and the virtual-workspace root server, which an add-on calls
+// another add-on's verb through (sdk/verbcall). This builds kcp's own config,
+// as Run does, and asks both.
+func TestServerConfigExemptsForwardedVerbs(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	dir := t.TempDir()
+	opts := serveroptions.NewOptions(dir)
+	// etcd is configured but not started: building the config does not dial it.
+	if err := configureEmbeddedEtcd(opts, 0, 0); err != nil {
+		t.Fatal(err)
+	}
+	// kcp listens while it builds its config, so hand it a free port.
+	listener, err := (&net.ListenConfig{}).Listen(ctx, "tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
-	for path, want := range map[string]bool{
-		"/apis/infrastructure.railgrid.ai/v1alpha1/instances/shop-dev/exec": true,
-		"/apis/infrastructure.railgrid.ai/v1alpha1/instances/shop-dev":      false,
+	t.Cleanup(func() { _ = listener.Close() })
+	opts.GenericControlPlane.SecureServing.Listener = listener
+	opts.GenericControlPlane.SecureServing.BindAddress = net.IPv4(127, 0, 0, 1)
+	opts.GenericControlPlane.SecureServing.BindPort = listener.Addr().(*net.TCPAddr).Port
+	completed, err := opts.Complete(ctx, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	config, err := server.NewConfig(ctx, *completed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if config.OptionalVirtual == nil {
+		t.Fatal("kcp was configured without its virtual-workspace server")
+	}
+
+	for chain, check := range map[string]apirequest.LongRunningRequestCheck{
+		"front door":        config.MiniAggregator.GenericConfig.LongRunningFunc,
+		"virtual workspace": config.OptionalVirtual.Generic.LongRunningFunc,
 	} {
-		r := httptest.NewRequest(http.MethodPost, path, nil)
-		info, err := infoFactory.NewRequestInfo(r)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if got := config.Generic.LongRunningFunc(r, info); got != want {
-			t.Errorf("%s: long-running = %t, want %t", path, got, want)
+		for path, want := range map[string]bool{
+			"/apis/infrastructure.railgrid.ai/v1alpha1/instances/shop-dev/exec": true,
+			"/apis/agents.ai.railgrid.ai/v1alpha1/agents/a/events":              true,
+			"/apis/agents.ai.railgrid.ai/v1alpha1/mcp":                          true,
+			"/apis/infrastructure.railgrid.ai/v1alpha1/instances/shop-dev":      false,
+		} {
+			r := httptest.NewRequest(http.MethodPost, path, nil)
+			info, err := infoFactory.NewRequestInfo(r)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := check(r, info); got != want {
+				t.Errorf("%s: %s: long-running = %t, want %t", chain, path, got, want)
+			}
 		}
 	}
 }
