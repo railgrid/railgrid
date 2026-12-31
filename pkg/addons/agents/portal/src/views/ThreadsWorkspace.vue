@@ -133,14 +133,13 @@ import {
   isSessionProjectUnlinked,
   normalizeProjectList,
   resolveSessionProject,
-  resolveSessionProjects,
   setSessionProjectCache,
-  setSessionProjectsCache,
   settleSessionUnlinkCache,
   syncSessionProjectFromServer,
   takeNewProjectDraftHandoff,
   takePendingProjectHandoff,
   takePendingProjectTabHandoff,
+  touchedProjectsFromSession,
   latestThreadForProject,
 } from '../projectAffinity'
 import { detectModelProvider, type ProviderBrand } from '../providerBrand'
@@ -798,9 +797,9 @@ const liveLocalProjectKeySet = computed<Set<string> | null>(() => {
   return declaredLocalProjectKeys.value
 })
 function isEntryOnlyInRemovedProject(entry: AggregateThread): boolean {
-  const projects = resolveSessionProjects(props.api.cluster, entry.agentName, entry.session)
-  if (projects.length > 0) {
-    return liveProjectNameSet.value !== null && projects.every(p => !liveProjectNameSet.value!.has(p))
+  const project = resolveSessionProject(props.api.cluster, entry.agentName, entry.session)
+  if (project) {
+    return liveProjectNameSet.value !== null && !liveProjectNameSet.value.has(project)
   }
   const lp = localProjectIdentityForSession(entry, agentsList.value, workspaceLocalProjects.value)
   if (lp) {
@@ -819,12 +818,10 @@ const removedProjectGroupCount = computed(() => {
   const removedCloud = new Set<string>()
   const removedLocal = new Set<string>()
   for (const entry of sourceEntries.value) {
-    const projects = resolveSessionProjects(props.api.cluster, entry.agentName, entry.session)
-    if (projects.length > 0) {
-      if (liveCloud !== null) {
-        for (const p of projects) {
-          if (!liveCloud.has(p)) removedCloud.add(p)
-        }
+    const project = resolveSessionProject(props.api.cluster, entry.agentName, entry.session)
+    if (project) {
+      if (liveCloud !== null && !liveCloud.has(project)) {
+        removedCloud.add(project)
       }
       continue
     }
@@ -960,23 +957,12 @@ function projectDisplayTitle(projectName: string): string {
   return obj?.displayName?.trim() || clean
 }
 
-function isEntryActiveInGroup(entry: AggregateThread, group: ThreadFolderGroup): boolean {
-  if (activeSessionID.value !== entry.session.id || activeAgent.value !== entry.agentName) return false
-  if (group.kind !== 'project') return true
-  const projects = resolveSessionProjects(props.api.cluster, entry.agentName, entry.session)
-  if (projects.length <= 1) return true
-  return activeProjectName.value === group.label
+function isEntryActiveInGroup(entry: AggregateThread, _group: ThreadFolderGroup): boolean {
+  return activeSessionID.value === entry.session.id && activeAgent.value === entry.agentName
 }
 
-function isEntryActiveInRailGroup(entry: AggregateThread, group: ThreadFolderGroup): boolean {
-  if (railActiveSessionID.value !== entry.session.id || railActiveAgent.value !== entry.agentName) return false
-  if (group.kind !== 'project') return true
-  const projects = resolveSessionProjects(props.api.cluster, entry.agentName, entry.session)
-  if (projects.length <= 1) return true
-  const anchored = optimisticSelection.value?.agent === entry.agentName && optimisticSelection.value?.threadID === entry.session.id
-    ? anchoredProjectName.value
-    : activeProjectName.value
-  return anchored === group.label
+function isEntryActiveInRailGroup(entry: AggregateThread, _group: ThreadFolderGroup): boolean {
+  return railActiveSessionID.value === entry.session.id && railActiveAgent.value === entry.agentName
 }
 
 function entrySubtitleLabel(entry: AggregateThread): string {
@@ -1356,9 +1342,9 @@ async function dropThreadOnGroup(
   }
 
   const actualGroupKey = entryProjectOrFolderGroupKey(entry)
-  const entryProjects = resolveSessionProjects(props.api.cluster, entry.agentName, entry.session)
+  const entryProject = resolveSessionProject(props.api.cluster, entry.agentName, entry.session)
   const alreadyInTargetGroup = group.kind === 'project'
-    ? entryProjects.includes(group.label)
+    ? entryProject === group.label
     : actualGroupKey === group.key
   let moveTarget: MoveThreadTarget | null = null
   if ((group.kind === 'folder' || group.kind === 'project' || group.kind === 'none') && !alreadyInTargetGroup) {
@@ -1959,8 +1945,7 @@ async function moveThread(entry: AggregateThread, target: MoveThreadTarget): Pro
   const key = threadKey(entry.agentName, entry.session.id)
   if (actioningKey.value) return false
   const cluster = props.api.cluster
-  const resolvedProjects = resolveSessionProjects(cluster, entry.agentName, entry.session)
-  const resolvedProject = resolvedProjects[0] ?? null
+  const resolvedProject = resolveSessionProject(cluster, entry.agentName, entry.session)
   const resolvedFolder = resolveSessionFolder(cluster, entry.agentName, entry.session)
   const wasProjectUnlinked = isSessionProjectUnlinked(cluster, entry.agentName, entry.session)
   const nextSettings = buildMoveSessionSettings(entry.session, resolvedProject, target)
@@ -1969,19 +1954,18 @@ async function moveThread(entry: AggregateThread, target: MoveThreadTarget): Pro
   const prevSessionProject = sessionProjectName.value
   const prevSessionProjects = [...sessionProjects.value]
   if (target.kind === 'project') {
-    setSessionProjectsCache(cluster, entry.agentName, entry.session.id, [target.name])
+    setSessionProjectCache(cluster, entry.agentName, entry.session.id, target.name)
     setSessionFolderCache(cluster, entry.agentName, entry.session.id, null)
   } else if (target.kind === 'folder') {
-    if (resolvedProject) setSessionProjectsCache(cluster, entry.agentName, entry.session.id, null)
+    if (resolvedProject) setSessionProjectCache(cluster, entry.agentName, entry.session.id, null)
     setSessionFolderCache(cluster, entry.agentName, entry.session.id, target.name)
   } else {
-    if (resolvedProject) setSessionProjectsCache(cluster, entry.agentName, entry.session.id, null)
+    if (resolvedProject) setSessionProjectCache(cluster, entry.agentName, entry.session.id, null)
     setSessionFolderCache(cluster, entry.agentName, entry.session.id, null)
   }
   if (wasActive) {
     anchoredProjectName.value = target.kind === 'project' ? target.name : ''
     sessionProjectName.value = target.kind === 'project' ? target.name : ''
-    sessionProjects.value = target.kind === 'project' ? [target.name] : []
   }
   actioningKey.value = key
   try {
@@ -1990,6 +1974,7 @@ async function moveThread(entry: AggregateThread, target: MoveThreadTarget): Pro
     if (target.kind !== 'project') {
       settleSessionUnlinkCache(cluster, entry.agentName, entry.session.id)
     }
+    syncSessionProjectFromServer(cluster, entry.agentName, updated)
     replaceEntryRecord(entry.agentName, updated, { replaceActiveTurn: true })
     toast(
       'ok',
@@ -2001,9 +1986,12 @@ async function moveThread(entry: AggregateThread, target: MoveThreadTarget): Pro
     )
     return true
   } catch (error) {
-    if (resolvedProjects.length) setSessionProjectsCache(cluster, entry.agentName, entry.session.id, resolvedProjects)
-    else if (wasProjectUnlinked) setSessionProjectsCache(cluster, entry.agentName, entry.session.id, null)
-    else clearSessionProjectCache(cluster, entry.agentName, entry.session.id)
+    clearSessionProjectCache(cluster, entry.agentName, entry.session.id)
+    if (resolvedProject) {
+      syncSessionProjectFromServer(cluster, entry.agentName, { id: entry.session.id, settings: { project: resolvedProject } })
+    } else if (wasProjectUnlinked) {
+      syncSessionProjectFromServer(cluster, entry.agentName, { id: entry.session.id, settings: { projectUnlinked: true } })
+    }
     setSessionFolderCache(cluster, entry.agentName, entry.session.id, resolvedFolder || null)
     if (wasActive && props.api.cluster === cluster && activeSessionID.value === entry.session.id && activeAgent.value === entry.agentName) {
       anchoredProjectName.value = prevAnchoredProject
@@ -2587,13 +2575,13 @@ const pendingProject = ref('')
 const anchoredProjectName = ref('')
 const sessionProjectName = ref('')
 const sessionProjects = ref<string[]>([])
+const sessionProjectsSynced = ref(false)
 const projectRefreshTick = ref(0)
 const codeFileOpenRequest = ref<CodeFileOpenRequest | null>(null)
 let codeFileOpenNonce = 0
 const codeDiffOpenNonce = ref(0)
 const shareDialogOpen = ref(false)
-const activeProjectName = computed(() => {
-  if (anchoredProjectName.value) return anchoredProjectName.value
+const activeHomeProject = computed(() => {
   if (sessionProjectName.value) return sessionProjectName.value
   if (!activeSessionID.value && pendingProject.value) return pendingProject.value
   if (selectedEntry.value) {
@@ -2601,21 +2589,28 @@ const activeProjectName = computed(() => {
   }
   return ''
 })
+const activeProjectName = computed(() => {
+  if (anchoredProjectName.value) return anchoredProjectName.value
+  return activeHomeProject.value
+})
 const activeProject = computed(() =>
   activeProjectName.value ? projectsList.value.find(p => p.name === activeProjectName.value) : undefined,
 )
-const activeLinkedProjects = computed(() => {
-  const fromEntry = selectedEntry.value
-    ? resolveSessionProjects(props.api.cluster, selectedEntry.value.agentName, selectedEntry.value.session)
-    : []
-  return normalizeProjectList([
-    ...sessionProjects.value,
-    ...fromEntry,
-  ])
-})
+const activeTouchedProjects = computed(() =>
+  sessionProjectsSynced.value
+    ? normalizeProjectList(sessionProjects.value)
+    : (selectedEntry.value ? touchedProjectsFromSession(selectedEntry.value.session) : []),
+)
+const activeTouchedProjectItems = computed(() =>
+  activeTouchedProjects.value.map(name => ({
+    name,
+    project: projectsList.value.find(p => p.name === name),
+  })),
+)
 const activeThreadProjects = computed(() => {
   const names = normalizeProjectList([
-    ...activeLinkedProjects.value,
+    ...(activeHomeProject.value ? [activeHomeProject.value] : []),
+    ...activeTouchedProjects.value,
     ...(activeProjectName.value ? [activeProjectName.value] : []),
   ])
   return names.map(name => ({
@@ -2717,8 +2712,9 @@ function selectThread(entry: AggregateThread, projectContext = ''): void {
   pendingFolder.value = ''
   pendingProject.value = ''
   anchoredProjectName.value = anchor
-  sessionProjects.value = resolveSessionProjects(props.api.cluster, entry.agentName, entry.session)
-  sessionProjectName.value = sessionProjects.value[0] || ''
+  sessionProjectName.value = resolveSessionProject(props.api.cluster, entry.agentName, entry.session) || ''
+  sessionProjects.value = touchedProjectsFromSession(entry.session)
+  sessionProjectsSynced.value = false
   if (mobileViewport.value || (narrowViewport.value && !alreadyActive)) railOpen.value = false
   if (mobileViewport.value) mobileComposeView.value = false
   if (!alreadyActive) {
@@ -2759,6 +2755,7 @@ function startNewThread(presetFolder = ''): void {
   anchoredProjectName.value = ''
   sessionProjectName.value = ''
   sessionProjects.value = []
+  sessionProjectsSynced.value = false
   const switchedAgent = resolveComposeAgentForNewThread()
   if (narrowViewport.value) railOpen.value = false
   if (mobileViewport.value) mobileComposeView.value = true
@@ -2787,14 +2784,18 @@ watch(
     }
     if (routeChanged && nextThreadID !== prevThreadID) {
       if (!preserveAnchored) anchoredProjectName.value = ''
+      sessionProjectName.value = nextThreadID && selectedEntry.value
+        ? resolveSessionProject(props.api.cluster, selectedEntry.value.agentName, selectedEntry.value.session) || ''
+        : ''
       sessionProjects.value = nextThreadID && selectedEntry.value
-        ? resolveSessionProjects(props.api.cluster, selectedEntry.value.agentName, selectedEntry.value.session)
+        ? touchedProjectsFromSession(selectedEntry.value.session)
         : []
-      sessionProjectName.value = sessionProjects.value[0] || ''
+      sessionProjectsSynced.value = false
     } else if (!nextThreadID && routeChanged) {
       if (!preserveAnchored) anchoredProjectName.value = ''
       sessionProjectName.value = ''
       sessionProjects.value = []
+      sessionProjectsSynced.value = false
     }
     if (nextAgent && !nextThreadID) {
       agentFilter.value = nextAgent
@@ -2862,6 +2863,7 @@ function startNewAgentThread(agentName: string): void {
   anchoredProjectName.value = ''
   sessionProjectName.value = ''
   sessionProjects.value = []
+  sessionProjectsSynced.value = false
   composeAgent.value = agentName
   userPickedComposeAgent.value = true
   try { localStorage.setItem(lastUsedAgentKey.value, agentName) } catch { /* ignore */ }
@@ -2881,6 +2883,7 @@ function startNewProjectThread(projectName: string): void {
   anchoredProjectName.value = projectName
   sessionProjectName.value = ''
   sessionProjects.value = []
+  sessionProjectsSynced.value = false
   const switchedAgent = resolveComposeAgentForNewThread()
   if (narrowViewport.value) railOpen.value = false
   if (mobileViewport.value) mobileComposeView.value = true
@@ -2938,6 +2941,7 @@ function startNewLocalProjectThread(lp: WorkspaceLocalProject): void {
   anchoredProjectName.value = ''
   sessionProjectName.value = ''
   sessionProjects.value = []
+  sessionProjectsSynced.value = false
   const switchedAgent = targetAgent.metadata.name !== activeAgent.value
   if (switchedAgent || composeAgent.value !== targetAgent.metadata.name) {
     selectComposeAgent(targetAgent.metadata.name)
@@ -4379,7 +4383,7 @@ function onSessionCreated(info: { id: string; title: string; agent: string; proj
     || settledEntries.value.some(e => e.session.id === info.id && e.agentName === info.agent)
   const project = info.project.trim()
   const folder = info.folder.trim()
-  if (project) setSessionProjectCache(props.api.cluster, info.agent, info.id, project)
+  if (project) syncSessionProjectFromServer(props.api.cluster, info.agent, { id: info.id, settings: { project } })
   if (folder) setSessionFolderCache(props.api.cluster, info.agent, info.id, folder)
   pendingProject.value = ''
   pendingFolder.value = ''
@@ -4422,6 +4426,11 @@ function onSessionUpdated(info: { agent: string; session: Session }): void {
   }
   const prevEntry = activeEntries.value.find(e => e.session.id === updated.id && e.agentName === agentName)
     ?? settledEntries.value.find(e => e.session.id === updated.id && e.agentName === agentName)
+  if (updated.id === activeSessionID.value && agentName === activeAgent.value) {
+    sessionProjectName.value = resolveSessionProject(props.api.cluster, agentName, updated) || ''
+    sessionProjects.value = touchedProjectsFromSession(updated)
+    sessionProjectsSynced.value = true
+  }
   const promotedToShared = updated.visibility === 'shared' && prevEntry?.session.visibility !== 'shared'
   replaceEntryRecord(agentName, updated)
   if (promotedToShared) {
@@ -4448,14 +4457,13 @@ watch([() => activeAgent.value, () => activeSessionID.value], ([agent, sessionID
 
 function onSessionProject(projectName: string): void {
   if (drilledChild.value) return
-  sessionProjectName.value = projectName
+  sessionProjectName.value = projectName.trim()
 }
 
 function onSessionProjects(projects: string[]): void {
   if (drilledChild.value) return
-  const next = normalizeProjectList(projects)
-  sessionProjects.value = next
-  sessionProjectName.value = next[0] || ''
+  sessionProjects.value = normalizeProjectList(projects)
+  sessionProjectsSynced.value = true
 }
 
 function onProjectBound(projectName: string): void {
@@ -4463,9 +4471,6 @@ function onProjectBound(projectName: string): void {
   pendingProject.value = ''
   anchoredProjectName.value = projectName
   sessionProjectName.value = projectName
-  if (projectName && !sessionProjects.value.includes(projectName)) {
-    sessionProjects.value = normalizeProjectList([projectName, ...sessionProjects.value])
-  }
   if (projectName && !props.store.project(projectName)) void props.store.refresh('projects')
   if (activeSessionID.value && !activeEntries.value.some(e => e.session.id === activeSessionID.value)) {
     void loadAllThreads()
@@ -4563,19 +4568,18 @@ function onImportedProject(projectName: string): void {
   workspaceOpen.value = true
 }
 
-function stripProjectFromEntries(targetID: string, agentName: string, projects: readonly string[] = []): void {
+function stripProjectFromEntries(targetID: string, agentName: string, removedProject = ''): void {
   const patch = (list: AggregateThread[]) => {
     const idx = list.findIndex(e => e.session.id === targetID && e.agentName === agentName)
     if (idx < 0) return
     const nextSettings: Record<string, unknown> = { ...(list[idx].session.settings ?? {}) }
-    if (projects.length) {
-      nextSettings.project = projects[0]
-      nextSettings.projects = [...projects]
-      delete nextSettings.projectUnlinked
-    } else {
-      nextSettings.projectUnlinked = true
-      delete nextSettings.project
-      delete nextSettings.projects
+    nextSettings.projectUnlinked = true
+    delete nextSettings.project
+    delete nextSettings.projects
+    if (removedProject && Array.isArray(nextSettings.touchedProjects)) {
+      const remaining = normalizeProjectList(nextSettings.touchedProjects).filter(p => p !== removedProject)
+      if (remaining.length) nextSettings.touchedProjects = remaining
+      else delete nextSettings.touchedProjects
     }
     list.splice(idx, 1, {
       ...list[idx],
@@ -4586,26 +4590,25 @@ function stripProjectFromEntries(targetID: string, agentName: string, projects: 
   patch(settledEntries.value)
 }
 
-async function persistParentSessionProjectsDirect(agentName: string, sessionID: string, projects: readonly string[]): Promise<void> {
+async function persistParentSessionProjectDirect(agentName: string, sessionID: string, removedProject = ''): Promise<void> {
   const cluster = props.api.cluster
   const entry = activeEntries.value.find(e => e.session.id === sessionID && e.agentName === agentName)
     ?? settledEntries.value.find(e => e.session.id === sessionID && e.agentName === agentName)
   const base = entry?.session.settings && typeof entry.session.settings === 'object' && !Array.isArray(entry.session.settings)
     ? { ...(entry.session.settings as Record<string, unknown>) }
     : {}
-  if (projects.length) {
-    base.project = projects[0]
-    base.projects = [...projects]
-  } else {
-    delete base.project
-    delete base.projects
+  delete base.project
+  delete base.projects
+  if (removedProject && Array.isArray(base.touchedProjects)) {
+    const remaining = normalizeProjectList(base.touchedProjects).filter(p => p !== removedProject)
+    if (remaining.length) base.touchedProjects = remaining
+    else delete base.touchedProjects
   }
-  setSessionProjectsCache(cluster, agentName, sessionID, projects.length ? [...projects] : null)
+  base.projectUnlinked = true
+  setSessionProjectCache(cluster, agentName, sessionID, null)
   const updated = await props.api.editSession(agentName, { sessionID, settings: base })
-  if (!projects.length && props.api.cluster === cluster) {
-    settleSessionUnlinkCache(cluster, agentName, sessionID)
-  }
   if (props.api.cluster === cluster) {
+    settleSessionUnlinkCache(cluster, agentName, sessionID)
     replaceEntryRecord(agentName, updated, { replaceActiveTurn: true })
   }
 }
@@ -4614,37 +4617,23 @@ async function unlinkActiveProject(): Promise<void> {
   const targetID = activeSessionID.value
   const agentName = activeAgent.value
   const currentActive = activeProjectName.value
-  const linked = activeLinkedProjects.value
-  if (currentActive && !linked.includes(currentActive)) {
+  const home = activeHomeProject.value
+  if (currentActive && currentActive !== home) {
     anchoredProjectName.value = ''
-    return
-  }
-  if (linked.length > 1 && currentActive) {
-    const remaining = linked.filter(name => name !== currentActive)
-    anchoredProjectName.value = remaining[0] ?? ''
-    sessionProjectName.value = remaining[0] ?? ''
-    sessionProjects.value = remaining
-    if (targetID) {
-      loadSerial += 1
-      stripProjectFromEntries(targetID, agentName, remaining)
-      if (drilledChild.value) {
-        await persistParentSessionProjectsDirect(agentName, targetID, remaining)
-      } else {
-        await chatRef.value?.setSessionProjects(remaining)
-      }
-      void loadAllThreads()
-    }
     return
   }
   pendingProject.value = ''
   anchoredProjectName.value = ''
   sessionProjectName.value = ''
-  sessionProjects.value = []
+  if (home) {
+    sessionProjects.value = sessionProjects.value.filter(name => name !== home)
+    sessionProjectsSynced.value = true
+  }
   if (targetID) {
     loadSerial += 1
-    stripProjectFromEntries(targetID, agentName, [])
+    stripProjectFromEntries(targetID, agentName, home)
     if (drilledChild.value) {
-      await persistParentSessionProjectsDirect(agentName, targetID, [])
+      await persistParentSessionProjectDirect(agentName, targetID, home)
     } else {
       await chatRef.value?.setSessionProject(null)
     }
@@ -5736,7 +5725,7 @@ function isGroupExpanded(key: string): boolean {
               :projects="activeThreadProjects"
               :pull-requests="mergedPullRequests"
               :can-dismiss-pull-requests="Boolean(activeSessionID && !drilledChild)"
-              :can-unlink="Boolean(activeSessionID && activeLinkedProjects.includes(activeProjectName) && !drilledChild)"
+              :can-unlink="Boolean(activeSessionID && activeHomeProject && activeProjectName === activeHomeProject && !drilledChild)"
               @open-project="emit('navigate', { kind: 'project', name: activeProjectName })"
               @select-project="selectWorkbenchProject"
               @share="shareDialogOpen = true"
@@ -5762,10 +5751,12 @@ function isGroupExpanded(key: string): boolean {
               @dismiss-pull-request="dismissPullRequest"
             />
             <ThreadOverviewPopover
-              v-else-if="mergedPullRequests.length && !mobileViewport"
+              v-else-if="(mergedPullRequests.length || activeTouchedProjectItems.length) && !mobileViewport"
               :pull-requests="mergedPullRequests"
+              :projects="activeTouchedProjectItems"
               :can-dismiss-pull-requests="Boolean(activeSessionID && !drilledChild)"
               :session-key="activeSessionID"
+              @select-project="openProjectInWorkbench"
               @dismiss-pull-request="dismissPullRequest"
             />
 
@@ -6452,7 +6443,7 @@ function isGroupExpanded(key: string): boolean {
           </button>
         </template>
         <button
-          v-if="activeSessionID && activeLinkedProjects.includes(activeProjectName) && !drilledChild"
+          v-if="activeSessionID && activeHomeProject && activeProjectName === activeHomeProject && !drilledChild"
           type="button"
           class="k-ai-mobile-sheet__action-row k-ai-mobile-sheet__action-row--danger"
           @click="mobileDetailsOpen = false; unlinkActiveProject()"
@@ -6497,6 +6488,21 @@ function isGroupExpanded(key: string): boolean {
         >
           <Server :size="16" :stroke-width="1.75" aria-hidden="true" />
           <span>Manage on edge</span>
+          <ChevronRight :size="15" aria-hidden="true" style="margin-left:auto" />
+        </button>
+      </template>
+      <template v-else-if="activeTouchedProjectItems.length">
+        <div class="k-ai-mobile-sheet__divider" role="separator" />
+        <div class="k-ai-mobile-sheet__section-label">Projects in this thread</div>
+        <button
+          v-for="proj in activeTouchedProjectItems"
+          :key="proj.name"
+          type="button"
+          class="k-ai-mobile-sheet__action-row"
+          @click="mobileDetailsOpen = false; openProjectInWorkbench(proj.name)"
+        >
+          <AppWindow :size="16" :stroke-width="1.75" aria-hidden="true" />
+          <span>Open {{ projectDisplayTitle(proj.name) }}</span>
           <ChevronRight :size="15" aria-hidden="true" style="margin-left:auto" />
         </button>
       </template>

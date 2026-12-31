@@ -27,6 +27,7 @@ import (
 
 	"github.com/railgrid/railgrid/pkg/addons/ai/assistant"
 	assistantstore "github.com/railgrid/railgrid/pkg/addons/ai/assistant/store"
+	"github.com/railgrid/railgrid/pkg/addons/ai/assistant/tools"
 )
 
 type toolProjectSignal struct {
@@ -36,22 +37,14 @@ type toolProjectSignal struct {
 }
 
 var appsMutatingTools = map[string]bool{
-	"write_file":          true,
-	"edit_file":           true,
-	"delete_file":         true,
-	"sync_development":    true,
-	"restart_development": true,
-	"promote_project":     true,
-	"exec_development":    true,
-}
-
-var appsReadProjectTools = map[string]bool{
-	"get_project":        true,
-	"list_files":         true,
-	"read_file":          true,
-	"development_status": true,
-	"development_logs":   true,
-	"list_checkpoints":   true,
+	"select_project_template": true,
+	"write_file":              true,
+	"edit_file":               true,
+	"delete_file":             true,
+	"sync_development":        true,
+	"restart_development":     true,
+	"promote_project":         true,
+	"exec_development":        true,
 }
 
 func (a *Adapter) lockSessionProject(cluster, sessionID string) func() {
@@ -91,9 +84,17 @@ func extractProjectSignals(items []assistant.Item) []toolProjectSignal {
 }
 
 // RecordHarnessProjectToolCall persists thread <-> Railgrid Project affinity
-// immediately when an apps__* tool executes successfully through the harness
-// MCP gateway, independent of how each ACP harness formats tool-call events.
+// immediately when a mutating or creating apps__* tool executes successfully
+// through the harness MCP gateway, independent of how each ACP harness formats
+// tool-call events.
 func (a *Adapter) RecordHarnessProjectToolCall(ctx context.Context, scope assistant.Scope, turn assistant.Turn, toolName string, args json.RawMessage, result string) {
+	a.RecordProjectToolCall(ctx, scope, turn, toolName, args, result)
+}
+
+// RecordProjectToolCall persists thread <-> Railgrid Project affinity
+// immediately when a mutating or creating apps__* tool executes successfully
+// for either Harness or Model runtimes.
+func (a *Adapter) RecordProjectToolCall(ctx context.Context, scope assistant.Scope, turn assistant.Turn, toolName string, args json.RawMessage, result string) {
 	if a.engine == nil || Background(turn.Trigger) {
 		return
 	}
@@ -123,7 +124,27 @@ func (a *Adapter) RecordHarnessProjectToolCall(ctx context.Context, scope assist
 	if _, err := a.engine.EditSession(syncCtx, current.Scope, system("system"), current.ID, assistantstore.SessionUpdate{
 		SettingsPatch: patch,
 	}); err != nil {
-		klog.FromContext(syncCtx).V(4).Info("Failed to record harness project tool call", "cluster", current.Scope.Cluster, "sessionID", current.ID, "tool", toolName, "err", err)
+		klog.FromContext(syncCtx).V(4).Info("Failed to record project tool call", "cluster", current.Scope.Cluster, "sessionID", current.ID, "tool", toolName, "err", err)
+	}
+}
+
+// projectToolMiddleware wraps approved, non-replayed Model runtime tool calls
+// so creating/mutating apps__* tools immediately persist affinity and journal
+// EventSessionUpdated mid-turn.
+func (a *Adapter) projectToolMiddleware(scope assistant.Scope, turn assistant.Turn) tools.Middleware {
+	return func(t tools.Tool) tools.Tool {
+		if _, ok := appsToolShortName(t.Name); !ok {
+			return t
+		}
+		orig := t.Exec
+		t.Exec = func(ctx context.Context, args json.RawMessage) (string, error) {
+			out, err := orig(ctx, args)
+			if err == nil {
+				a.RecordProjectToolCall(ctx, scope, turn, t.Name, args, out)
+			}
+			return out, err
+		}
+		return t
 	}
 }
 
@@ -189,17 +210,6 @@ func extractProjectSignal(rawName string, args any, result any) (toolProjectSign
 		return toolProjectSignal{project: project, mutated: true}, true
 	}
 
-	if appsReadProjectTools[shortName] {
-		project := projectNameFromMap(parsedArgs)
-		if project == "" {
-			project = projectNameFromMap(parsedResult)
-		}
-		if project == "" {
-			return toolProjectSignal{}, false
-		}
-		return toolProjectSignal{project: project}, true
-	}
-
 	return toolProjectSignal{}, false
 }
 
@@ -209,6 +219,12 @@ func extractProjectSignalFromItem(item assistant.Item) (toolProjectSignal, bool)
 	}
 	var data map[string]any
 	if err := json.Unmarshal(item.Data, &data); err != nil || data == nil {
+		return toolProjectSignal{}, false
+	}
+	if errFlag, _ := data["error"].(bool); errFlag {
+		return toolProjectSignal{}, false
+	}
+	if errStr, _ := data["error"].(string); strings.TrimSpace(errStr) != "" {
 		return toolProjectSignal{}, false
 	}
 	rawName, _ := data["name"].(string)
@@ -274,9 +290,22 @@ func projectNameFromMap(obj map[string]any) string {
 }
 
 func mergeSessionProjectSettings(raw json.RawMessage, signals []toolProjectSignal) (json.RawMessage, bool) {
-	if len(signals) == 0 {
+	var actionable []toolProjectSignal
+	for _, sig := range signals {
+		if !sig.created && !sig.mutated {
+			continue
+		}
+		clean := strings.TrimSpace(sig.project)
+		if clean == "" {
+			continue
+		}
+		sig.project = clean
+		actionable = append(actionable, sig)
+	}
+	if len(actionable) == 0 {
 		return nil, false
 	}
+
 	settings := map[string]any{}
 	if len(raw) > 0 {
 		if err := json.Unmarshal(raw, &settings); err != nil || settings == nil {
@@ -284,43 +313,41 @@ func mergeSessionProjectSettings(raw json.RawMessage, signals []toolProjectSigna
 		}
 	}
 
+	prevProject, _ := settings["project"].(string)
+	prevProject = strings.TrimSpace(prevProject)
+	prevFolder, _ := settings["folder"].(string)
+	prevFolder = strings.TrimSpace(prevFolder)
 	unlinked, _ := settings["projectUnlinked"].(bool)
-	hasMutation := false
-	for _, sig := range signals {
-		if sig.created || sig.mutated {
-			hasMutation = true
-			break
+	prevTouched := existingTouchedProjects(settings)
+
+	nextProject := prevProject
+	if prevProject == "" && !unlinked && prevFolder == "" {
+		for _, sig := range actionable {
+			if sig.created {
+				nextProject = sig.project
+				break
+			}
 		}
 	}
-	if unlinked && !hasMutation {
+
+	nextTouched := make([]string, len(prevTouched))
+	copy(nextTouched, prevTouched)
+	for _, sig := range actionable {
+		nextTouched = appendUniqueProject(nextTouched, sig.project)
+	}
+
+	projectChanged := nextProject != prevProject
+	touchedChanged := !reflect.DeepEqual(prevTouched, nextTouched)
+	if !projectChanged && !touchedChanged {
 		return nil, false
 	}
 
-	prevPrimary, _ := settings["project"].(string)
-	prevPrimary = strings.TrimSpace(prevPrimary)
-	prevList := existingSessionProjects(settings)
-
-	merged := make([]string, len(prevList))
-	copy(merged, prevList)
-	for _, sig := range signals {
-		clean := strings.TrimSpace(sig.project)
-		if clean == "" {
-			continue
-		}
-		promote := sig.created || sig.mutated || len(merged) == 0
-		merged = mergeProjectIntoList(merged, clean, promote)
+	if projectChanged {
+		settings["project"] = nextProject
 	}
-	if len(merged) == 0 {
-		return nil, false
+	if touchedChanged {
+		settings["touchedProjects"] = nextTouched
 	}
-
-	if !unlinked && prevPrimary == merged[0] && reflect.DeepEqual(prevList, merged) {
-		return nil, false
-	}
-
-	delete(settings, "projectUnlinked")
-	settings["project"] = merged[0]
-	settings["projects"] = merged
 
 	encoded, err := json.Marshal(settings)
 	if err != nil {
@@ -329,26 +356,38 @@ func mergeSessionProjectSettings(raw json.RawMessage, signals []toolProjectSigna
 	return encoded, true
 }
 
-// buildProjectAffinityPatch builds a SettingsPatch carrying project and
-// projects, only writing projectUnlinked: false when clearing an existing
-// projectUnlinked: true flag so sessions that were never unlinked do not gain
-// a stray null key.
+// buildProjectAffinityPatch builds a SettingsPatch containing only the keys
+// that changed (project and/or touchedProjects), preserving all sibling keys
+// (folder, projectUnlinked, reasoningEffortByModel, hidden, etc.).
 func buildProjectAffinityPatch(currentRaw, mergedRaw json.RawMessage) (json.RawMessage, bool) {
 	var mergedObj map[string]any
 	if err := json.Unmarshal(mergedRaw, &mergedObj); err != nil || mergedObj == nil {
 		return nil, false
 	}
-	patchObj := map[string]any{
-		"project":  mergedObj["project"],
-		"projects": mergedObj["projects"],
-	}
+	currentObj := map[string]any{}
 	if len(currentRaw) > 0 {
-		var currentObj map[string]any
-		if json.Unmarshal(currentRaw, &currentObj) == nil {
-			if unlinked, _ := currentObj["projectUnlinked"].(bool); unlinked {
-				patchObj["projectUnlinked"] = false
-			}
+		if err := json.Unmarshal(currentRaw, &currentObj); err != nil || currentObj == nil {
+			currentObj = map[string]any{}
 		}
+	}
+	patchObj := map[string]any{}
+
+	prevProject, _ := currentObj["project"].(string)
+	prevProject = strings.TrimSpace(prevProject)
+	nextProject, _ := mergedObj["project"].(string)
+	nextProject = strings.TrimSpace(nextProject)
+	if nextProject != "" && nextProject != prevProject {
+		patchObj["project"] = nextProject
+	}
+
+	prevTouched := existingTouchedProjects(currentObj)
+	nextTouched := existingTouchedProjects(mergedObj)
+	if !reflect.DeepEqual(prevTouched, nextTouched) {
+		patchObj["touchedProjects"] = nextTouched
+	}
+
+	if len(patchObj) == 0 {
+		return nil, false
 	}
 	encoded, err := json.Marshal(patchObj)
 	if err != nil {
@@ -357,51 +396,29 @@ func buildProjectAffinityPatch(currentRaw, mergedRaw json.RawMessage) (json.RawM
 	return encoded, true
 }
 
-func existingSessionProjects(settings map[string]any) []string {
+func existingTouchedProjects(settings map[string]any) []string {
 	var out []string
-	seen := map[string]struct{}{}
-	appendUnique := func(raw string) {
-		clean := strings.TrimSpace(raw)
-		if clean == "" {
-			return
-		}
-		if _, ok := seen[clean]; ok {
-			return
-		}
-		seen[clean] = struct{}{}
-		out = append(out, clean)
+	rawList, ok := settings["touchedProjects"].([]any)
+	if !ok {
+		return out
 	}
-	if primary, ok := settings["project"].(string); ok {
-		appendUnique(primary)
-	}
-	if rawList, ok := settings["projects"].([]any); ok {
-		for _, item := range rawList {
-			if s, ok := item.(string); ok {
-				appendUnique(s)
-			}
+	for _, item := range rawList {
+		if s, ok := item.(string); ok {
+			out = appendUniqueProject(out, s)
 		}
 	}
 	return out
 }
 
-func mergeProjectIntoList(list []string, project string, promoteFront bool) []string {
-	if project == "" {
+func appendUniqueProject(list []string, project string) []string {
+	clean := strings.TrimSpace(project)
+	if clean == "" {
 		return list
 	}
-	if !promoteFront {
-		for _, existing := range list {
-			if existing == project {
-				return list
-			}
-		}
-		return append(list, project)
-	}
-	next := make([]string, 0, len(list)+1)
-	next = append(next, project)
 	for _, existing := range list {
-		if existing != project {
-			next = append(next, existing)
+		if existing == clean {
+			return list
 		}
 	}
-	return next
+	return append(list, clean)
 }

@@ -705,8 +705,11 @@ func TestSessionPullRequestsIntegration(t *testing.T) {
 	if err := json.Unmarshal(combinedAfter.Settings, &combinedSettings); err != nil {
 		t.Fatal(err)
 	}
-	if combinedSettings["customKey"] != "keep-me" || combinedSettings["project"] != "demo-app" || !reflect.DeepEqual(combinedSettings["projects"], []any{"demo-app"}) {
+	if combinedSettings["customKey"] != "keep-me" || combinedSettings["project"] != "demo-app" || !reflect.DeepEqual(combinedSettings["touchedProjects"], []any{"demo-app"}) {
 		t.Fatalf("project affinity/settings wrong: %s", combinedAfter.Settings)
+	}
+	if _, hasLegacy := combinedSettings["projects"]; hasLegacy {
+		t.Fatalf("must not write legacy projects key: %s", combinedAfter.Settings)
 	}
 	if _, hasPRs := combinedSettings["pullRequests"]; hasPRs {
 		t.Fatalf("pullRequests leaked into session.Settings: %s", combinedAfter.Settings)

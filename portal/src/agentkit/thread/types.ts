@@ -31,7 +31,7 @@ export interface Session {
   title?: string
   runtime?: string
   model?: string
-  settings?: { hidden?: boolean; project?: string; projects?: string[]; reasoningEffortByModel?: Record<string, string>; [key: string]: unknown }
+  settings?: { hidden?: boolean; project?: string; projects?: string[]; touchedProjects?: string[]; reasoningEffortByModel?: Record<string, string>; [key: string]: unknown }
   runtimeState?: Record<string, unknown>
   archived?: boolean
   activeTurnID?: string

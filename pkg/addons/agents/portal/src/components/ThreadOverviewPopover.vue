@@ -1,11 +1,13 @@
 <script setup lang="ts">
 import { nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { SquareMenu } from 'lucide-vue-next'
+import { AppWindow, SquareMenu } from 'lucide-vue-next'
+import type { ProjectSummary } from '../projectsApi'
 import type { TrackedPullRequest } from '../types'
 import ThreadPullRequestsSection from './ThreadPullRequestsSection.vue'
 
 const props = defineProps<{
   pullRequests: readonly TrackedPullRequest[]
+  projects?: ReadonlyArray<{ name: string; project?: ProjectSummary }>
   canDismissPullRequests?: boolean
   threadTitle?: string
   sessionKey?: string
@@ -13,6 +15,7 @@ const props = defineProps<{
 
 const emit = defineEmits<{
   'dismiss-pull-request': [pr: TrackedPullRequest]
+  'select-project': [projectName: string]
 }>()
 
 const open = ref(false)
@@ -138,6 +141,20 @@ onBeforeUnmount(() => {
             @select="close"
             @dismiss="emit('dismiss-pull-request', $event)"
           />
+
+          <div v-if="projects?.length" class="agents-overview-panel__section">
+            <div class="agents-overview-panel__section-label">Projects in this thread</div>
+            <button
+              v-for="item in projects"
+              :key="item.name"
+              type="button"
+              class="agents-overview-panel__row"
+              @click="close(); emit('select-project', item.name)"
+            >
+              <AppWindow :size="14" :stroke-width="1.75" aria-hidden="true" />
+              <span class="agents-overview-panel__row-label">{{ item.project?.displayName?.trim() || item.name }}</span>
+            </button>
+          </div>
         </div>
       </Transition>
     </Teleport>

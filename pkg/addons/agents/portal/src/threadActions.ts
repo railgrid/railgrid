@@ -192,7 +192,7 @@ export function buildMoveSessionSettings(
   const next: Record<string, unknown> = { ...(session.settings ?? {}) }
   if (target.kind === 'project') {
     next.project = target.name
-    next.projects = [target.name]
+    delete next.projects
     delete next.projectUnlinked
     delete next.folder
     delete next.hidden

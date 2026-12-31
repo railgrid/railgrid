@@ -27,7 +27,6 @@ function makeEntry(sessionID: string) {
     state: emptyChatState(sessionID),
     hasEarlierMessages: false,
     runIDs: new Map<string, string>(),
-    boundProjects: [],
     cachedAt: Date.now(),
   }
 }

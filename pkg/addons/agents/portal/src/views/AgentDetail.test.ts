@@ -4,7 +4,7 @@ import { describe, expect, it, vi } from 'vitest'
 import detailSource from './AgentDetail.vue?raw'
 
 const routeSyncSlice = detailSource.match(
-  /const resolvedInitialThreadID =[\s\S]*?(?=\nconst activeProjectName =)/,
+  /const resolvedInitialThreadID =[\s\S]*?(?=\nconst activeHomeProject =)/,
 )?.[0] ?? ''
 const watchSlice = detailSource.match(
   /watch\(\[\(\) => props\.initialProject, \(\) => props\.newInProject, \(\) => props\.threadId, \(\) => props\.tab\][\s\S]*?\}, \{ immediate: true \}\)/,
@@ -88,9 +88,12 @@ describe('AgentDetail thread preservation across workbench tab switches', () => 
     await Promise.resolve()
     expect(state.resolvedInitialThreadID.value).toBeUndefined()
 
-    // Switching to another thread clears any previous thread's anchored project.
+    // Switching to another thread clears any previous thread's anchored project and pendingProject.
+    expect(detailSource).toContain("!activeSessionID.value ? pendingProject.value : ''")
+    pendingProject.value = 'proj-a'
     props.threadId = 'chat-456'
     await Promise.resolve()
+    expect(pendingProject.value).toBe('')
     anchoredProjectName.value = 'chicago-weather-hub'
     props.threadId = 'chat-789'
     await Promise.resolve()

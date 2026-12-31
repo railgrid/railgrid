@@ -19,6 +19,7 @@ package engine
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"reflect"
 	"strings"
@@ -31,6 +32,7 @@ import (
 	modelruntime "github.com/railgrid/railgrid/pkg/addons/ai/assistant/runtime/model"
 	assistantstore "github.com/railgrid/railgrid/pkg/addons/ai/assistant/store"
 	assistantmemory "github.com/railgrid/railgrid/pkg/addons/ai/assistant/store/memory"
+	"github.com/railgrid/railgrid/pkg/addons/ai/assistant/tools"
 )
 
 func TestExtractProjectSignalFromItem(t *testing.T) {
@@ -63,15 +65,65 @@ func TestExtractProjectSignalFromItem(t *testing.T) {
 			ok:   true,
 		},
 		{
-			name: "list_files is read-only",
+			name: "select_project_template is mutating",
+			item: assistant.Item{
+				Type:    assistant.ItemToolCall,
+				Status:  assistant.ItemCompleted,
+				Content: `{"ok":true}`,
+				Data:    json.RawMessage(`{"name":"apps__select_project_template","arguments":"{\"project\":\"chicago-weather\",\"template\":\"simple-webapp\"}"}`),
+			},
+			want: toolProjectSignal{project: "chicago-weather", mutated: true},
+			ok:   true,
+		},
+		{
+			name: "list_files is read-only and ignored",
 			item: assistant.Item{
 				Type:    assistant.ItemToolCall,
 				Status:  assistant.ItemCompleted,
 				Content: `{"files":[]}`,
 				Data:    json.RawMessage(`{"name":"apps__list_files","arguments":"{\"project\":\"chicago-weather\"}"}`),
 			},
-			want: toolProjectSignal{project: "chicago-weather"},
-			ok:   true,
+			ok: false,
+		},
+		{
+			name: "get_project is read-only and ignored",
+			item: assistant.Item{
+				Type:    assistant.ItemToolCall,
+				Status:  assistant.ItemCompleted,
+				Content: `{"name":"chicago-weather"}`,
+				Data:    json.RawMessage(`{"name":"apps__get_project","arguments":"{\"project\":\"chicago-weather\"}"}`),
+			},
+			ok: false,
+		},
+		{
+			name: "read_file is read-only and ignored",
+			item: assistant.Item{
+				Type:    assistant.ItemToolCall,
+				Status:  assistant.ItemCompleted,
+				Content: `{"content":"hello"}`,
+				Data:    json.RawMessage(`{"name":"apps__read_file","arguments":"{\"project\":\"chicago-weather\",\"path\":\"SPEC.md\"}"}`),
+			},
+			ok: false,
+		},
+		{
+			name: "errored completed tool item with bool error is ignored",
+			item: assistant.Item{
+				Type:    assistant.ItemToolCall,
+				Status:  assistant.ItemCompleted,
+				Content: `{"error":"invalid project name"}`,
+				Data:    json.RawMessage(`{"name":"apps__create_project","arguments":"{\"name\":\"bad-app\"}","error":true}`),
+			},
+			ok: false,
+		},
+		{
+			name: "errored completed tool item with string error is ignored",
+			item: assistant.Item{
+				Type:    assistant.ItemToolCall,
+				Status:  assistant.ItemCompleted,
+				Content: ``,
+				Data:    json.RawMessage(`{"name":"apps__write_file","arguments":"{\"project\":\"bad-app\"}","error":"conflict"}`),
+			},
+			ok: false,
 		},
 		{
 			name: "in_progress item ignored",
@@ -95,7 +147,48 @@ func TestExtractProjectSignalFromItem(t *testing.T) {
 }
 
 func TestMergeSessionProjectSettings(t *testing.T) {
-	t.Run("prepends second created project and preserves existing settings", func(t *testing.T) {
+	t.Run("unscoped thread auto-homes on create_project and records touchedProjects", func(t *testing.T) {
+		encoded, changed := mergeSessionProjectSettings(json.RawMessage(`{}`), []toolProjectSignal{
+			{project: "app-1", mutated: true, created: true},
+		})
+		if !changed {
+			t.Fatal("expected settings change")
+		}
+		var got map[string]any
+		if err := json.Unmarshal(encoded, &got); err != nil {
+			t.Fatal(err)
+		}
+		if got["project"] != "app-1" {
+			t.Fatalf("project = %v, want app-1", got["project"])
+		}
+		if !reflect.DeepEqual(got["touchedProjects"], []any{"app-1"}) {
+			t.Fatalf("touchedProjects = %v, want [app-1]", got["touchedProjects"])
+		}
+		if _, exists := got["projects"]; exists {
+			t.Fatalf("must not write legacy projects key: %v", got)
+		}
+	})
+
+	t.Run("unscoped thread stays unhomed on existing-project mutation and records touchedProjects", func(t *testing.T) {
+		encoded, changed := mergeSessionProjectSettings(json.RawMessage(`{}`), []toolProjectSignal{
+			{project: "app-1", mutated: true},
+		})
+		if !changed {
+			t.Fatal("expected settings change")
+		}
+		var got map[string]any
+		if err := json.Unmarshal(encoded, &got); err != nil {
+			t.Fatal(err)
+		}
+		if _, exists := got["project"]; exists {
+			t.Fatalf("expected project unset on mutation, got %v", got)
+		}
+		if !reflect.DeepEqual(got["touchedProjects"], []any{"app-1"}) {
+			t.Fatalf("touchedProjects = %v, want [app-1]", got["touchedProjects"])
+		}
+	})
+
+	t.Run("already-homed thread keeps its home project and appends to touchedProjects", func(t *testing.T) {
 		raw := json.RawMessage(`{"project":"chicago-weather","reasoningEffortByModel":{"m1":"high"}}`)
 		encoded, changed := mergeSessionProjectSettings(raw, []toolProjectSignal{
 			{project: "chicago-weather-hub", mutated: true, created: true},
@@ -107,11 +200,14 @@ func TestMergeSessionProjectSettings(t *testing.T) {
 		if err := json.Unmarshal(encoded, &got); err != nil {
 			t.Fatal(err)
 		}
-		if got["project"] != "chicago-weather-hub" {
-			t.Fatalf("project = %v, want chicago-weather-hub", got["project"])
+		if got["project"] != "chicago-weather" {
+			t.Fatalf("project = %v, want chicago-weather", got["project"])
 		}
-		if !reflect.DeepEqual(got["projects"], []any{"chicago-weather-hub", "chicago-weather"}) {
-			t.Fatalf("projects = %v", got["projects"])
+		if !reflect.DeepEqual(got["touchedProjects"], []any{"chicago-weather-hub"}) {
+			t.Fatalf("touchedProjects = %v, want [chicago-weather-hub]", got["touchedProjects"])
+		}
+		if _, exists := got["projects"]; exists {
+			t.Fatalf("must not write legacy projects key: %v", got)
 		}
 		effort, _ := got["reasoningEffortByModel"].(map[string]any)
 		if effort["m1"] != "high" {
@@ -119,26 +215,99 @@ func TestMergeSessionProjectSettings(t *testing.T) {
 		}
 	})
 
-	t.Run("respects projectUnlinked for read-only calls but rebinds on create", func(t *testing.T) {
-		raw := json.RawMessage(`{"projectUnlinked":true}`)
-		if _, changed := mergeSessionProjectSettings(raw, []toolProjectSignal{{project: "chicago-weather"}}); changed {
-			t.Fatal("expected read-only signal not to relink unlinked session")
-		}
+	t.Run("custom folder thread stays in folder and records touchedProjects", func(t *testing.T) {
+		raw := json.RawMessage(`{"folder":"Work"}`)
 		encoded, changed := mergeSessionProjectSettings(raw, []toolProjectSignal{
-			{project: "chicago-weather-hub", mutated: true, created: true},
+			{project: "foo", mutated: true, created: true},
 		})
 		if !changed {
-			t.Fatal("expected create signal to relink session")
+			t.Fatal("expected settings change")
 		}
 		var got map[string]any
 		if err := json.Unmarshal(encoded, &got); err != nil {
 			t.Fatal(err)
 		}
-		if _, exists := got["projectUnlinked"]; exists {
-			t.Fatalf("expected projectUnlinked cleared, got %v", got)
+		if got["folder"] != "Work" {
+			t.Fatalf("folder = %v, want Work", got["folder"])
 		}
-		if got["project"] != "chicago-weather-hub" {
-			t.Fatalf("project = %v, want chicago-weather-hub", got["project"])
+		if _, exists := got["project"]; exists {
+			t.Fatalf("foldered thread must not be auto-homed: %v", got)
+		}
+		if !reflect.DeepEqual(got["touchedProjects"], []any{"foo"}) {
+			t.Fatalf("touchedProjects = %v, want [foo]", got["touchedProjects"])
+		}
+	})
+
+	t.Run("explicitly unlinked thread stays unlinked on create and write while recording touchedProjects", func(t *testing.T) {
+		raw := json.RawMessage(`{"projectUnlinked":true}`)
+		if _, changed := mergeSessionProjectSettings(raw, []toolProjectSignal{{project: "chicago-weather"}}); changed {
+			t.Fatal("expected read-only signal to be ignored")
+		}
+		encoded, changed := mergeSessionProjectSettings(raw, []toolProjectSignal{
+			{project: "chicago-weather-hub", mutated: true, created: true},
+		})
+		if !changed {
+			t.Fatal("expected touchedProjects change")
+		}
+		var got map[string]any
+		if err := json.Unmarshal(encoded, &got); err != nil {
+			t.Fatal(err)
+		}
+		if unlinked, _ := got["projectUnlinked"].(bool); !unlinked {
+			t.Fatalf("expected projectUnlinked preserved as true, got %v", got)
+		}
+		if _, exists := got["project"]; exists {
+			t.Fatalf("unlinked thread must not be re-homed: %v", got)
+		}
+		if !reflect.DeepEqual(got["touchedProjects"], []any{"chicago-weather-hub"}) {
+			t.Fatalf("touchedProjects = %v, want [chicago-weather-hub]", got["touchedProjects"])
+		}
+	})
+
+	t.Run("legacy projects array is not copied into touchedProjects", func(t *testing.T) {
+		raw := json.RawMessage(`{"project":"a","projects":["a","b","c"]}`)
+		encoded, changed := mergeSessionProjectSettings(raw, []toolProjectSignal{
+			{project: "d", mutated: true},
+		})
+		if !changed {
+			t.Fatal("expected touchedProjects change")
+		}
+		var got map[string]any
+		if err := json.Unmarshal(encoded, &got); err != nil {
+			t.Fatal(err)
+		}
+		if got["project"] != "a" {
+			t.Fatalf("project = %v, want a", got["project"])
+		}
+		if !reflect.DeepEqual(got["touchedProjects"], []any{"d"}) {
+			t.Fatalf("touchedProjects = %v, want [d]", got["touchedProjects"])
+		}
+	})
+
+	t.Run("buildProjectAffinityPatch emits only changed keys", func(t *testing.T) {
+		raw := json.RawMessage(`{"folder":"Work","reasoningEffortByModel":{"m1":"high"}}`)
+		merged, changed := mergeSessionProjectSettings(raw, []toolProjectSignal{
+			{project: "foo", mutated: true, created: true},
+		})
+		if !changed {
+			t.Fatal("expected change")
+		}
+		patch, ok := buildProjectAffinityPatch(raw, merged)
+		if !ok {
+			t.Fatal("expected patch")
+		}
+		var got map[string]any
+		if err := json.Unmarshal(patch, &got); err != nil {
+			t.Fatal(err)
+		}
+		if _, hasProject := got["project"]; hasProject {
+			t.Fatalf("did not expect project in patch: %v", got)
+		}
+		if _, hasFolder := got["folder"]; hasFolder {
+			t.Fatalf("did not expect folder in patch: %v", got)
+		}
+		if !reflect.DeepEqual(got["touchedProjects"], []any{"foo"}) {
+			t.Fatalf("touchedProjects patch = %v, want [foo]", got["touchedProjects"])
 		}
 	})
 }
@@ -209,11 +378,14 @@ func TestAdapterSyncsMultiProjectAffinityOnTurnEnd(t *testing.T) {
 	if err := json.Unmarshal(updated.Settings, &got); err != nil {
 		t.Fatalf("unmarshal settings: %v", err)
 	}
-	if got["project"] != "chicago-weather-hub" {
-		t.Fatalf("project = %v, want chicago-weather-hub", got["project"])
+	if got["project"] != "chicago-weather" {
+		t.Fatalf("project = %v, want chicago-weather", got["project"])
 	}
-	if !reflect.DeepEqual(got["projects"], []any{"chicago-weather-hub", "chicago-weather"}) {
-		t.Fatalf("projects = %v, want [chicago-weather-hub chicago-weather]", got["projects"])
+	if !reflect.DeepEqual(got["touchedProjects"], []any{"chicago-weather-hub"}) {
+		t.Fatalf("touchedProjects = %v, want [chicago-weather-hub]", got["touchedProjects"])
+	}
+	if _, exists := got["projects"]; exists {
+		t.Fatalf("must not write legacy projects key: %v", got)
 	}
 	effort, _ := got["reasoningEffortByModel"].(map[string]any)
 	if effort["m1"] != "high" {
@@ -273,15 +445,14 @@ func TestExtractProjectSignalFromHarnessToolFormats(t *testing.T) {
 			ok:   true,
 		},
 		{
-			name: "antigravity get_project with MCP Tool prefix and Arguments wrapper",
+			name: "antigravity get_project is read-only and ignored",
 			item: assistant.Item{
 				Type:    assistant.ItemToolCall,
 				Status:  assistant.ItemCompleted,
 				Content: "",
 				Data:    json.RawMessage(`{"name":"MCP Tool apps__get_project","arguments":"{\"Arguments\":{\"project\":\"unit-converter\"},\"ServerName\":\"platform\",\"ToolName\":\"apps__get_project\"}"}`),
 			},
-			want: toolProjectSignal{project: "unit-converter"},
-			ok:   true,
+			ok: false,
 		},
 		{
 			name: "mcp__platform__apps__ prefix",
@@ -364,8 +535,11 @@ func TestRecordHarnessProjectToolCall(t *testing.T) {
 	if err := json.Unmarshal(updated.Settings, &got); err != nil {
 		t.Fatal(err)
 	}
-	if got["project"] != "unit-converter" || !reflect.DeepEqual(got["projects"], []any{"unit-converter"}) {
+	if got["project"] != "unit-converter" || !reflect.DeepEqual(got["touchedProjects"], []any{"unit-converter"}) {
 		t.Fatalf("after create_project, settings = %v", got)
+	}
+	if _, exists := got["projects"]; exists {
+		t.Fatalf("must not write legacy projects key: %v", got)
 	}
 	events, err := store.ListEvents(ctx, "c1", sess.ID, 0, 50)
 	if err != nil {
@@ -381,7 +555,7 @@ func TestRecordHarnessProjectToolCall(t *testing.T) {
 		t.Fatalf("expected EventSessionUpdated, got %+v", events)
 	}
 
-	// Unlinked session ignores read-only calls, re-links on mutating calls.
+	// Unlinked session ignores read-only calls and stays unlinked on mutations while recording touchedProjects.
 	if _, err := adapter.Engine().EditSession(ctx, scope, viewer, sess.ID, assistantstore.SessionUpdate{
 		Settings: json.RawMessage(`{"projectUnlinked":true}`),
 	}); err != nil {
@@ -392,12 +566,23 @@ func TestRecordHarnessProjectToolCall(t *testing.T) {
 	if strings.Contains(string(afterRead.Settings), "other-app") {
 		t.Fatalf("unlinked session should ignore read-only tool call: %s", afterRead.Settings)
 	}
-	adapter.RecordHarnessProjectToolCall(ctx, scope, turn, "apps__write_file", json.RawMessage(`{"project":"relinked-app","path":"index.html"}`), `{}`)
+	adapter.RecordHarnessProjectToolCall(ctx, scope, turn, "apps__write_file", json.RawMessage(`{"project":"touched-app","path":"index.html"}`), `{}`)
 	afterWrite, _ := adapter.Engine().Session(ctx, scope, viewer, sess.ID)
-	if !strings.Contains(string(afterWrite.Settings), `"project":"relinked-app"`) {
-		t.Fatalf("unlinked session should re-link on mutation: %s", afterWrite.Settings)
+	var afterWriteMap map[string]any
+	if err := json.Unmarshal(afterWrite.Settings, &afterWriteMap); err != nil {
+		t.Fatal(err)
+	}
+	if unlinked, _ := afterWriteMap["projectUnlinked"].(bool); !unlinked {
+		t.Fatalf("unlinked session must remain unlinked on mutation: %s", afterWrite.Settings)
+	}
+	if _, exists := afterWriteMap["project"]; exists {
+		t.Fatalf("unlinked session must not gain project on mutation: %s", afterWrite.Settings)
+	}
+	if !reflect.DeepEqual(afterWriteMap["touchedProjects"], []any{"touched-app"}) {
+		t.Fatalf("expected touchedProjects=[touched-app], got %s", afterWrite.Settings)
 	}
 
+	// Unscoped session stays unhomed on write_file while preserving concurrent touchedProjects updates.
 	// Side-question session is skipped.
 	sq, err := adapter.Engine().CreateSession(ctx, scope, viewer, assistantengine.SessionSpec{
 		ID:         "s-sq",
@@ -449,7 +634,118 @@ func TestRecordHarnessProjectToolCall(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	var concMap map[string]any
+	if err := json.Unmarshal(concAfter.Settings, &concMap); err != nil {
+		t.Fatal(err)
+	}
+	if _, exists := concMap["project"]; exists {
+		t.Fatalf("unscoped write_file must not auto-home: %s", concAfter.Settings)
+	}
 	if !strings.Contains(string(concAfter.Settings), "proj-a") || !strings.Contains(string(concAfter.Settings), "proj-b") {
 		t.Fatalf("concurrent updates lost a project: %s", concAfter.Settings)
+	}
+}
+
+func TestProjectToolMiddleware(t *testing.T) {
+	ctx := context.Background()
+	store := assistantmemory.New()
+	adapter, err := New(Options{
+		Hooks:    &Hooks{},
+		Store:    store,
+		Runtimes: map[string]runtime.Runtime{modelruntime.Name: modelruntime.New(modelruntime.Options{})},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(adapter.Close)
+
+	scope := assistant.Scope{Cluster: "c1", OwnerKind: OwnerKind, Owner: "workspace-assistant", OwnerUID: "u1"}
+	viewer := assistant.Viewer{User: "alice", System: true}
+	sess, err := adapter.Engine().CreateSession(ctx, scope, viewer, assistantengine.SessionSpec{
+		ID:         "s-mw",
+		Visibility: assistant.VisibilityPrivate,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	turn := assistant.Turn{ID: "t1", Cluster: "c1", SessionID: sess.ID, Trigger: "chat"}
+	mw := adapter.projectToolMiddleware(scope, turn)
+
+	readTool := mw(tools.Tool{
+		Name: "apps__get_project",
+		Exec: func(context.Context, json.RawMessage) (string, error) {
+			return `{"name":"readonly-proj"}`, nil
+		},
+	})
+	if _, err := readTool.Exec(ctx, json.RawMessage(`{"project":"readonly-proj"}`)); err != nil {
+		t.Fatal(err)
+	}
+	afterRead, _ := adapter.Engine().Session(ctx, scope, viewer, sess.ID)
+	if strings.Contains(string(afterRead.Settings), "readonly-proj") {
+		t.Fatalf("read tool should not update settings: %s", afterRead.Settings)
+	}
+
+	eventsBefore, _ := store.ListEvents(ctx, "c1", sess.ID, 0, 50)
+	for _, ev := range eventsBefore {
+		if ev.Type == assistant.EventSessionUpdated {
+			t.Fatalf("did not expect EventSessionUpdated after read tool, got %+v", eventsBefore)
+		}
+	}
+
+	createTool := mw(tools.Tool{
+		Name: "apps__create_project",
+		Exec: func(context.Context, json.RawMessage) (string, error) {
+			return `{"name":"created-proj"}`, nil
+		},
+	})
+	if _, err := createTool.Exec(ctx, json.RawMessage(`{"name":"created-proj"}`)); err != nil {
+		t.Fatal(err)
+	}
+	afterCreate, _ := adapter.Engine().Session(ctx, scope, viewer, sess.ID)
+	var got map[string]any
+	if err := json.Unmarshal(afterCreate.Settings, &got); err != nil {
+		t.Fatal(err)
+	}
+	if got["project"] != "created-proj" || !reflect.DeepEqual(got["touchedProjects"], []any{"created-proj"}) {
+		t.Fatalf("after create_project via middleware, settings = %v", got)
+	}
+	eventsAfter, _ := store.ListEvents(ctx, "c1", sess.ID, 0, 50)
+	var sawUpdated bool
+	for _, ev := range eventsAfter {
+		if ev.Type == assistant.EventSessionUpdated {
+			sawUpdated = true
+		}
+	}
+	if !sawUpdated {
+		t.Fatalf("expected EventSessionUpdated after create_project via middleware, got %+v", eventsAfter)
+	}
+
+	// Failed create_project (err != nil) via middleware must not mutate settings or emit EventSessionUpdated.
+	failSess, err := adapter.Engine().CreateSession(ctx, scope, viewer, assistantengine.SessionSpec{
+		ID:         "s-mw-fail",
+		Visibility: assistant.VisibilityPrivate,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	failMW := adapter.projectToolMiddleware(scope, assistant.Turn{ID: "t2", Cluster: "c1", SessionID: failSess.ID, Trigger: "chat"})
+	failTool := failMW(tools.Tool{
+		Name: "apps__create_project",
+		Exec: func(context.Context, json.RawMessage) (string, error) {
+			return `{"name":"should-not-bind"}`, errors.New("boom")
+		},
+	})
+	if _, err := failTool.Exec(ctx, json.RawMessage(`{"name":"should-not-bind"}`)); err == nil {
+		t.Fatal("expected error from failing tool")
+	}
+	afterFail, _ := adapter.Engine().Session(ctx, scope, viewer, failSess.ID)
+	if strings.Contains(string(afterFail.Settings), "should-not-bind") {
+		t.Fatalf("failed create_project must not update settings: %s", afterFail.Settings)
+	}
+	failEvents, _ := store.ListEvents(ctx, "c1", failSess.ID, 0, 50)
+	for _, ev := range failEvents {
+		if ev.Type == assistant.EventSessionUpdated {
+			t.Fatalf("did not expect EventSessionUpdated after failed create_project, got %+v", failEvents)
+		}
 	}
 }

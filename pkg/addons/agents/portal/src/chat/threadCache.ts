@@ -14,7 +14,6 @@ export interface CachedThreadEntry {
   state: ChatState
   hasEarlierMessages: boolean
   runIDs: Map<string, string>
-  boundProjects: string[]
   cachedAt: number
   /** Raw snapshot captured by an unjoined speculative prefetch; consumed on first open. */
   prefetchedSnapshot?: SessionSnapshot
@@ -174,7 +173,6 @@ export function prefetchThreadSnapshot(
         state,
         hasEarlierMessages: (typeof snapshot.hasEarlier === 'boolean' ? snapshot.hasEarlier : snapshot.items.length >= limit) && oldest > 1,
         runIDs: new Map(),
-        boundProjects: [],
         cachedAt: Date.now(),
         prefetchedSnapshot: snapshot,
       })

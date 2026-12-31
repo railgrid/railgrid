@@ -1,7 +1,10 @@
-// Server-persisted and MCP-tool-derived Thread <-> Project affinity for the
-// consolidated Studio experience. No client-side intent regexes or localStorage
-// source of truth: project binding comes from Session.settings.project and
-// live apps__* MCP tool calls / page-context metadata.
+// Server-persisted Thread <-> Project affinity for the consolidated Studio
+// experience. The server is the single source of truth:
+//   - Home project (0..1): `Session.settings.project` (sidebar containment,
+//     page context, `latestSessionForProject`).
+//   - Touched projects (0..N): `Session.settings.touchedProjects` (secondary
+//     list of created/mutated projects shown only in Overview / Workbench).
+// Legacy `Session.settings.projects` is intentionally ignored.
 
 import { ref } from 'vue'
 import { compareTimestampsDesc } from '@portal/agentkit/thread/sessionFreshness'
@@ -13,12 +16,15 @@ import type { Item, Session } from './types'
 export const affinityRevision = ref(0)
 
 // In-memory cache keyed by `${cluster}\0${agentName}\0${sessionID}` holds optimistic
-// updates and hydrated affinities until the sessions list reflects edit-session.
-// An empty array [] is an explicit unlink tombstone.
-const sessionProjectsCache = new Map<string, string[]>()
+// updates and server-synced home project bindings until the sessions list catches up.
+// `null` is an explicit unlink tombstone.
+const sessionProjectCache = new Map<string, string | null>()
 // Tracks unlinks whose edit-session write has not yet been confirmed by the server
 // so stale listSessions poll responses cannot restore the just-unlinked project.
 const pendingLocalUnlinks = new Set<string>()
+// Tracks optimistic project binds whose edit-session write has not yet been
+// confirmed by the server so stale poll responses cannot clear them early.
+const pendingLocalBinds = new Map<string, string>()
 
 function cacheKey(cluster: string, agentName: string, sessionID: string): string {
   return `${cluster}\0${agentName}\0${sessionID}`
@@ -45,25 +51,29 @@ export function sameProjectList(a: readonly string[] | undefined, b: readonly st
   return true
 }
 
-function writeSessionProjectsCache(key: string, next: string[]): void {
-  const prev = sessionProjectsCache.get(key)
-  if (sameProjectList(prev, next)) return
-  sessionProjectsCache.set(key, next)
+function writeSessionProjectCache(key: string, next: string | null): void {
+  if (sessionProjectCache.has(key) && sessionProjectCache.get(key) === next) return
+  sessionProjectCache.set(key, next)
   affinityRevision.value++
 }
 
-export function setSessionProjectsCache(
+export function setSessionProjectCache(
   cluster: string,
   agentName: string,
   sessionID: string,
-  projects: readonly string[] | null,
+  projectName: string | null,
 ): void {
   if (!cluster || !agentName || !sessionID) return
   const key = cacheKey(cluster, agentName, sessionID)
-  const next = projects ? normalizeProjectList(projects) : []
-  if (next.length === 0) pendingLocalUnlinks.add(key)
-  else pendingLocalUnlinks.delete(key)
-  writeSessionProjectsCache(key, next)
+  const clean = projectName?.trim() || null
+  if (clean === null) {
+    pendingLocalBinds.delete(key)
+    pendingLocalUnlinks.add(key)
+  } else {
+    pendingLocalUnlinks.delete(key)
+    pendingLocalBinds.set(key, clean)
+  }
+  writeSessionProjectCache(key, clean)
 }
 
 export function settleSessionUnlinkCache(cluster: string, agentName: string, sessionID: string): void {
@@ -71,61 +81,32 @@ export function settleSessionUnlinkCache(cluster: string, agentName: string, ses
   pendingLocalUnlinks.delete(cacheKey(cluster, agentName, sessionID))
 }
 
-export function addSessionProjectCache(
-  cluster: string,
-  agentName: string,
-  sessionID: string,
-  projectName: string,
-  baseProjects: readonly string[] = [],
-): string[] {
-  const clean = projectName.trim()
-  if (!cluster || !agentName || !sessionID || !clean) {
-    return normalizeProjectList(baseProjects)
-  }
-  const current = sessionProjectsCache.get(cacheKey(cluster, agentName, sessionID)) ?? baseProjects
-  const next = normalizeProjectList([clean, ...current])
-  setSessionProjectsCache(cluster, agentName, sessionID, next)
-  return next
-}
-
-export function setSessionProjectCache(cluster: string, agentName: string, sessionID: string, projectName: string | null): void {
-  if (!cluster || !agentName || !sessionID) return
-  const clean = projectName?.trim() || ''
-  if (!clean) {
-    setSessionProjectsCache(cluster, agentName, sessionID, null)
-    return
-  }
-  const existing = sessionProjectsCache.get(cacheKey(cluster, agentName, sessionID)) ?? []
-  setSessionProjectsCache(cluster, agentName, sessionID, [clean, ...existing])
-}
-
 export function clearSessionProjectCache(cluster: string, agentName: string, sessionID: string): void {
   if (!cluster || !agentName || !sessionID) return
   const key = cacheKey(cluster, agentName, sessionID)
   pendingLocalUnlinks.delete(key)
-  if (!sessionProjectsCache.delete(key)) return
+  pendingLocalBinds.delete(key)
+  if (!sessionProjectCache.delete(key)) return
   affinityRevision.value++
 }
 
-export function getSessionProjectsCache(cluster: string, agentName: string, sessionID: string): string[] {
-  affinityRevision.value
-  if (!cluster || !agentName || !sessionID) return []
-  return [...(sessionProjectsCache.get(cacheKey(cluster, agentName, sessionID)) ?? [])]
-}
-
 export function getSessionProjectCache(cluster: string, agentName: string, sessionID: string): string | null {
-  return getSessionProjectsCache(cluster, agentName, sessionID)[0] ?? null
+  affinityRevision.value
+  if (!cluster || !agentName || !sessionID) return null
+  return sessionProjectCache.get(cacheKey(cluster, agentName, sessionID)) ?? null
 }
 
-export function projectsFromSession(session?: Pick<Session, 'settings'> | null): string[] {
-  if (session?.settings?.projectUnlinked === true) return []
-  const primary = typeof session?.settings?.project === 'string' ? [session.settings.project] : []
-  const list = Array.isArray(session?.settings?.projects) ? session.settings.projects : []
-  return normalizeProjectList([...primary, ...list])
-}
-
+/** Strict 0..1 home project from `Session.settings.project` (never falls back to `projects` or `touchedProjects`). */
 export function projectFromSession(session?: Pick<Session, 'settings'> | null): string | null {
-  return projectsFromSession(session)[0] ?? null
+  if (session?.settings?.projectUnlinked === true) return null
+  const primary = typeof session?.settings?.project === 'string' ? session.settings.project.trim() : ''
+  return primary || null
+}
+
+/** Secondary list of created/mutated projects from `Session.settings.touchedProjects` (never reads legacy `projects`). */
+export function touchedProjectsFromSession(session?: { id?: string; settings?: Session['settings'] } | null): string[] {
+  const list = session?.settings?.touchedProjects
+  return Array.isArray(list) ? normalizeProjectList(list) : []
 }
 
 export function isSessionProjectUnlinked(
@@ -136,8 +117,8 @@ export function isSessionProjectUnlinked(
   affinityRevision.value
   if (session?.settings?.projectUnlinked === true) return true
   if (!cluster || !agentName || !session?.id) return false
-  const cached = sessionProjectsCache.get(cacheKey(cluster, agentName, session.id))
-  return cached !== undefined && cached.length === 0
+  const key = cacheKey(cluster, agentName, session.id)
+  return sessionProjectCache.has(key) && sessionProjectCache.get(key) === null
 }
 
 export function syncSessionProjectFromServer(
@@ -149,25 +130,26 @@ export function syncSessionProjectFromServer(
   const key = cacheKey(cluster, agentName, session.id)
   if (session.settings?.projectUnlinked === true) {
     pendingLocalUnlinks.delete(key)
-    writeSessionProjectsCache(key, [])
+    pendingLocalBinds.delete(key)
+    writeSessionProjectCache(key, null)
     return
   }
-  const serverProjects = projectsFromSession(session)
-  if (serverProjects.length > 0 && !pendingLocalUnlinks.has(key)) {
-    writeSessionProjectsCache(key, serverProjects)
+  const serverProject = projectFromSession(session)
+  if (serverProject) {
+    if (pendingLocalBinds.get(key) === serverProject) pendingLocalBinds.delete(key)
+    if (!pendingLocalUnlinks.has(key)) {
+      writeSessionProjectCache(key, serverProject)
+    }
+    return
   }
-}
-
-export function resolveSessionProjects(
-  cluster: string,
-  agentName: string,
-  session: Pick<Session, 'id' | 'settings'> | null | undefined,
-): string[] {
-  affinityRevision.value
-  if (!session?.id) return []
-  const cached = sessionProjectsCache.get(cacheKey(cluster, agentName, session.id))
-  if (cached !== undefined) return [...cached]
-  return projectsFromSession(session)
+  if (pendingLocalUnlinks.has(key)) return
+  const hasFolder = typeof session.settings?.folder === 'string' && session.settings.folder.trim() !== ''
+  if (hasFolder || (session.settings !== undefined && !pendingLocalBinds.has(key))) {
+    pendingLocalBinds.delete(key)
+    if (sessionProjectCache.delete(key)) {
+      affinityRevision.value++
+    }
+  }
 }
 
 export function resolveSessionProject(
@@ -175,16 +157,20 @@ export function resolveSessionProject(
   agentName: string,
   session: Pick<Session, 'id' | 'settings'> | null | undefined,
 ): string | null {
-  return resolveSessionProjects(cluster, agentName, session)[0] ?? null
+  affinityRevision.value
+  if (!session?.id) return null
+  const key = cacheKey(cluster, agentName, session.id)
+  if (sessionProjectCache.has(key)) return sessionProjectCache.get(key) ?? null
+  return projectFromSession(session)
 }
 
 export function listAffinityEntries(cluster: string, agentName: string): Record<string, string> {
   affinityRevision.value
   const out: Record<string, string> = {}
   const prefix = `${cluster}\0${agentName}\0`
-  for (const [key, value] of sessionProjectsCache.entries()) {
-    if (key.startsWith(prefix) && value.length > 0) {
-      out[key.slice(prefix.length)] = value[0]
+  for (const [key, value] of sessionProjectCache.entries()) {
+    if (key.startsWith(prefix) && value) {
+      out[key.slice(prefix.length)] = value
     }
   }
   return out
@@ -199,7 +185,7 @@ export function latestSessionForProject(
   const ordered = [...sessions].sort((a, b) => compareTimestampsDesc(a.updatedAt, b.updatedAt))
   for (const session of ordered) {
     if (session.settings?.kind === 'side-question' || session.settings?.kind === 'subagent' || isHiddenSession(session)) continue
-    if (resolveSessionProjects(cluster, agentName, session).includes(projectName)) return session.id
+    if (resolveSessionProject(cluster, agentName, session) === projectName) return session.id
   }
   return null
 }
@@ -323,13 +309,8 @@ export function takePendingProjectTabHandoff(cluster: string): 'code' | 'preview
   return entry.tab
 }
 
-export interface ToolProjectSignal {
-  project: string
-  mutated: boolean
-  created: boolean
-}
-
 const APPS_MUTATING_TOOLS = new Set([
+  'create_project',
   'select_project_template',
   'write_file',
   'edit_file',
@@ -339,54 +320,6 @@ const APPS_MUTATING_TOOLS = new Set([
   'promote_project',
   'exec_development',
 ])
-
-const APPS_READ_PROJECT_TOOLS = new Set([
-  'get_project',
-  'list_files',
-  'read_file',
-  'development_status',
-  'development_logs',
-  'list_checkpoints',
-])
-
-function tryParseJSON(value: unknown): Record<string, unknown> | null {
-  if (value && typeof value === 'object' && !Array.isArray(value)) {
-    return value as Record<string, unknown>
-  }
-  if (typeof value !== 'string') return null
-  const trimmed = value.trim()
-  if (!trimmed.startsWith('{') && !trimmed.startsWith('[')) return null
-  try {
-    const parsed = JSON.parse(trimmed) as unknown
-    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-      return parsed as Record<string, unknown>
-    }
-    if (Array.isArray(parsed)) {
-      for (const entry of parsed) {
-        if (entry && typeof entry === 'object' && 'text' in entry && typeof (entry as { text?: unknown }).text === 'string') {
-          const nested = tryParseJSON((entry as { text: string }).text)
-          if (nested) return nested
-        }
-      }
-    }
-  } catch {
-    return null
-  }
-  return null
-}
-
-function projectNameFromRecord(obj: Record<string, unknown> | null): string {
-  if (!obj) return ''
-  for (const key of ['project', 'name']) {
-    const val = obj[key]
-    if (typeof val === 'string' && val.trim()) return val.trim()
-    if (val && typeof val === 'object' && !Array.isArray(val)) {
-      const nestedName = (val as Record<string, unknown>).name
-      if (typeof nestedName === 'string' && nestedName.trim()) return nestedName.trim()
-    }
-  }
-  return ''
-}
 
 function appsToolShortName(rawName: string): string | null {
   const name = rawName.trim()
@@ -406,72 +339,15 @@ function appsToolShortName(rawName: string): string | null {
   return null
 }
 
-function unwrapToolArguments(obj: Record<string, unknown> | null): Record<string, unknown> | null {
-  if (!obj) return null
-  for (const key of ['arguments', 'Arguments']) {
-    const nested = tryParseJSON(obj[key])
-    if (nested) return nested
-  }
-  return obj
-}
-
-export function extractProjectFromToolItem(item: Pick<Item, 'type' | 'status' | 'content' | 'data'>): ToolProjectSignal | null {
-  if (item.type !== 'tool_call' || item.status !== 'completed') return null
+/**
+ * UI-refresh-only predicate indicating a completed tool call mutated or created
+ * a Railgrid Project. Never inspects arguments/results and never updates affinity.
+ */
+export function isProjectMutationToolItem(item: Pick<Item, 'type' | 'status' | 'data'>): boolean {
+  if (item.type !== 'tool_call' || item.status !== 'completed') return false
   const data = item.data && typeof item.data === 'object' ? (item.data as Record<string, unknown>) : null
+  if (data?.error === true || (typeof data?.error === 'string' && data.error.trim() !== '')) return false
   const rawName = typeof data?.name === 'string' ? data.name : ''
   const shortName = appsToolShortName(rawName)
-  if (!shortName) return null
-
-  if (shortName === 'create_project') {
-    const parsedResult = tryParseJSON(item.content)
-    const parsedArgs = unwrapToolArguments(tryParseJSON(data?.arguments))
-    const project = projectNameFromRecord(parsedResult) || projectNameFromRecord(parsedArgs)
-    if (!project) return null
-    return { project, mutated: true, created: true }
-  }
-
-  if (APPS_MUTATING_TOOLS.has(shortName)) {
-    const parsedArgs = unwrapToolArguments(tryParseJSON(data?.arguments))
-    const parsedResult = tryParseJSON(item.content)
-    const project = projectNameFromRecord(parsedArgs) || projectNameFromRecord(parsedResult)
-    if (!project) return null
-    return { project, mutated: true, created: false }
-  }
-
-  if (APPS_READ_PROJECT_TOOLS.has(shortName)) {
-    const parsedArgs = unwrapToolArguments(tryParseJSON(data?.arguments))
-    const parsedResult = tryParseJSON(item.content)
-    const project = projectNameFromRecord(parsedArgs) || projectNameFromRecord(parsedResult)
-    if (!project) return null
-    return { project, mutated: false, created: false }
-  }
-
-  return null
-}
-
-// Fallback scanner for legacy transcripts or sessions whose pageContext chip
-// carries an apps.ai.railgrid.ai project reference before edit-session landed.
-const PAGE_CONTEXT_RE = /<railgrid-page-context\b[^>]*>([\s\S]*?)<\/railgrid-page-context>/gi
-
-export function extractProjectFromPageContext(items: readonly Pick<Item, 'type' | 'content'>[]): string | null {
-  let lastProject: string | null = null
-  for (const item of items) {
-    if (item.type !== 'user_message' || !item.content) continue
-    PAGE_CONTEXT_RE.lastIndex = 0
-    let match: RegExpExecArray | null
-    while ((match = PAGE_CONTEXT_RE.exec(item.content)) !== null) {
-      const parsed = tryParseJSON(match[1])
-      const res = parsed?.resource && typeof parsed.resource === 'object' ? (parsed.resource as Record<string, unknown>) : null
-      if (
-        res &&
-        res.group === 'apps.ai.railgrid.ai' &&
-        res.resource === 'projects' &&
-        typeof res.name === 'string' &&
-        res.name.trim()
-      ) {
-        lastProject = res.name.trim()
-      }
-    }
-  }
-  return lastProject
+  return Boolean(shortName && APPS_MUTATING_TOOLS.has(shortName))
 }
