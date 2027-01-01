@@ -32,12 +32,18 @@ package development
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
+	"strings"
 	"time"
 
 	"k8s.io/apimachinery/pkg/api/equality"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	apimeta "k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -46,11 +52,16 @@ import (
 	"k8s.io/klog/v2"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/cluster"
 	"sigs.k8s.io/controller-runtime/pkg/controller"
+	"sigs.k8s.io/controller-runtime/pkg/event"
+	"sigs.k8s.io/controller-runtime/pkg/handler"
+	"sigs.k8s.io/controller-runtime/pkg/predicate"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 	mcbuilder "sigs.k8s.io/multicluster-runtime/pkg/builder"
 	mchandler "sigs.k8s.io/multicluster-runtime/pkg/handler"
 	mcmanager "sigs.k8s.io/multicluster-runtime/pkg/manager"
+	"sigs.k8s.io/multicluster-runtime/pkg/multicluster"
 	mcreconcile "sigs.k8s.io/multicluster-runtime/pkg/reconcile"
 
 	appsv1alpha1 "github.com/railgrid/railgrid/pkg/addons/apps/apis/v1alpha1"
@@ -102,6 +113,42 @@ type Reconciler struct {
 	clusters virtualworkspace.Clusters
 }
 
+// developmentSpecDigest returns a canonical SHA-256 hex digest of all Project
+// spec fields that affect development sandbox syncing or runtime config.
+func developmentSpecDigest(p *appsv1alpha1.Project) string {
+	payload := struct {
+		SourceWorkspaceRef string   `json:"sourceWorkspaceRef,omitempty"`
+		RepositoryRef      string   `json:"repositoryRef,omitempty"`
+		Branch             string   `json:"branch,omitempty"`
+		Path               string   `json:"path,omitempty"`
+		IncludePaths       []string `json:"includePaths,omitempty"`
+		WorkflowFile       string   `json:"workflowFile,omitempty"`
+		InstallCommand     string   `json:"installCommand,omitempty"`
+		StartCommand       string   `json:"startCommand,omitempty"`
+		WatchPaths         []string `json:"watchPaths,omitempty"`
+	}{}
+	if p != nil {
+		payload.SourceWorkspaceRef = strings.TrimSpace(p.Spec.SourceWorkspaceRef)
+		if r := p.Spec.Repository; r != nil {
+			payload.RepositoryRef = strings.TrimSpace(r.RepositoryRef)
+			payload.Branch = strings.TrimSpace(r.Branch)
+			payload.Path = strings.TrimSpace(r.Path)
+			payload.IncludePaths = slices.Clone(r.IncludePaths)
+			slices.Sort(payload.IncludePaths)
+			payload.WorkflowFile = strings.TrimSpace(r.WorkflowFile)
+		}
+		if d := p.Spec.Development; d != nil {
+			payload.InstallCommand = strings.TrimSpace(d.InstallCommand)
+			payload.StartCommand = strings.TrimSpace(d.StartCommand)
+			payload.WatchPaths = slices.Clone(d.WatchPaths)
+			slices.Sort(payload.WatchPaths)
+		}
+	}
+	raw, _ := json.Marshal(payload)
+	sum := sha256.Sum256(raw)
+	return hex.EncodeToString(sum[:])
+}
+
 // SetupWithManager registers the reconciler: a Project (its ledger revision
 // is in its status) and its Instances wake it.
 func (r *Reconciler) SetupWithManager(mgr mcmanager.Manager) error {
@@ -111,7 +158,8 @@ func (r *Reconciler) SetupWithManager(mgr mcmanager.Manager) error {
 	b := mcbuilder.ControllerManagedBy(mgr).
 		Named("apps-development").
 		WithOptions(controller.TypedOptions[mcreconcile.Request]{MaxConcurrentReconciles: workers}).
-		For(&appsv1alpha1.Project{})
+		For(&appsv1alpha1.Project{}).
+		Watches(&appsv1alpha1.SourceWorkspace{}, projectsOfSourceWorkspace, mcbuilder.WithPredicates(sourceWorkspacePredicate()))
 	if !r.SkipInfraWatch {
 		b = b.Watches(instance, mchandler.EnqueueRequestsFromMapFunc(func(_ context.Context, obj client.Object) []reconcile.Request {
 			if owner := obj.GetLabels()[bindings.ProjectLabel]; owner != "" {
@@ -121,6 +169,108 @@ func (r *Reconciler) SetupWithManager(mgr mcmanager.Manager) error {
 		}))
 	}
 	return b.Complete(r)
+}
+
+// projectsOfSourceWorkspace maps a SourceWorkspace change to every Project
+// attached to it whose closure matches status.lastChangedPaths (or all
+// attached Projects when lastChangedPaths is empty). This guarantees shared
+// includePath / root-lockfile edits automatically re-sync every affected
+// Project's dev sandbox.
+func projectsOfSourceWorkspace(name multicluster.ClusterName, cl cluster.Cluster) handler.TypedEventHandler[client.Object, mcreconcile.Request] {
+	return mchandler.EnqueueRequestsFromMapFunc(func(ctx context.Context, obj client.Object) []reconcile.Request {
+		sw, ok := obj.(*appsv1alpha1.SourceWorkspace)
+		if !ok {
+			return nil
+		}
+		return projectsAffectedBySourceWorkspace(ctx, cl.GetClient(), sw)
+	})(name, cl)
+}
+
+// sourceWorkspacePredicate filters out status-only timestamp/condition ticks
+// that cannot affect which Projects need a development sandbox re-sync.
+func sourceWorkspacePredicate() predicate.Predicate {
+	return predicate.Funcs{
+		CreateFunc: func(e event.CreateEvent) bool {
+			sw, ok := e.Object.(*appsv1alpha1.SourceWorkspace)
+			return !ok || sw.Status.SourceRevision > 0 || len(sw.Status.LastChangedPaths) > 0
+		},
+		UpdateFunc: func(e event.UpdateEvent) bool {
+			oldSW, okOld := e.ObjectOld.(*appsv1alpha1.SourceWorkspace)
+			newSW, okNew := e.ObjectNew.(*appsv1alpha1.SourceWorkspace)
+			if !okOld || !okNew {
+				return true
+			}
+			return oldSW.Generation != newSW.Generation ||
+				oldSW.Status.SourceRevision != newSW.Status.SourceRevision ||
+				!slices.Equal(oldSW.Status.AttachedProjects, newSW.Status.AttachedProjects) ||
+				!slices.Equal(oldSW.Status.LastChangedPaths, newSW.Status.LastChangedPaths)
+		},
+		DeleteFunc:  func(event.DeleteEvent) bool { return false },
+		GenericFunc: func(event.GenericEvent) bool { return true },
+	}
+}
+
+func projectsAffectedBySourceWorkspace(ctx context.Context, c client.Reader, sw *appsv1alpha1.SourceWorkspace) []reconcile.Request {
+	if sw == nil || sw.Name == "" {
+		return nil
+	}
+	var repo *unstructured.Unstructured
+	if repoRef := strings.TrimSpace(sw.Spec.RepositoryRef); repoRef != "" {
+		candidate := &unstructured.Unstructured{}
+		candidate.SetGroupVersionKind(bindings.RepositoryGVK)
+		if err := c.Get(ctx, types.NamespacedName{Name: repoRef}, candidate); err == nil {
+			repo = candidate
+		}
+	}
+	var projects appsv1alpha1.ProjectList
+	if err := c.List(ctx, &projects); err != nil {
+		klog.FromContext(ctx).Error(err, "listing Projects for SourceWorkspace", "sourceWorkspace", sw.Name)
+		return nil
+	}
+	attached := make(map[string]bool, len(sw.Status.AttachedProjects))
+	for _, name := range sw.Status.AttachedProjects {
+		attached[strings.TrimSpace(name)] = true
+	}
+	var out []reconcile.Request
+	for i := range projects.Items {
+		p := &projects.Items[i]
+		if !p.DeletionTimestamp.IsZero() || p.Spec.Template == nil || p.Spec.Template.Name == "" {
+			continue
+		}
+		if !projectMatchesSourceWorkspace(p, sw, attached, repo) {
+			continue
+		}
+		skipFilter := len(sw.Status.LastChangedPaths) == 0 ||
+			p.Status.Development == nil ||
+			sw.Status.SourceRevision > p.Status.Development.SyncedRevision+1
+		if !skipFilter {
+			cfg := devsandbox.ProjectClosureConfig(p)
+			if !devsandbox.IsClosureAffectedByChanges(sw.Status.LastChangedPaths, cfg, nil) {
+				continue
+			}
+		}
+		out = append(out, reconcile.Request{NamespacedName: types.NamespacedName{Name: p.Name}})
+	}
+	return out
+}
+
+func projectMatchesSourceWorkspace(p *appsv1alpha1.Project, sw *appsv1alpha1.SourceWorkspace, attached map[string]bool, repo *unstructured.Unstructured) bool {
+	if swRef := strings.TrimSpace(p.Spec.SourceWorkspaceRef); swRef != "" {
+		return swRef == sw.Name
+	}
+	if attached[p.Name] {
+		return true
+	}
+	if p.Spec.Repository != nil && strings.TrimSpace(p.Spec.Repository.RepositoryRef) != "" {
+		var matchRepo *unstructured.Unstructured
+		if repo != nil && repo.GetName() == strings.TrimSpace(p.Spec.Repository.RepositoryRef) {
+			matchRepo = repo
+		}
+		if bindings.EffectiveSourceWorkspaceName(p, matchRepo) == sw.Name {
+			return true
+		}
+	}
+	return false
 }
 
 // Reconcile syncs one Project's working copy into its sandbox when it does
@@ -145,6 +295,16 @@ func (r *Reconciler) Reconcile(ctx context.Context, req mcreconcile.Request) (ct
 	revision := int64(0)
 	if p.Status.Workspace != nil {
 		revision = p.Status.Workspace.SourceRevision
+	}
+	if swRef := strings.TrimSpace(p.Spec.SourceWorkspaceRef); swRef != "" {
+		sw := &appsv1alpha1.SourceWorkspace{}
+		if err := c.Get(ctx, types.NamespacedName{Name: swRef}, sw); err == nil {
+			if sw.Status.SourceRevision > revision {
+				revision = sw.Status.SourceRevision
+			}
+		} else if !apierrors.IsNotFound(err) {
+			return ctrl.Result{}, fmt.Errorf("reading SourceWorkspace %s: %w", swRef, err)
+		}
 	}
 	if revision == 0 {
 		// A working copy never written has nothing to sync.
@@ -197,15 +357,23 @@ func (r *Reconciler) Reconcile(ctx context.Context, req mcreconcile.Request) (ct
 			}
 		})
 	}
+	specDigest := developmentSpecDigest(p)
+	syncedCond := apimeta.FindStatusCondition(p.Status.Conditions, appsv1alpha1.ProjectConditionDevelopmentSynced)
+	specChanged := (dev.ObservedSpecDigest != "" && dev.ObservedSpecDigest != specDigest) ||
+		(dev.ObservedSpecDigest == "" && (dev.SyncedRevision > 0 || dev.RefusedRevision > 0) && syncedCond != nil && syncedCond.ObservedGeneration > 0 && syncedCond.ObservedGeneration < p.Generation)
 	if !requested && dev.InstanceUID == uid {
 		switch {
-		case dev.SyncedRevision >= revision && dev.LastSyncError == "":
+		case !specChanged && dev.SyncedRevision >= revision && dev.LastSyncError == "":
 			return ctrl.Result{}, r.update(ctx, c, p, func(status *appsv1alpha1.ProjectStatus) {
+				if status.Development == nil {
+					status.Development = &appsv1alpha1.ProjectDevelopmentStatus{}
+				}
+				status.Development.ObservedSpecDigest = specDigest
 				setCondition(status, p.Generation, metav1.ConditionTrue, reasonSynced, fmt.Sprintf("The sandbox runs revision %d", dev.SyncedRevision))
 			})
-		case dev.RefusedRevision == revision:
-			// Refused for what was sent: the next change, or a request,
-			// sends it again.
+		case dev.RefusedRevision == revision && (dev.ObservedSpecDigest == "" || dev.ObservedSpecDigest == specDigest) && !specChanged:
+			// Refused for what was sent: the next change, spec edit, or a
+			// request sends it again.
 			return ctrl.Result{}, nil
 		}
 	}
@@ -213,6 +381,31 @@ func (r *Reconciler) Reconcile(ctx context.Context, req mcreconcile.Request) (ct
 	syncCtx, cancel := context.WithTimeout(ctx, syncBound)
 	synced, syncErr := r.Syncer.Sync(syncCtx, string(req.ClusterName), c, cl.GetConfig(), p)
 	cancel()
+	if errors.Is(syncErr, devsandbox.ErrRevisionChanged) {
+		// Transient mid-sync revision race: preserve any offsets/instance
+		// identity recorded by components that already succeeded, do not
+		// pollute LastSyncError, and let controller-runtime retry with backoff.
+		if synced.InstanceUID != "" || len(synced.Offsets) > 0 {
+			if updateErr := r.update(ctx, c, p, func(status *appsv1alpha1.ProjectStatus) {
+				next := status.Development
+				if next == nil {
+					next = &appsv1alpha1.ProjectDevelopmentStatus{}
+				}
+				if synced.InstanceUID != "" && next.InstanceUID != synced.InstanceUID {
+					next = &appsv1alpha1.ProjectDevelopmentStatus{ObservedSyncRequest: next.ObservedSyncRequest}
+				}
+				if synced.InstanceUID != "" {
+					next.Instance, next.InstanceUID = synced.Instance, synced.InstanceUID
+				}
+				next.Components = mergeOffsets(next.Components, synced.Offsets)
+				status.Development = next
+			}); updateErr != nil {
+				log.V(1).Info("Unable to persist partial sync offsets before retry", "err", updateErr.Error())
+			}
+		}
+		log.V(1).Info("Working copy changed during sync; retrying with backoff", "err", syncErr.Error())
+		return ctrl.Result{}, fmt.Errorf("syncing the development sandbox: %w", syncErr)
+	}
 	now := metav1.NewTime(r.now())
 	err = r.update(ctx, c, p, func(status *appsv1alpha1.ProjectStatus) {
 		next := status.Development
@@ -229,7 +422,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req mcreconcile.Request) (ct
 		next.LastSyncTime = &now
 		next.Components = mergeOffsets(next.Components, synced.Offsets)
 		if syncErr == nil {
-			next.SyncedRevision, next.LastSyncError, next.RefusedRevision = int64(synced.Revision), "", 0
+			next.SyncedRevision, next.LastSyncError, next.RefusedRevision, next.ObservedSpecDigest = int64(synced.Revision), "", 0, specDigest
 			setCondition(status, p.Generation, metav1.ConditionTrue, reasonSynced, fmt.Sprintf("The sandbox runs revision %d", synced.Revision))
 		} else {
 			next.LastSyncError = bounded(syncErr.Error())
@@ -240,6 +433,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req mcreconcile.Request) (ct
 			case devsandbox.Permanent(syncErr):
 				reason = reasonRefused
 				next.RefusedRevision = revision
+				next.ObservedSpecDigest = specDigest
 			}
 			setCondition(status, p.Generation, metav1.ConditionFalse, reason, next.LastSyncError)
 		}
@@ -250,8 +444,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req mcreconcile.Request) (ct
 		return ctrl.Result{}, err
 	}
 	switch {
-	case syncErr == nil, errors.Is(syncErr, devsandbox.ErrRevisionChanged):
-		// A working copy that moved during the sync woke the project again.
+	case syncErr == nil:
 		return ctrl.Result{}, nil
 	case devsandbox.Provisioning(syncErr):
 		log.V(1).Info("Sandbox not ready for a sync; asking again", "err", syncErr.Error())

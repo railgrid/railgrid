@@ -145,8 +145,8 @@ func (s *FileStore) currentMutationTargetMode(scope Scope, clean string) fs.File
 
 // RestoreSnapshot restores every file first touched by one assistant run.
 func (s *FileStore) RestoreSnapshot(ctx context.Context, scope Scope, snapshotID string) (SnapshotRestoreResult, error) {
-	s.mutationMu.Lock()
-	defer s.mutationMu.Unlock()
+	unlock := s.lockMutation(scope)
+	defer unlock()
 
 	dir, err := s.snapshotDir(scope, snapshotID)
 	if err != nil {
@@ -291,8 +291,13 @@ func (s *FileStore) DeleteProject(ctx context.Context, scope Scope) error {
 	if err := s.DeleteSnapshots(ctx, scope); err != nil {
 		return err
 	}
-	s.mutationMu.Lock()
-	defer s.mutationMu.Unlock()
+	// Never delete a shared SourceWorkspace checkout directory from a single
+	// Project's teardown; the SourceWorkspace controller's finalizer owns it.
+	if strings.TrimSpace(scope.SourceWorkspaceName) != "" && strings.TrimSpace(scope.SourceWorkspaceUID) != "" {
+		return nil
+	}
+	unlock := s.lockMutation(scope)
+	defer unlock()
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -308,8 +313,8 @@ func (s *FileStore) DeleteProject(ctx context.Context, scope Scope) error {
 
 // DeleteSnapshots removes every assistant-run snapshot for one project.
 func (s *FileStore) DeleteSnapshots(ctx context.Context, scope Scope) error {
-	s.mutationMu.Lock()
-	defer s.mutationMu.Unlock()
+	unlock := s.lockMutation(scope)
+	defer unlock()
 
 	if err := ctx.Err(); err != nil {
 		return err

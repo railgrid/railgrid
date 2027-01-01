@@ -1,4 +1,4 @@
-import type { ProjectFileEntry } from '../../projectsApi'
+import type { ProjectFileEntry, ProjectFileOwnership } from '../../projectsApi'
 import { fileIconDescriptor, type FileIconDescriptor } from '@portal/agentkit/fileLinks'
 
 export { fileIconDescriptor, type FileIconDescriptor }
@@ -8,6 +8,8 @@ export interface CodeTreeNode {
   path: string
   dir: boolean
   size?: number
+  ownership?: ProjectFileOwnership
+  ownerProject?: string
   children: CodeTreeNode[]
 }
 
@@ -41,6 +43,8 @@ export function buildCodeTree(files: ProjectFileEntry[]): CodeTreeNode[] {
             path: segPath,
             dir: false,
             size: file.size,
+            ...(file.ownership ? { ownership: file.ownership } : {}),
+            ...(file.ownerProject ? { ownerProject: file.ownerProject } : {}),
             children: [],
           })
         }
@@ -99,8 +103,8 @@ export function ancestorDirs(filePath: string): string[] {
   return out
 }
 
-export function pickDefaultCodeFile(files: ProjectFileEntry[]): string {
-  const paths = files
+function pickFromEntries(entries: ProjectFileEntry[]): string {
+  const paths = entries
     .filter(f => !f.dir && typeof f.path === 'string' && f.path.trim().length > 0)
     .map(f => f.path.trim())
 
@@ -109,11 +113,11 @@ export function pickDefaultCodeFile(files: ProjectFileEntry[]): string {
   const lower = paths.map(p => ({ orig: p, low: p.toLowerCase() }))
 
   const patterns = [
-    /^src\/main\./,
-    /^src\/app\./,
-    /^src\/index\./,
-    /^index\.html$/,
-    /^package\.json$/,
+    /(?:^|\/)src\/main\./,
+    /(?:^|\/)src\/app\./,
+    /(?:^|\/)src\/index\./,
+    /(?:^|\/)index\.html$/,
+    /(?:^|\/)package\.json$/,
   ]
   for (const re of patterns) {
     const match = lower.find(item => re.test(item.low))
@@ -126,4 +130,23 @@ export function pickDefaultCodeFile(files: ProjectFileEntry[]): string {
   if (nonDot.length > 0) return nonDot[0]
 
   return [...paths].sort((a, b) => a.localeCompare(b, undefined, { sensitivity: 'base' }))[0]
+}
+
+export function pickDefaultCodeFile(files: ProjectFileEntry[], preferredPrefix = ''): string {
+  const valid = files.filter(f => !f.dir && typeof f.path === 'string' && f.path.trim().length > 0)
+  if (valid.length === 0) return ''
+
+  const cleanPrefix = preferredPrefix.trim().replace(/^\/+|\/+$/g, '')
+  if (cleanPrefix && cleanPrefix !== '.') {
+    const scoped = valid.filter(f => f.path.trim().startsWith(`${cleanPrefix}/`))
+    if (scoped.length > 0) return pickFromEntries(scoped)
+  }
+
+  const owned = valid.filter(f => f.ownership === 'owned')
+  if (owned.length > 0) return pickFromEntries(owned)
+
+  const nonShared = valid.filter(f => !f.ownership)
+  if (nonShared.length > 0 && valid.some(f => f.ownership)) return pickFromEntries(nonShared)
+
+  return pickFromEntries(valid)
 }

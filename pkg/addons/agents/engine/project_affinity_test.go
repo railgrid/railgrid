@@ -749,3 +749,184 @@ func TestProjectToolMiddleware(t *testing.T) {
 		}
 	}
 }
+
+func TestMonorepoSiblingProjectAffinityAndRedirectError(t *testing.T) {
+	// Editing sibling Project B via Project B's tools keeps Project A as home and records B in touchedProjects.
+	sig, ok := extractProjectSignal("apps__write_file", `{"project":"proj-b","path":"apps/b/main.ts"}`, `{"ok":true}`)
+	if !ok || sig != (toolProjectSignal{project: "proj-b", mutated: true}) {
+		t.Fatalf("unexpected signal for sibling write: (%+v, %v)", sig, ok)
+	}
+	merged, changed := mergeSessionProjectSettings(json.RawMessage(`{"project":"proj-a","touchedProjects":["proj-a"]}`), []toolProjectSignal{sig})
+	if !changed {
+		t.Fatal("expected touchedProjects update for sibling project")
+	}
+	var got map[string]any
+	if err := json.Unmarshal(merged, &got); err != nil {
+		t.Fatal(err)
+	}
+	if got["project"] != "proj-a" {
+		t.Fatalf("home project changed: got %v, want proj-a", got["project"])
+	}
+	if !reflect.DeepEqual(got["touchedProjects"], []any{"proj-a", "proj-b"}) {
+		t.Fatalf("touchedProjects = %v, want [proj-a proj-b]", got["touchedProjects"])
+	}
+
+	// A write rejected with OwnedBySiblingProject in the JSON payload must not record a mutation.
+	if sigErr, okErr := extractProjectSignal(
+		"apps__write_file",
+		`{"project":"proj-a","path":"apps/b/main.ts"}`,
+		`{"error":{"code":"OwnedBySiblingProject","message":"use proj-b"},"conflict":{"code":"OwnedBySiblingProject","path":"apps/b/main.ts","ownerProject":"proj-b"}}`,
+	); okErr {
+		t.Fatalf("expected OwnedBySiblingProject error to be ignored, got %+v", sigErr)
+	}
+	if sigConflict, okConflict := extractProjectSignal(
+		"apps__edit_file",
+		`{"project":"proj-a","path":"apps/b/main.ts"}`,
+		`{"conflict":{"code":"OwnedBySiblingProject","ownerProject":"proj-b"}}`,
+	); okConflict {
+		t.Fatalf("expected OwnedBySiblingProject conflict to be ignored, got %+v", sigConflict)
+	}
+
+	// Real verbs.WriteError envelope nests conflict under error.details.conflict.
+	if sigNested, okNested := extractProjectSignal(
+		"apps__write_file",
+		`{"project":"proj-a","path":"apps/b/main.ts"}`,
+		`{"error":{"code":"Conflict","message":"owned by sibling","details":{"conflict":{"code":"OwnedBySiblingProject","path":"apps/b/main.ts","ownerProject":"proj-b"}}}}`,
+	); okNested {
+		t.Fatalf("expected nested details.conflict OwnedBySiblingProject to be ignored, got %+v", sigNested)
+	}
+	if sigDetailsOnly, okDetailsOnly := extractProjectSignal(
+		"apps__edit_file",
+		`{"project":"proj-a","path":"docs/notes.md"}`,
+		`{"details":{"conflict":{"code":"OutsideProjectClosure","path":"docs/notes.md"}}}`,
+	); okDetailsOnly {
+		t.Fatalf("expected details.conflict OutsideProjectClosure to be ignored, got %+v", sigDetailsOnly)
+	}
+
+	// Failed create_project calls must never bind affinity via args.name.
+	if sigCreateJSON, okCreateJSON := extractProjectSignal(
+		"apps__create_project",
+		`{"name":"failed-json-app"}`,
+		`{"error":{"code":"Conflict","message":"already exists"}}`,
+	); okCreateJSON {
+		t.Fatalf("expected failed JSON create_project to be ignored, got %+v", sigCreateJSON)
+	}
+	if sigCreateText, okCreateText := extractProjectSignal(
+		"apps__create_project",
+		`{"name":"failed-text-app"}`,
+		`HTTP 409 AlreadyExists: project failed-text-app already exists`,
+	); okCreateText {
+		t.Fatalf("expected plain-text HTTP 409 create_project to be ignored, got %+v", sigCreateText)
+	}
+
+	// Plain-text MCP errors for mutating tools must be ignored (including wrapped content arrays).
+	for _, tc := range []struct {
+		name   string
+		tool   string
+		result string
+	}{
+		{
+			name:   "plain text OwnedBySiblingProject",
+			tool:   "apps__write_file",
+			result: "HTTP 409 OwnedBySiblingProject: file belongs to proj-b",
+		},
+		{
+			name:   "plain text OutsideProjectClosure",
+			tool:   "apps__delete_file",
+			result: "HTTP 409 OutsideProjectClosure: path outside project closure",
+		},
+		{
+			name:   "plain text HTTP 500",
+			tool:   "apps__edit_file",
+			result: "HTTP 500 InternalServerError: backend unavailable",
+		},
+		{
+			name:   "MCP content array wrapping HTTP 409",
+			tool:   "apps__write_file",
+			result: `[{"type":"text","text":"HTTP 409 OwnedBySiblingProject: use proj-b"}]`,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if sigErr, okErr := extractProjectSignal(tc.tool, `{"project":"proj-a","path":"x.ts"}`, tc.result); okErr {
+				t.Fatalf("expected error result to be ignored, got %+v", sigErr)
+			}
+		})
+	}
+
+	// Successful JSON result mentioning "HTTP 404" inside a field must not be misclassified as an error.
+	if sigOK, okOK := extractProjectSignal(
+		"apps__write_file",
+		`{"project":"proj-a","path":"docs/http-404.md"}`,
+		`{"ok":true,"note":"documented HTTP 404 response"}`,
+	); !okOK || sigOK != (toolProjectSignal{project: "proj-a", mutated: true}) {
+		t.Fatalf("expected successful JSON write_file to succeed, got (%+v, %v)", sigOK, okOK)
+	}
+
+	// JSON isError: false still succeeds; isError: true is always treated as an error.
+	if sigOK, okOK := extractProjectSignal(
+		"apps__write_file",
+		`{"project":"proj-a","path":"a.ts"}`,
+		`{"isError":false,"ok":true}`,
+	); !okOK || sigOK != (toolProjectSignal{project: "proj-a", mutated: true}) {
+		t.Fatalf("expected isError:false JSON write_file to succeed, got (%+v, %v)", sigOK, okOK)
+	}
+	for _, tc := range []struct {
+		name   string
+		tool   string
+		result string
+	}{
+		{
+			name:   "JSON isError true",
+			tool:   "apps__write_file",
+			result: `{"isError":true,"content":[{"type":"text","text":"denied"}]}`,
+		},
+		{
+			name:   "MCP array wrapping JSON isError true",
+			tool:   "apps__create_project",
+			result: `[{"type":"text","text":"{\"isError\":true,\"message\":\"failed\"}"}]`,
+		},
+		{
+			name:   "plain text approval denial",
+			tool:   "apps__write_file",
+			result: "Tool call denied by approval posture",
+		},
+		{
+			name:   "plain text oldString not found",
+			tool:   "apps__edit_file",
+			result: "oldString not found in src/main.ts",
+		},
+		{
+			name:   "plain text file not found",
+			tool:   "apps__delete_file",
+			result: "file src/missing.ts not found",
+		},
+		{
+			name:   "plain text transport error",
+			tool:   "apps__sync_development",
+			result: "EOF",
+		},
+		{
+			name:   "MCP array wrapping plain text oldString not found",
+			tool:   "apps__edit_file",
+			result: `[{"type":"text","text":"oldString not found"}]`,
+		},
+		{
+			name:   "malformed non-JSON result",
+			tool:   "apps__create_project",
+			result: `{broken json`,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if sigErr, okErr := extractProjectSignal(tc.tool, `{"project":"proj-a","name":"proj-a"}`, tc.result); okErr {
+				t.Fatalf("expected error result to be ignored, got %+v", sigErr)
+			}
+		})
+	}
+
+	// Empty and whitespace-only results remain accepted for harness transcripts without captured output.
+	for _, empty := range []string{"", "   ", `[]`, `[{"type":"text","text":"  "}]`} {
+		if sigOK, okOK := extractProjectSignal("apps__write_file", `{"project":"proj-a","path":"a.ts"}`, empty); !okOK || sigOK != (toolProjectSignal{project: "proj-a", mutated: true}) {
+			t.Fatalf("expected empty result %q to succeed, got (%+v, %v)", empty, sigOK, okOK)
+		}
+	}
+}

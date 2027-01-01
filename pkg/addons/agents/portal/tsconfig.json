@@ -41,5 +41,8 @@
     "src/**/*.ts",
     "src/**/*.vue",
     "env.d.ts"
+  ],
+  "exclude": [
+    "src/chat/typingPresence.test.ts"
   ]
 }

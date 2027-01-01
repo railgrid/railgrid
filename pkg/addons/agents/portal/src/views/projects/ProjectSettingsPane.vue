@@ -16,9 +16,11 @@ import {
   projectStatusTag,
   setProjectTemplate,
   updateProjectDetails,
+  updateProjectMonorepoConfig,
   type DevelopmentTemplate,
   type ProjectView,
 } from '../../projectsApi'
+import { safeExternalHref } from '../../chat/delegatedWorkbench'
 import type { AppStore } from '../../store'
 import AgentsWorkbenchSection from '../AgentsWorkbenchSection.vue'
 
@@ -36,13 +38,93 @@ const templates = ref<DevelopmentTemplate[]>([])
 const templatesError = ref('')
 const selectedTemplate = ref('')
 const loading = ref(false)
+const loadError = ref('')
+const monorepoLoaded = ref(false)
+const projectConditions = ref<Array<{ type: string; status: string; reason?: string; message?: string }>>([])
 const saving = ref(false)
+const savingMonorepo = ref(false)
 const savingTemplate = ref(false)
 const detectingTemplate = ref(false)
 const deleting = ref(false)
 
+const repoBranch = ref('')
+const repoPath = ref('.')
+const repoIncludePaths = ref('')
+const repoPublishMode = ref<'direct' | 'pullRequest'>('direct')
+const repoBaseBranch = ref('')
+const repoWorkflowFile = ref('')
+const repoPackagePrefix = ref('')
+const hasRepository = ref(false)
+const devInstallCommand = ref('')
+const devStartCommand = ref('')
+const devWatchPaths = ref('')
+
+const initialMonorepoSnapshot = ref('')
+
+const publishModeOptions = [
+  { value: 'direct', label: 'Direct push (default)' },
+  { value: 'pullRequest', label: 'Pull request' },
+]
+
+function parsePathList(raw: string): string[] {
+  return Array.from(new Set(
+    raw
+      .split(/[\n,]+/)
+      .map(s => s.trim())
+      .filter(Boolean),
+  ))
+}
+
+function monorepoSnapshot(): string {
+  return JSON.stringify({
+    ...(hasRepository.value
+      ? {
+          branch: repoBranch.value.trim(),
+          path: repoPath.value.trim() || '.',
+          includePaths: parsePathList(repoIncludePaths.value),
+          publishMode: repoPublishMode.value,
+          baseBranch: repoBaseBranch.value.trim(),
+          workflowFile: repoWorkflowFile.value.trim(),
+          packagePrefix: repoPackagePrefix.value.trim(),
+        }
+      : {}),
+    installCommand: devInstallCommand.value.trim(),
+    startCommand: devStartCommand.value.trim(),
+    watchPaths: parsePathList(devWatchPaths.value),
+  })
+}
+
+const isMonorepoDirty = computed(() =>
+  monorepoLoaded.value && Boolean(initialMonorepoSnapshot.value) && monorepoSnapshot() !== initialMonorepoSnapshot.value,
+)
+
+const syncConflict = computed(() => Boolean(projectView.value?.sourceWorkspace?.syncConflict))
+const conflictPaths = computed(() => projectView.value?.sourceWorkspace?.conflictPaths ?? [])
+const sourceWorkspaceRef = computed(() =>
+  projectView.value?.sourceWorkspaceRef?.trim() || projectView.value?.sourceWorkspace?.name?.trim() || '',
+)
+const attachedProjectCount = computed(() => {
+  const attached = projectView.value?.sourceWorkspace?.attachedProjects
+  return Array.isArray(attached) ? attached.length : 0
+})
+const safePullRequestURL = computed(() =>
+  safeExternalHref(projectView.value?.sourceWorkspace?.pullRequestURL),
+)
+const syncConflictMessage = computed(() => {
+  const paths = conflictPaths.value
+  return paths.length
+    ? `Auto-publish is paused due to upstream conflicts in: ${paths.join(', ')}.`
+    : 'Auto-publish is paused because the shared SourceWorkspace diverged from upstream.'
+})
+const sourceWorkspaceConditionError = computed(() => {
+  if (syncConflict.value) return ''
+  const cond = projectConditions.value.find(c => c.type === 'SourceWorkspaceReady' && c.status === 'False')
+  return cond?.message?.trim() || cond?.reason?.trim() || ''
+})
+
 let loadSerial = 0
 let templateActionSeq = 0
+let monorepoSaveSeq = 0
 let unmounted = false
 
 onBeforeUnmount(() => {
@@ -95,6 +177,7 @@ async function load(): Promise<void> {
   const targetProject = props.projectName
   const targetCluster = props.api.cluster
   const serial = ++loadSerial
+  const startedSaveSeq = monorepoSaveSeq
   loading.value = true
   try {
     const [objRes, viewRes, tmplRes] = await Promise.allSettled([
@@ -135,10 +218,39 @@ async function load(): Promise<void> {
     }
 
     const prevActiveTemplate = currentTemplate.value
+    const wasMonorepoDirty = isMonorepoDirty.value
     if (viewRes.status === 'fulfilled') {
       projectView.value = viewRes.value
     } else {
       projectView.value = null
+    }
+
+    const objRepo = objRes.status === 'fulfilled' ? objRes.value.spec?.repository : undefined
+    const viewRepo = viewRes.status === 'fulfilled' ? viewRes.value.repository : undefined
+    const objDev = objRes.status === 'fulfilled' ? objRes.value.spec?.development : undefined
+    const viewDev = viewRes.status === 'fulfilled' ? viewRes.value.development : undefined
+    projectConditions.value = objRes.status === 'fulfilled' ? (objRes.value.status?.conditions ?? []) : []
+
+    if (objRes.status === 'rejected' && viewRes.status === 'rejected') {
+      const reason = viewRes.reason ?? objRes.reason
+      loadError.value = reason instanceof Error ? reason.message : 'Could not load project settings.'
+    } else {
+      loadError.value = ''
+      monorepoLoaded.value = true
+      if (startedSaveSeq === monorepoSaveSeq && !savingMonorepo.value && !wasMonorepoDirty) {
+        hasRepository.value = Boolean(viewRepo?.ref?.trim() || objRepo?.repositoryRef?.trim())
+        repoBranch.value = (viewRepo?.branch ?? objRepo?.branch ?? '').trim()
+        repoPath.value = (viewRepo?.path ?? objRepo?.path ?? '.').trim() || '.'
+        repoIncludePaths.value = (viewRepo?.includePaths ?? objRepo?.includePaths ?? []).join('\n')
+        repoPublishMode.value = (viewRepo?.publishMode ?? objRepo?.publishMode) === 'pullRequest' ? 'pullRequest' : 'direct'
+        repoBaseBranch.value = (viewRepo?.baseBranch ?? objRepo?.baseBranch ?? '').trim()
+        repoWorkflowFile.value = (viewRepo?.workflowFile ?? objRepo?.workflowFile ?? '').trim()
+        repoPackagePrefix.value = (viewRepo?.packagePrefix ?? objRepo?.packagePrefix ?? '').trim()
+        devInstallCommand.value = (viewDev?.installCommand ?? objDev?.installCommand ?? '').trim()
+        devStartCommand.value = (viewDev?.startCommand ?? objDev?.startCommand ?? '').trim()
+        devWatchPaths.value = (viewDev?.watchPaths ?? objDev?.watchPaths ?? []).join('\n')
+        initialMonorepoSnapshot.value = monorepoSnapshot()
+      }
     }
 
     if (tmplRes.status === 'fulfilled') {
@@ -169,7 +281,12 @@ async function load(): Promise<void> {
 watch([() => props.projectName, () => props.api.cluster], () => {
   loadSerial++
   templateActionSeq++
+  monorepoSaveSeq++
   loading.value = false
+  loadError.value = ''
+  monorepoLoaded.value = false
+  projectConditions.value = []
+  savingMonorepo.value = false
   savingTemplate.value = false
   detectingTemplate.value = false
   uid.value = ''
@@ -182,6 +299,18 @@ watch([() => props.projectName, () => props.api.cluster], () => {
   templates.value = []
   templatesError.value = ''
   selectedTemplate.value = ''
+  repoBranch.value = ''
+  repoPath.value = '.'
+  repoIncludePaths.value = ''
+  repoPublishMode.value = 'direct'
+  repoBaseBranch.value = ''
+  repoWorkflowFile.value = ''
+  repoPackagePrefix.value = ''
+  hasRepository.value = false
+  devInstallCommand.value = ''
+  devStartCommand.value = ''
+  devWatchPaths.value = ''
+  initialMonorepoSnapshot.value = ''
   void load()
 }, { immediate: true })
 
@@ -272,6 +401,57 @@ async function autoDetectTemplate(): Promise<void> {
   }
 }
 
+async function saveMonorepo(): Promise<void> {
+  const targetProject = props.projectName
+  const targetCluster = props.api.cluster
+  if (!targetProject || !monorepoLoaded.value || savingMonorepo.value || !isMonorepoDirty.value) return
+  const seq = ++monorepoSaveSeq
+  savingMonorepo.value = true
+  const targetUID = uid.value || undefined
+  const savingHasRepository = hasRepository.value
+  const savedSnapshot = monorepoSnapshot()
+  const includePaths = parsePathList(repoIncludePaths.value)
+  const watchPaths = parsePathList(devWatchPaths.value)
+  const hasDevOverrides = Boolean(devInstallCommand.value.trim() || devStartCommand.value.trim() || watchPaths.length)
+  try {
+    const patch = {
+      ...(savingHasRepository
+        ? {
+            branch: repoBranch.value.trim() || null,
+            path: repoPath.value.trim() || '.',
+            includePaths: includePaths.length ? includePaths : null,
+            publishMode: repoPublishMode.value,
+            baseBranch: repoPublishMode.value === 'pullRequest' ? (repoBaseBranch.value.trim() || null) : null,
+            workflowFile: repoWorkflowFile.value.trim() || null,
+            packagePrefix: repoPackagePrefix.value.trim() || null,
+          }
+        : {}),
+      development: hasDevOverrides
+        ? {
+            installCommand: devInstallCommand.value.trim() || null,
+            startCommand: devStartCommand.value.trim() || null,
+            watchPaths: watchPaths.length ? watchPaths : null,
+          }
+        : null,
+    }
+    await updateProjectMonorepoConfig(props.api.ctx, targetProject, patch, targetUID)
+    if (seq !== monorepoSaveSeq || unmounted || props.projectName !== targetProject || props.api.cluster !== targetCluster) return
+    initialMonorepoSnapshot.value = savedSnapshot
+    await props.store.refresh('projects')
+    if (seq !== monorepoSaveSeq || unmounted || props.projectName !== targetProject || props.api.cluster !== targetCluster) return
+    toast('ok', 'Repository and development settings updated.')
+    void load()
+  } catch (err) {
+    if (seq === monorepoSaveSeq && !unmounted && props.projectName === targetProject && props.api.cluster === targetCluster) {
+      toast('error', err instanceof Error ? err.message : 'Could not save repository settings.')
+    }
+  } finally {
+    if (seq === monorepoSaveSeq && !unmounted && props.projectName === targetProject && props.api.cluster === targetCluster) {
+      savingMonorepo.value = false
+    }
+  }
+}
+
 async function save(): Promise<void> {
   const targetProject = props.projectName
   if (!targetProject || saving.value || !displayName.value.trim() || !isDirty.value) return
@@ -334,6 +514,38 @@ async function remove(): Promise<void> {
     title="Project Settings"
     :description="`Manage identity, source runtime, and lifecycle for ${projectName}.`"
   >
+    <InlineNotification
+      v-if="loadError"
+      tone="error"
+      title="Could not load project settings"
+      :message="loadError"
+      action-label="Retry"
+      @action="load"
+    />
+
+    <InlineNotification
+      v-if="syncConflict"
+      tone="warning"
+      title="SourceWorkspace sync conflict"
+      :message="syncConflictMessage"
+      action-label="Refresh"
+      @action="load"
+    />
+    <p v-if="syncConflict && safePullRequestURL" class="muted agents-kv-sub">
+      Review conflict PR:
+      <a :href="safePullRequestURL" target="_blank" rel="noopener noreferrer">
+        <code>{{ projectView?.sourceWorkspace?.pullRequestRef || safePullRequestURL }}</code>
+      </a>
+    </p>
+    <InlineNotification
+      v-if="sourceWorkspaceConditionError"
+      tone="warning"
+      title="SourceWorkspace attention needed"
+      :message="sourceWorkspaceConditionError"
+      action-label="Refresh"
+      @action="load"
+    />
+
     <AgentsWorkbenchSection title="Project identity" description="Human-readable name and summary shown in Projects and Threads.">
       <form class="agents-project-form" @submit.prevent="save">
         <div class="agents-project-kv">
@@ -391,8 +603,23 @@ async function remove(): Promise<void> {
           <span class="agents-project-kv__label">Repository</span>
           <span v-if="projectView?.repository?.ref" class="agents-project-kv__value">
             <code>{{ projectView.repository.ref }}</code>
+            <span v-if="repoBranch || repoPath !== '.'" class="muted agents-kv-sub">
+              {{ [repoBranch ? `branch: ${repoBranch}` : '', repoPath ? `path: ${repoPath}` : ''].filter(Boolean).join(' · ') }}
+            </span>
           </span>
           <span v-else class="muted">Not connected</span>
+        </div>
+        <div v-if="sourceWorkspaceRef" class="agents-project-kv__row">
+          <span class="agents-project-kv__label">SourceWorkspace</span>
+          <span class="agents-project-kv__value">
+            <code>{{ sourceWorkspaceRef }}</code>
+            <span v-if="projectView?.sourceWorkspace?.headCommitSHA" class="muted agents-kv-sub">
+              {{ projectView.sourceWorkspace.headCommitSHA.slice(0, 7) }}
+            </span>
+            <span v-if="attachedProjectCount > 1" class="muted agents-kv-sub">
+              · {{ attachedProjectCount }} attached projects
+            </span>
+          </span>
         </div>
         <div class="agents-project-kv__row">
           <span class="agents-project-kv__label">Source revision</span>
@@ -445,6 +672,89 @@ async function remove(): Promise<void> {
             <Loader2 v-if="detectingTemplate" class="k-spin" :size="14" :stroke-width="1.75" aria-hidden="true" />
             <Sparkles v-else :size="14" :stroke-width="1.75" aria-hidden="true" />
             <span>{{ detectingTemplate ? 'Detecting…' : 'Auto-detect' }}</span>
+          </button>
+        </div>
+      </form>
+    </AgentsWorkbenchSection>
+
+    <AgentsWorkbenchSection
+      title="Monorepo &amp; development overrides"
+      description="Configure repository subpath scoping, publish mode, CI workflow disambiguation, and sandbox command overrides."
+    >
+      <form class="agents-project-form" data-monorepo-settings-form @submit.prevent="saveMonorepo">
+        <div class="agents-monorepo-grid">
+          <template v-if="hasRepository">
+            <label class="agents-project-field">
+              <span class="agents-project-field__label">Branch</span>
+              <input v-model="repoBranch" type="text" class="k-input mono" placeholder="Default branch" />
+            </label>
+            <label class="agents-project-field">
+              <span class="agents-project-field__label">Project path</span>
+              <input v-model="repoPath" type="text" class="k-input mono" placeholder=". or apps/web" />
+            </label>
+            <label class="agents-project-field agents-monorepo-grid__full">
+              <span class="agents-project-field__label">Shared includePaths (one per line or comma-separated)</span>
+              <textarea
+                v-model="repoIncludePaths"
+                rows="2"
+                class="k-input agents-project-textarea mono"
+                placeholder="pnpm-workspace.yaml&#10;packages/ui/**"
+              />
+            </label>
+            <div class="agents-project-field">
+              <span class="agents-project-field__label">Publish mode</span>
+              <FormSelect
+                v-model="repoPublishMode"
+                :options="publishModeOptions"
+                :disabled="loading || savingMonorepo"
+                aria-label="Publish mode"
+              />
+            </div>
+            <label v-if="repoPublishMode === 'pullRequest'" class="agents-project-field">
+              <span class="agents-project-field__label">Pull request base branch</span>
+              <input v-model="repoBaseBranch" type="text" class="k-input mono" placeholder="main" />
+            </label>
+            <label class="agents-project-field">
+              <span class="agents-project-field__label">CI workflow file</span>
+              <input v-model="repoWorkflowFile" type="text" class="k-input mono" placeholder=".github/workflows/build.yaml" />
+            </label>
+            <label class="agents-project-field">
+              <span class="agents-project-field__label">GHCR package prefix</span>
+              <input v-model="repoPackagePrefix" type="text" class="k-input mono" placeholder="repo/project" />
+            </label>
+          </template>
+          <p v-else class="muted agents-kv-sub agents-monorepo-grid__full">
+            Connect a Git repository to configure branch, subpath, includePaths, publish mode, and CI workflow settings.
+          </p>
+          <label class="agents-project-field">
+            <span class="agents-project-field__label">Install command override</span>
+            <input v-model="devInstallCommand" type="text" class="k-input mono" placeholder="Template default" />
+          </label>
+          <label class="agents-project-field">
+            <span class="agents-project-field__label">Start command override</span>
+            <input v-model="devStartCommand" type="text" class="k-input mono" placeholder="Template default" />
+          </label>
+          <label class="agents-project-field agents-monorepo-grid__full">
+            <span class="agents-project-field__label">Extra watchPaths (one per line or comma-separated)</span>
+            <textarea
+              v-model="devWatchPaths"
+              rows="2"
+              class="k-input agents-project-textarea mono"
+              placeholder="packages/ui/**"
+            />
+          </label>
+        </div>
+
+        <div class="agents-form-actions">
+          <button
+            type="submit"
+            class="k-btn k-btn--primary"
+            :disabled="savingMonorepo || loading || !monorepoLoaded || !isMonorepoDirty"
+            data-monorepo-settings-save
+          >
+            <Loader2 v-if="savingMonorepo" class="k-spin" :size="14" :stroke-width="1.75" aria-hidden="true" />
+            <Check v-else :size="14" :stroke-width="1.75" aria-hidden="true" />
+            <span>{{ savingMonorepo ? 'Saving…' : (hasRepository ? 'Save repository settings' : 'Save development overrides') }}</span>
           </button>
         </div>
       </form>

@@ -35,7 +35,9 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"os"
+	"path"
 	"sort"
 	"strings"
 	"time"
@@ -86,6 +88,8 @@ type Options struct {
 	// Files reads railgrid-embed.json from the project's working copy when
 	// promoting the current commit.
 	Files *workspace.FileStore
+	// History optionally provides git-backed path-scoped commit history.
+	History workspace.HistoryReader
 	// ReadManifest optionally overrides reading railgrid-embed.json during
 	// promote (used by tests).
 	ReadManifest func(ctx context.Context, call verbs.Call, p *appsv1alpha1.Project, commitSHA string, commitSelected bool) ([]byte, bool, error)
@@ -312,22 +316,42 @@ func (s *server) promoteProject(ctx context.Context, call verbs.Call, p *appsv1a
 			return PromoteResponse{}, err
 		}
 	}
-	// The images were built from git: promoting over uncommitted changes
-	// would run production on code nobody is looking at any more.
-	if !commitSelected && p.Status.Workspace != nil && len(p.Status.Workspace.UncommittedPaths) > 0 {
-		return PromoteResponse{}, &validationError{fmt.Sprintf(
-			"the workspace has %d uncommitted file(s); commit them (or wait for the automatic sync) and rebuild before promoting", len(p.Status.Workspace.UncommittedPaths))}
+	// The images were built from git: promoting over uncommitted changes in
+	// this project's closure (on either Project or shared SourceWorkspace
+	// status) would run production on code nobody is looking at any more.
+	// Sibling monorepo projects' uncommitted edits outside this closure do not block.
+	if !commitSelected {
+		closure := projectClosureOf(p)
+		dirtySet := map[string]struct{}{}
+		if p.Status.Workspace != nil {
+			for _, up := range p.Status.Workspace.UncommittedPaths {
+				if workspace.MatchesClosure(up, closure) {
+					dirtySet[up] = struct{}{}
+				}
+			}
+		}
+		if _, sw, ok := sourceWorkspaceScope(ctx, c, call.Cluster, p); ok && sw != nil {
+			for _, up := range sw.Status.UncommittedPaths {
+				if workspace.MatchesClosure(up, closure) {
+					dirtySet[up] = struct{}{}
+				}
+			}
+		}
+		if dirty := len(dirtySet); dirty > 0 {
+			return PromoteResponse{}, &validationError{fmt.Sprintf(
+				"the workspace has %d uncommitted file(s); commit them (or wait for the automatic sync) and rebuild before promoting", dirty)}
+		}
 	}
 
 	var check BuildCheck
 	if commitSelected {
-		selected := strings.TrimSpace(*req.CommitSHA)
-		if _, err := commitForSHA(ctx, c, repositoryRef(p), selected); err != nil {
+		selected := strings.ToLower(strings.TrimSpace(*req.CommitSHA))
+		if err := commitForSHAWithHistory(ctx, c, call.Cluster, s.opts.History, p, selected); err != nil {
 			return PromoteResponse{}, err
 		}
 		check, err = checkBuildAtCommit(ctx, c, p, selected)
 	} else {
-		check, err = CheckBuild(ctx, c, p)
+		check, err = CheckBuildWithHistory(ctx, c, call.Cluster, s.opts.History, p)
 	}
 	if err != nil {
 		return PromoteResponse{}, err
@@ -344,13 +368,13 @@ func (s *server) promoteProject(ctx context.Context, call verbs.Call, p *appsv1a
 	if len(images) == 0 {
 		return PromoteResponse{}, &validationError{"no built component images recorded for this project"}
 	}
-	releaseID := ReleaseID(repositoryRef(p), check.CommitSHA, check.Components)
+	releaseID := ReleaseIDForProject(repositoryRef(p), p.Name, projectPathOf(p), check.CommitSHA, check.Components)
 	if releaseIDGiven && (releaseID == "" || strings.TrimSpace(*req.ReleaseID) != releaseID) {
 		return PromoteResponse{}, &validationError{"release evidence is stale or does not match the current immutable package digests; refresh release history and retry"}
 	}
 
 	if info.Addon && commitSelected && !req.AcknowledgeRollback {
-		rollback, err := isRollback(ctx, c, p, check.CommitSHA)
+		rollback, err := isRollback(ctx, c, call.Cluster, s.opts.History, p, check.CommitSHA)
 		if err != nil {
 			return PromoteResponse{}, err
 		}
@@ -489,7 +513,7 @@ func (s *server) promotion(w http.ResponseWriter, r *http.Request, call verbs.Ca
 		verbs.WriteError(w, r, call, err)
 		return
 	}
-	check, err := CheckBuild(ctx, c, p)
+	check, err := CheckBuildWithHistory(ctx, c, call.Cluster, s.opts.History, p)
 	if err != nil {
 		verbs.WriteError(w, r, call, releaseError(err))
 		return
@@ -620,7 +644,7 @@ func (s *server) releases(w http.ResponseWriter, r *http.Request, call verbs.Cal
 		verbs.WriteError(w, r, call, err)
 		return
 	}
-	resp, err := projectReleases(r.Context(), call.Workspace.Client, p)
+	resp, err := projectReleasesWithHistory(r.Context(), call.Workspace.Client, call.Cluster, s.opts.History, p)
 	if err != nil {
 		verbs.WriteError(w, r, call, releaseError(err))
 		return
@@ -628,26 +652,57 @@ func (s *server) releases(w http.ResponseWriter, r *http.Request, call verbs.Cal
 	verbs.WriteResult(w, r, call, resp)
 }
 
-// projectReleases is read from the project's RepositoryCommits and the
-// Package mirror; nothing a caller sent takes part.
-func projectReleases(ctx context.Context, reader client.Reader, p *appsv1alpha1.Project) (ReleasesResponse, error) {
+// projectReleasesWithHistory is read from the project's RepositoryCommits (or
+// local git history) and the Package mirror; nothing a caller sent takes part.
+func projectReleasesWithHistory(ctx context.Context, reader client.Reader, cluster string, history workspace.HistoryReader, p *appsv1alpha1.Project) (ReleasesResponse, error) {
 	resp := ReleasesResponse{Items: []Release{}}
 	repository := repositoryRef(p)
 	if repository == "" {
 		return resp, nil
 	}
-	all, err := buildrun.ListCommits(ctx, reader, repository)
-	if err != nil {
-		return ReleasesResponse{}, err
-	}
-	// A release is a completed commit with a full object ID; nothing else is
-	// offered.
-	commits := all[:0]
-	for i := range all {
-		if buildrun.CommitPhase(&all[i]) == "Succeeded" && isFullCommitSHA(buildrun.CommitSHA(&all[i])) {
-			commits = append(commits, all[i])
+	closure := projectClosureOf(p)
+	branch := projectBranch(p)
+
+	var releases []Release
+	usedHistory := false
+	if history != nil {
+		if swScope, sw, ok := sourceWorkspaceScope(ctx, reader, cluster, p); ok {
+			if ref := publishedHistoryRef(sw); ref != "" {
+				gitCommits, err := history.Log(ctx, swScope, workspace.LogOptions{
+					Ref:          ref,
+					ClosurePaths: closurePatterns(closure),
+					Limit:        maxReleases,
+				})
+				if err == nil && len(gitCommits) > 0 {
+					usedHistory = true
+					if branch == "" && sw != nil {
+						branch = strings.TrimSpace(sw.Spec.Branch)
+					}
+					for _, gc := range gitCommits {
+						sha := strings.ToLower(strings.TrimSpace(gc.SHA))
+						if !isFullCommitSHA(sha) {
+							continue
+						}
+						rel := Release{
+							Name:      gc.ShortSHA,
+							Phase:     "Succeeded",
+							Branch:    branch,
+							CommitSHA: sha,
+							Message:   strings.TrimSpace(gc.Subject),
+						}
+						if !gc.AuthoredAt.IsZero() {
+							created := gc.AuthoredAt.UTC()
+							rel.CreatedAt = &created
+							completed := created
+							rel.CompletedAt = &completed
+						}
+						releases = append(releases, rel)
+					}
+				}
+			}
 		}
 	}
+
 	var components []buildComponent
 	if p.Spec.Template != nil && strings.TrimSpace(p.Spec.Template.Name) != "" {
 		info, err := templateinfo.Read(ctx, reader, p.Spec.Template.Name)
@@ -656,23 +711,51 @@ func projectReleases(ctx context.Context, reader client.Reader, p *appsv1alpha1.
 		}
 		components = buildComponents(info)
 	}
+	if !usedHistory {
+		all, err := buildrun.ListCommitsForClosure(ctx, reader, repository, branch, closure)
+		if err != nil {
+			return ReleasesResponse{}, err
+		}
+		// A release is a completed commit with a full object ID; nothing else is
+		// offered.
+		commits := all[:0]
+		for i := range all {
+			if buildrun.CommitPhase(&all[i]) == "Succeeded" && isFullCommitSHA(buildrun.CommitSHA(&all[i])) {
+				commits = append(commits, all[i])
+			}
+		}
+		if len(commits) > maxReleases {
+			commits = commits[:maxReleases]
+		}
+		releases = make([]Release, 0, len(commits))
+		for i := range commits {
+			releases = append(releases, releaseOf(&commits[i], components))
+		}
+	} else {
+		if len(releases) > maxReleases {
+			releases = releases[:maxReleases]
+		}
+		for i := range releases {
+			releases[i].Components, releases[i].Missing = releaseComponents(components, nil)
+		}
+	}
+
 	var packages []unstructured.Unstructured
 	if len(components) > 0 {
+		var err error
 		if packages, err = listPackages(ctx, reader, repository); err != nil {
 			return ReleasesResponse{}, err
 		}
 	}
-	if len(commits) > maxReleases {
-		commits = commits[:maxReleases]
-	}
-	for i := range commits {
-		release := releaseOf(&commits[i], components)
+	for i := range releases {
+		release := releases[i]
 		if len(components) > 0 {
-			images := imagesFromPackages(packages, repository, components, release.CommitSHA)
+			strict := isSubpathProject(p) || (p != nil && p.Spec.Repository != nil && strings.TrimSpace(p.Spec.Repository.PackagePrefix) != "")
+			images := imagesFromPackagesWithPrefix(packages, repository, packagePrefixFor(p), strict, components, release.CommitSHA)
 			release.Components, release.Missing = releaseComponents(components, images)
 			release.Deployable = len(release.Missing) == 0
 			if release.Deployable {
-				release.ReleaseID = ReleaseID(repository, release.CommitSHA, release.Components)
+				release.ReleaseID = ReleaseIDForProject(repository, p.Name, projectPathOf(p), release.CommitSHA, release.Components)
 			}
 			release.Live = release.Deployable && runsInProduction(p, release.Components)
 		}
@@ -686,12 +769,24 @@ func projectReleases(ctx context.Context, reader client.Reader, p *appsv1alpha1.
 	return resp, nil
 }
 
+func safeCommitURL(raw string) string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return ""
+	}
+	u, err := url.Parse(raw)
+	if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" {
+		return ""
+	}
+	return raw
+}
+
 func releaseOf(commit *unstructured.Unstructured, components []buildComponent) Release {
-	release := Release{Name: commit.GetName(), Phase: buildrun.CommitPhase(commit), CommitSHA: buildrun.CommitSHA(commit)}
+	release := Release{Name: commit.GetName(), Phase: buildrun.CommitPhase(commit), CommitSHA: strings.ToLower(strings.TrimSpace(buildrun.CommitSHA(commit)))}
 	release.Branch, _, _ = unstructured.NestedString(commit.Object, "status", "branch")
 	release.CommitURL, _, _ = unstructured.NestedString(commit.Object, "status", "commitURL")
 	release.Message, _, _ = unstructured.NestedString(commit.Object, "spec", "message")
-	release.Branch, release.CommitURL, release.Message = strings.TrimSpace(release.Branch), strings.TrimSpace(release.CommitURL), strings.TrimSpace(release.Message)
+	release.Branch, release.CommitURL, release.Message = strings.TrimSpace(release.Branch), safeCommitURL(release.CommitURL), strings.TrimSpace(release.Message)
 	if created := commit.GetCreationTimestamp().Time; !created.IsZero() {
 		created = created.UTC()
 		release.CreatedAt = &created
@@ -723,6 +818,8 @@ func runsInProduction(p *appsv1alpha1.Project, components []BuildComponent) bool
 
 type releaseEvidence struct {
 	RepositoryRef string                     `json:"repositoryRef"`
+	Project       string                     `json:"project,omitempty"`
+	Path          string                     `json:"path,omitempty"`
 	CommitSHA     string                     `json:"commitSHA"`
 	Components    []releaseEvidenceComponent `json:"components"`
 }
@@ -734,11 +831,17 @@ type releaseEvidenceComponent struct {
 	Digest     string `json:"digest"`
 }
 
-// ReleaseID is the content identity of a complete release: repository,
-// commit and every component's image and digest, so a tag moved after
-// releases was read does not keep the identity.
+// ReleaseID is the content identity of a complete root-project release:
+// repository, commit and every component's image and digest.
 func ReleaseID(repository, commit string, components []BuildComponent) string {
-	repository, commit = strings.TrimSpace(repository), strings.TrimSpace(commit)
+	return ReleaseIDForProject(repository, "", ".", commit, components)
+}
+
+// ReleaseIDForProject is the content identity of a complete release, including
+// project and path identity when projectPath is a subdirectory ("." omits them
+// for backward compatibility with existing root-project release IDs).
+func ReleaseIDForProject(repository, projectName, projectPath, commit string, components []BuildComponent) string {
+	repository, commit = strings.TrimSpace(repository), strings.ToLower(strings.TrimSpace(commit))
 	if repository == "" || !isFullCommitSHA(commit) || len(components) == 0 {
 		return ""
 	}
@@ -761,7 +864,16 @@ func ReleaseID(repository, commit string, components []BuildComponent) string {
 		}
 		return evidence[i].Image < evidence[j].Image
 	})
-	raw, err := json.Marshal(releaseEvidence{RepositoryRef: repository, CommitSHA: commit, Components: evidence})
+	normPath, err := workspace.NormalizeRepoPath(projectPath)
+	if err != nil || normPath == "" {
+		normPath = "."
+	}
+	ev := releaseEvidence{RepositoryRef: repository, CommitSHA: commit, Components: evidence}
+	if normPath != "." {
+		ev.Project = strings.TrimSpace(projectName)
+		ev.Path = normPath
+	}
+	raw, err := json.Marshal(ev)
 	if err != nil {
 		return ""
 	}
@@ -769,9 +881,53 @@ func ReleaseID(repository, commit string, components []BuildComponent) string {
 	return "sha256:" + hex.EncodeToString(sum[:])
 }
 
-// commitForSHA is the project's Succeeded RepositoryCommit of sha, searched
-// over the whole history.
-func commitForSHA(ctx context.Context, reader client.Reader, repository, sha string) (*unstructured.Unstructured, error) {
+// commitForSHAWithHistory verifies sha is a successful commit for p's closure,
+// preferring git-backed HistoryReader when available and falling back to
+// RepositoryCommit CRs only when git history is unavailable or unborn.
+func commitForSHAWithHistory(ctx context.Context, reader client.Reader, cluster string, history workspace.HistoryReader, p *appsv1alpha1.Project, sha string) error {
+	repository := repositoryRef(p)
+	sha = strings.ToLower(strings.TrimSpace(sha))
+	switch {
+	case repository == "":
+		return &validationError{"project has no Code repository"}
+	case sha == "":
+		return &validationError{"commitSHA is required"}
+	case !isFullCommitSHA(sha):
+		return &validationError{"commitSHA must be a full 40- or 64-character hexadecimal Git object ID"}
+	}
+	closure := projectClosureOf(p)
+	if history != nil {
+		if swScope, sw, ok := sourceWorkspaceScope(ctx, reader, cluster, p); ok {
+			if ref := publishedHistoryRef(sw); ref != "" {
+				gitCommits, err := history.Log(ctx, swScope, workspace.LogOptions{
+					Ref:          ref,
+					ClosurePaths: closurePatterns(closure),
+					Limit:        200,
+				})
+				if err == nil && len(gitCommits) > 0 {
+					for _, gc := range gitCommits {
+						if strings.EqualFold(strings.TrimSpace(gc.SHA), sha) {
+							return nil
+						}
+					}
+					if len(gitCommits) < 200 {
+						// Check if sha exists in the local object DB; if absent (shallow --depth=50),
+						// fall through to RepositoryCommit verification.
+						if _, listErr := history.ListTreeAtCommit(ctx, swScope, sha, "."); listErr == nil {
+							return &validationError{fmt.Sprintf("commit %q is not a successful commit for this project's repository", sha)}
+						}
+					}
+				}
+			}
+		}
+	}
+	_, err := commitForSHA(ctx, reader, repository, projectBranch(p), closure, sha)
+	return err
+}
+
+// commitForSHA is the project's Succeeded RepositoryCommit of sha touching
+// closure on branch, searched over the whole history.
+func commitForSHA(ctx context.Context, reader client.Reader, repository, branch string, closure workspace.ClosureSpec, sha string) (*unstructured.Unstructured, error) {
 	switch {
 	case strings.TrimSpace(repository) == "":
 		return nil, &validationError{"project has no Code repository"}
@@ -780,12 +936,12 @@ func commitForSHA(ctx context.Context, reader client.Reader, repository, sha str
 	case !isFullCommitSHA(sha):
 		return nil, &validationError{"commitSHA must be a full 40- or 64-character hexadecimal Git object ID"}
 	}
-	commits, err := buildrun.ListCommits(ctx, reader, repository)
+	commits, err := buildrun.ListCommitsForClosure(ctx, reader, repository, branch, closure)
 	if err != nil {
 		return nil, err
 	}
 	for i := range commits {
-		if buildrun.CommitPhase(&commits[i]) == "Succeeded" && buildrun.CommitSHA(&commits[i]) == sha {
+		if buildrun.CommitPhase(&commits[i]) == "Succeeded" && strings.EqualFold(buildrun.CommitSHA(&commits[i]), sha) {
 			return &commits[i], nil
 		}
 	}
@@ -835,7 +991,18 @@ func (s *server) resolveEmbedSpec(ctx context.Context, call verbs.Call, p *appsv
 	return spec, nil
 }
 
+// embedManifestPath returns "<path>/railgrid-embed.json" for subpath
+// Projects, or "railgrid-embed.json" for root Projects.
+func embedManifestPath(p *appsv1alpha1.Project) string {
+	sub := projectPathOf(p)
+	if sub == "." {
+		return embedmanifest.FileName
+	}
+	return path.Join(sub, embedmanifest.FileName)
+}
+
 func (s *server) readEmbedManifest(ctx context.Context, call verbs.Call, p *appsv1alpha1.Project, commitSHA string, commitSelected bool) (manifestReadResult, error) {
+	manifestPath := embedManifestPath(p)
 	if s.opts.ReadManifest != nil {
 		raw, found, err := s.opts.ReadManifest(ctx, call, p, commitSHA, commitSelected)
 		return manifestReadResult{raw: raw, found: found}, err
@@ -844,8 +1011,8 @@ func (s *server) readEmbedManifest(ctx context.Context, call verbs.Call, p *apps
 		return checkoutManifest(ctx, call, p, commitSHA)
 	}
 	if s.opts.Files != nil {
-		scope := workspace.Scope{Cluster: call.Cluster, ProjectName: p.Name, ProjectUID: string(p.UID)}
-		raw, err := s.opts.Files.ReadFileBytes(ctx, scope, embedmanifest.FileName, embedmanifest.MaxBytes+1)
+		scope := bindings.ResolveProjectScope(ctx, call.Workspace.Client, call.Cluster, p)
+		raw, err := s.opts.Files.ReadFileBytes(ctx, scope, manifestPath, embedmanifest.MaxBytes+1)
 		switch {
 		case err == nil:
 			return manifestReadResult{raw: raw, found: true}, nil
@@ -856,7 +1023,7 @@ func (s *server) readEmbedManifest(ctx context.Context, call verbs.Call, p *apps
 			if errors.As(err, &tooLarge) {
 				return manifestReadResult{}, &validationError{fmt.Sprintf("invalid %s: manifest exceeds %d bytes", embedmanifest.FileName, embedmanifest.MaxBytes)}
 			}
-			return manifestReadResult{}, fmt.Errorf("reading %s from workspace: %w", embedmanifest.FileName, err)
+			return manifestReadResult{}, fmt.Errorf("reading %s from workspace: %w", manifestPath, err)
 		}
 	}
 	return manifestReadResult{}, nil
@@ -867,7 +1034,8 @@ func checkoutManifest(ctx context.Context, call verbs.Call, p *appsv1alpha1.Proj
 	if repoRef == "" || call.Workspace.Config == nil || strings.TrimSpace(commitSHA) == "" {
 		return manifestReadResult{}, nil
 	}
-	logger := klog.FromContext(ctx).WithValues("cluster", call.Cluster, "project", p.Name, "repository", repoRef, "commit", commitSHA)
+	manifestPath := embedManifestPath(p)
+	logger := klog.FromContext(ctx).WithValues("cluster", call.Cluster, "project", p.Name, "repository", repoRef, "commit", commitSHA, "path", manifestPath)
 	repo := &unstructured.Unstructured{}
 	repo.SetGroupVersionKind(codev1alpha1.SchemeGroupVersion.WithKind("Repository"))
 	if err := call.Workspace.Client.Get(ctx, client.ObjectKey{Name: repoRef}, repo); err != nil {
@@ -886,14 +1054,14 @@ func checkoutManifest(ctx context.Context, call verbs.Call, p *appsv1alpha1.Proj
 		RepositoryRef: repoRef,
 		RepositoryUID: repoUID,
 		Ref:           commitSHA,
-		Paths:         []string{embedmanifest.FileName},
+		Paths:         []string{manifestPath},
 	})
 	if err != nil {
 		logger.Error(err, "failed to checkout embed manifest; preserving existing Spec.Embed")
 		return manifestReadResult{preserveExisting: true}, nil
 	}
 	for _, f := range out.Files {
-		if f.Path != embedmanifest.FileName {
+		if f.Path != manifestPath {
 			continue
 		}
 		data, err := codecommit.DecodeContent(f.Content, f.Encoding)
@@ -906,7 +1074,7 @@ func checkoutManifest(ctx context.Context, call verbs.Call, p *appsv1alpha1.Proj
 		return manifestReadResult{raw: data, found: true}, nil
 	}
 	for _, entry := range out.Skipped {
-		if strings.HasPrefix(entry, embedmanifest.FileName+" ") {
+		if strings.HasPrefix(entry, manifestPath+" ") {
 			if strings.Contains(entry, "(file too large)") {
 				return manifestReadResult{}, &validationError{fmt.Sprintf("invalid %s: manifest exceeds %d bytes", embedmanifest.FileName, embedmanifest.MaxBytes)}
 			}

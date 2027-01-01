@@ -189,6 +189,9 @@ func extractProjectSignal(rawName string, args any, result any) (toolProjectSign
 	parsedResult := decodeToolObject(result)
 
 	if shortName == "create_project" {
+		if isProjectToolResultError(result, parsedResult) {
+			return toolProjectSignal{}, false
+		}
 		project := projectNameFromMap(parsedResult)
 		if project == "" {
 			project = projectNameFromMap(parsedArgs)
@@ -200,6 +203,9 @@ func extractProjectSignal(rawName string, args any, result any) (toolProjectSign
 	}
 
 	if appsMutatingTools[shortName] {
+		if isProjectToolResultError(result, parsedResult) {
+			return toolProjectSignal{}, false
+		}
 		project := projectNameFromMap(parsedArgs)
 		if project == "" {
 			project = projectNameFromMap(parsedResult)
@@ -211,6 +217,77 @@ func extractProjectSignal(rawName string, args any, result any) (toolProjectSign
 	}
 
 	return toolProjectSignal{}, false
+}
+
+func isProjectConflictCode(code string) bool {
+	switch strings.TrimSpace(code) {
+	case "OwnedBySiblingProject", "OutsideProjectClosure":
+		return true
+	default:
+		return false
+	}
+}
+
+func isProjectToolResultErrorText(raw string) bool {
+	return strings.TrimSpace(raw) != ""
+}
+
+func extractMCPText(raw any) string {
+	s, ok := raw.(string)
+	if !ok {
+		return ""
+	}
+	trimmed := strings.TrimSpace(s)
+	if !strings.HasPrefix(trimmed, "[") {
+		return trimmed
+	}
+	var entries []map[string]any
+	if err := json.Unmarshal([]byte(trimmed), &entries); err != nil {
+		return trimmed
+	}
+	var parts []string
+	for _, entry := range entries {
+		if text, ok := entry["text"].(string); ok && strings.TrimSpace(text) != "" {
+			parts = append(parts, text)
+		}
+	}
+	return strings.Join(parts, "\n")
+}
+
+func isProjectToolResultError(raw any, obj map[string]any) bool {
+	if obj == nil {
+		return isProjectToolResultErrorText(extractMCPText(raw))
+	}
+	if isErr, ok := obj["isError"].(bool); ok && isErr {
+		return true
+	}
+	if errVal, ok := obj["error"]; ok && errVal != nil {
+		switch v := errVal.(type) {
+		case bool:
+			if v {
+				return true
+			}
+		case string:
+			if strings.TrimSpace(v) != "" {
+				return true
+			}
+		case map[string]any:
+			return true
+		}
+	}
+	if conflict, ok := obj["conflict"].(map[string]any); ok {
+		if code, _ := conflict["code"].(string); isProjectConflictCode(code) {
+			return true
+		}
+	}
+	if details, ok := obj["details"].(map[string]any); ok {
+		if conflict, ok := details["conflict"].(map[string]any); ok {
+			if code, _ := conflict["code"].(string); isProjectConflictCode(code) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func extractProjectSignalFromItem(item assistant.Item) (toolProjectSignal, bool) {

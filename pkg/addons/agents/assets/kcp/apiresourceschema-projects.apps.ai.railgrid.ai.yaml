@@ -1,7 +1,7 @@
 apiVersion: apis.kcp.io/v1alpha1
 kind: APIResourceSchema
 metadata:
-  name: v261218-d406626cc.projects.apps.ai.railgrid.ai
+  name: v261231-ebdc12ef7.projects.apps.ai.railgrid.ai
 spec:
   group: apps.ai.railgrid.ai
   names:
@@ -75,6 +75,33 @@ spec:
               description: Description is a short project summary.
               maxLength: 2048
               type: string
+            development:
+              description: |-
+                Development holds optional per-project development command overrides
+                layered on top of the Template defaults. devImage remains strictly
+                Template-owned and cannot be overridden here.
+              properties:
+                installCommand:
+                  description: |-
+                    InstallCommand optionally overrides the dependency-install command run
+                    inside the development sandbox (typically at workspace root).
+                  maxLength: 1024
+                  type: string
+                startCommand:
+                  description: StartCommand optionally overrides the supervised app
+                    start command.
+                  maxLength: 1024
+                  type: string
+                watchPaths:
+                  description: |-
+                    WatchPaths lists additional repo-relative paths/globs that trigger
+                    reload/resync inside the development sandbox.
+                  items:
+                    maxLength: 1024
+                    type: string
+                  maxItems: 128
+                  type: array
+              type: object
             displayName:
               description: DisplayName is the human-readable project title.
               maxLength: 128
@@ -395,19 +422,71 @@ spec:
                     project (an import). The reconciler creates the Repository only for a
                     binding that is not adopted, and never deletes an adopted one.
                   type: boolean
+                baseBranch:
+                  description: BaseBranch is the PR target branch when PublishMode
+                    is "pullRequest".
+                  maxLength: 255
+                  type: string
+                branch:
+                  description: |-
+                    Branch is the tracked branch of RepositoryRef. Empty defaults to the
+                    Repository's default branch.
+                  maxLength: 255
+                  type: string
                 connectionRef:
                   description: ConnectionRef names the code Connection the Repository
                     is created with.
                   maxLength: 253
                   type: string
+                includePaths:
+                  description: |-
+                    IncludePaths lists shared repo-relative paths/globs (such as
+                    pnpm-workspace.yaml, package.json, pnpm-lock.yaml, packages/ui/**,
+                    go.mod, pkg/**) included in this Project's closure alongside Path.
+                    Overlapping IncludePaths across sibling Projects are allowed.
+                  items:
+                    maxLength: 1024
+                    type: string
+                  maxItems: 128
+                  type: array
                 name:
                   description: Name is the repository's name on the git host.
                   maxLength: 253
+                  type: string
+                packagePrefix:
+                  description: |-
+                    PackagePrefix overrides the GHCR package prefix matched for this
+                    Project's releases (default "<repo>/<component>" when Path is ".", or
+                    "<repo>/<project>/<component>" otherwise).
+                  maxLength: 253
+                  pattern: ^[a-z0-9]+([._/-][a-z0-9]+)*$
+                  type: string
+                path:
+                  description: |-
+                    Path is the normalized repo-relative root owned by this Project. Empty
+                    defaults to "." (whole repository). Projects sharing (repositoryRef,
+                    branch) must have non-overlapping paths.
+                  maxLength: 1024
+                  type: string
+                publishMode:
+                  description: |-
+                    PublishMode selects how this Project's SourceWorkspace publishes
+                    changes ("direct" default or "pullRequest").
+                  enum:
+                  - direct
+                  - pullRequest
                   type: string
                 repositoryRef:
                   description: RepositoryRef names the Repository in the same workspace.
                   maxLength: 253
                   minLength: 1
+                  type: string
+                workflowFile:
+                  description: |-
+                    WorkflowFile is the repo-relative GitHub Actions workflow path
+                    (default ".github/workflows/build.yaml" when Path is ".", or
+                    ".github/workflows/build-<project>.yaml" otherwise).
+                  maxLength: 253
                   type: string
               required:
               - repositoryRef
@@ -441,6 +520,13 @@ spec:
                       type: string
                   type: object
               type: object
+            sourceWorkspaceRef:
+              description: |-
+                SourceWorkspaceRef names the SourceWorkspace backing this Project's
+                working copy. Populated automatically by the Project controller from
+                spec.repository (or an unattached SourceWorkspace when repo-less).
+              maxLength: 253
+              type: string
             template:
               description: |-
                 Template names the infrastructure Template whose Instance is the
@@ -666,6 +752,12 @@ spec:
                 lastSyncTime:
                   description: LastSyncTime is when a sync last ended, either way.
                   format: date-time
+                  type: string
+                observedSpecDigest:
+                  description: |-
+                    ObservedSpecDigest is the digest of the last development/repository spec
+                    configuration synced to the sandbox.
+                  maxLength: 64
                   type: string
                 observedSyncRequest:
                   description: |-
@@ -998,7 +1090,7 @@ spec:
                             items:
                               maxLength: 1024
                               type: string
-                            maxItems: 1024
+                            maxItems: 5000
                             type: array
                           runID:
                             maxLength: 253
@@ -1013,7 +1105,7 @@ spec:
                         - runID
                         - threadID
                         type: object
-                      maxItems: 1024
+                      maxItems: 5000
                       type: array
                       x-kubernetes-list-type: atomic
                     blockedAt:
@@ -1063,7 +1155,7 @@ spec:
                       items:
                         maxLength: 1024
                         type: string
-                      maxItems: 1024
+                      maxItems: 5000
                       type: array
                       x-kubernetes-list-type: atomic
                     repositoryRef:
@@ -1115,7 +1207,7 @@ spec:
                       items:
                         maxLength: 1024
                         type: string
-                      maxItems: 1024
+                      maxItems: 5000
                       type: array
                       x-kubernetes-list-type: atomic
                     recordedAt:
@@ -1154,7 +1246,7 @@ spec:
                     - path
                     - sourceRevision
                     type: object
-                  maxItems: 1024
+                  maxItems: 5000
                   type: array
                   x-kubernetes-list-map-keys:
                   - path
@@ -1196,7 +1288,7 @@ spec:
                     required:
                     - path
                     type: object
-                  maxItems: 1024
+                  maxItems: 5000
                   type: array
                   x-kubernetes-list-map-keys:
                   - path
@@ -1218,7 +1310,7 @@ spec:
                   items:
                     maxLength: 1024
                     type: string
-                  maxItems: 1024
+                  maxItems: 5000
                   type: array
                   x-kubernetes-list-type: atomic
               type: object

@@ -318,6 +318,24 @@ func TestHandlerExecPollAndCancelDispatch(t *testing.T) {
 	}
 }
 
+func TestResolveExecWorkdirPreservesEmptyForAppDirDefault(t *testing.T) {
+	got, err := resolveExecWorkdir("", "/workspace")
+	if err != nil || got != "" {
+		t.Fatalf("resolveExecWorkdir(\"\", \"/workspace\") = (%q, %v), want (\"\", nil)", got, err)
+	}
+	got, err = resolveExecWorkdir(".", "/workspace")
+	if err != nil || got != "." {
+		t.Fatalf("resolveExecWorkdir(\".\", \"/workspace\") = (%q, %v), want (\".\", nil)", got, err)
+	}
+	got, err = resolveExecWorkdir("packages/ui", "/workspace")
+	if err != nil || got != "packages/ui" {
+		t.Fatalf("resolveExecWorkdir(\"packages/ui\", \"/workspace\") = (%q, %v), want (\"packages/ui\", nil)", got, err)
+	}
+	if _, err := resolveExecWorkdir("../escape", "/workspace"); err == nil {
+		t.Fatal("expected escaping workdir error")
+	}
+}
+
 func TestHandlerExecReturnsTypedSynchronousInvalidWorkdir(t *testing.T) {
 	for _, workdir := range []string{"../escape", "bad\x00path", strings.Repeat("x", execMaxWorkdirBytes+1)} {
 		t.Run(workdir, func(t *testing.T) {

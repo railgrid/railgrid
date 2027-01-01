@@ -20,6 +20,7 @@ export interface CodeConnectionSummary {
 export interface CodeRepositoryObject {
   metadata?: { name?: string; labels?: Record<string, string>; deletionTimestamp?: string }
   spec?: { connectionRef?: string; owner?: string; name?: string }
+  status?: { htmlURL?: string }
 }
 
 export interface CodeRepositoryManifest {
@@ -37,8 +38,9 @@ export interface RegisterExistingCodeRepositoryTransport {
   createRepository: (manifest: CodeRepositoryManifest) => Promise<CodeRepositoryObject>
 }
 
-export const PROJECT_CLAIM_LABEL = 'apps.ai.railgrid.ai/project'
 export const EXISTING_ONLY_REPO_ANNOTATION = 'code.railgrid.ai/existing-only'
+// Retained for dev add-on diagnostics and legacy compatibility; registerExistingCodeRepository allows N:1 sharing.
+export const PROJECT_CLAIM_LABEL = 'apps.ai.railgrid.ai/project'
 
 /** Normalize and sort code.railgrid.ai Connection objects (ready first, then alphabetical). */
 export function normalizeCodeConnections(items: readonly CodeConnectionObject[]): CodeConnectionSummary[] {
@@ -77,21 +79,36 @@ export function pickRepositoryResourceName(
   return resourceName
 }
 
+function normalizeRepoHTMLURL(raw?: string): string {
+  return (raw ?? '')
+    .trim()
+    .toLowerCase()
+    .replace(/[?#].*$/, '')
+    .replace(/\/+$/, '')
+    .replace(/\.git$/i, '')
+}
+
 /**
- * Reuse an existing unclaimed Repository CR matching (connectionRef, owner, repo),
- * or register a new existing-only Repository CR with a collision-safe resource name.
+ * Reuse an existing Repository CR matching (connectionRef, owner, repo) across
+ * Projects (N:1 monorepo sharing), or register a new existing-only Repository CR
+ * with a collision-safe resource name.
  */
 export async function registerExistingCodeRepository(
   transport: RegisterExistingCodeRepositoryTransport,
-  input: { connectionRef: string; owner: string; repo: string },
+  input: { connectionRef: string; owner: string; repo: string; connectionOwner?: string },
   opts?: { randomSuffix?: () => string },
 ): Promise<{ ref: string; name: string }> {
   const connectionRef = input.connectionRef.trim()
   const owner = input.owner.trim()
   const repo = input.repo.trim()
+  const connectionOwner = input.connectionOwner?.trim() || ''
   if (!connectionRef || !owner || !repo) {
     throw new Error('GitHub connection, owner, and repository name are required.')
   }
+
+  const ownerLower = owner.toLowerCase()
+  const repoLower = repo.toLowerCase()
+  const expectedPathSuffix = `/${ownerLower}/${repoLower}`
 
   const existingNames = new Set<string>()
   try {
@@ -100,13 +117,15 @@ export async function registerExistingCodeRepository(
       const itemName = item.metadata?.name?.trim()
       if (itemName) existingNames.add(itemName)
       if (item.metadata?.deletionTimestamp || !itemName) continue
-      const claimed = Boolean(item.metadata?.labels?.[PROJECT_CLAIM_LABEL]?.trim())
-      if (
-        !claimed
-        && item.spec?.connectionRef === connectionRef
-        && (item.spec?.owner ?? '').toLowerCase() === owner.toLowerCase()
-        && (item.spec?.name ?? '').toLowerCase() === repo.toLowerCase()
-      ) {
+      if (item.spec?.connectionRef !== connectionRef) continue
+      const specNameLower = (item.spec?.name ?? '').trim().toLowerCase()
+      if (specNameLower !== repoLower) continue
+      const specOwnerLower = (item.spec?.owner ?? '').trim().toLowerCase()
+      const htmlURL = normalizeRepoHTMLURL(item.status?.htmlURL)
+      const ownerMatches = specOwnerLower === ownerLower
+        || (Boolean(htmlURL) && htmlURL.endsWith(expectedPathSuffix))
+        || (!specOwnerLower && !htmlURL && Boolean(connectionOwner) && connectionOwner.toLowerCase() === ownerLower)
+      if (ownerMatches) {
         return { ref: itemName, name: repo }
       }
     }

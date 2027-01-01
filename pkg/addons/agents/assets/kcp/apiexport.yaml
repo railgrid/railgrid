@@ -256,15 +256,39 @@ spec:
   - group: code.railgrid.ai
     resource: repositories/commit
     verbs:
-    - '*'
+    - create
   - group: code.railgrid.ai
     resource: repositories/stage-commit-bundle
     verbs:
-    - '*'
+    - create
   - group: code.railgrid.ai
     resource: repositories/checkout
     verbs:
-    - '*'
+    - create
+  - group: code.railgrid.ai
+    resource: repositories/mint-clone-token
+    verbs:
+    - create
+  - group: code.railgrid.ai
+    resource: repositories/branch-head
+    verbs:
+    - create
+  - group: code.railgrid.ai
+    resource: repositories/stage-snapshot
+    verbs:
+    - create
+  - group: code.railgrid.ai
+    resource: repositories/publish-snapshot
+    verbs:
+    - create
+  - group: code.railgrid.ai
+    resource: repositories/create-pull-request
+    verbs:
+    - create
+  - group: code.railgrid.ai
+    resource: repositories/find-pull-request
+    verbs:
+    - create
   - group: code.railgrid.ai
     resource: connections/mint-registry-token
     verbs:
@@ -735,10 +759,15 @@ spec:
           kind: EndpointSlice
           name: agents
   # Folded Project / Studio module (apps.ai.railgrid.ai/v1alpha1): stored kinds
-  # projects & studios, workspace mcp endpoint, and non-assistant project verbs.
+  # projects, sourceworkspaces & studios, workspace mcp endpoint, and non-assistant project verbs.
   - group: apps.ai.railgrid.ai
     name: projects
-    schema: v261218-d406626cc.projects.apps.ai.railgrid.ai
+    schema: v261231-ebdc12ef7.projects.apps.ai.railgrid.ai
+    storage:
+      crd: {}
+  - group: apps.ai.railgrid.ai
+    name: sourceworkspaces
+    schema: v261231-ebdc12ef7.sourceworkspaces.apps.ai.railgrid.ai
     storage:
       crd: {}
   - group: apps.ai.railgrid.ai
@@ -929,6 +958,15 @@ spec:
   - group: apps.ai.railgrid.ai
     name: studios/import-repositories
     schema: v261205-7f985ee35.import-repositories.apps.ai.railgrid.ai
+    storage:
+      virtual:
+        reference:
+          apiGroup: agents.ai.railgrid.ai
+          kind: EndpointSlice
+          name: agents
+  - group: apps.ai.railgrid.ai
+    name: studios/discover-monorepo
+    schema: v261231-3061de88c.discover-monorepo.apps.ai.railgrid.ai
     storage:
       virtual:
         reference:

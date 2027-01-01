@@ -264,3 +264,23 @@ func TestClassifyPushFailureDistinguishesForbiddenRejectedAndLeaseRaces(t *testi
 		t.Fatalf("token not scrubbed: %q", scrubbed)
 	}
 }
+
+func TestVerifySnapshotRootCommitForUnbornBranch(t *testing.T) {
+	source := t.TempDir()
+	snapshotCommand(t, source, "", "init", "--bare", ".")
+	tree := snapshotCommand(t, source, "", "mktree")
+	rootCommit := snapshotCommand(t, source, "Implementation snapshot\n", "commit-tree", tree)
+	snapshotCommand(t, source, "", "update-ref", "refs/heads/runner-result", rootCommit)
+	bundlePath := filepath.Join(source, "root.bundle")
+	snapshotCommand(t, source, "", "bundle", "create", "--version=2", bundlePath, "refs/heads/runner-result")
+	bundle, err := os.ReadFile(bundlePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dest := t.TempDir()
+	snapshotCommand(t, dest, "", "init", "--bare", ".")
+	input := backend.Snapshot{BaseCommit: "", Commit: rootCommit, Tree: tree, Bundle: bundle}
+	if err := (&snapshotGit{dir: dest}).verify(context.Background(), input); err != nil {
+		t.Fatalf("expected root commit bundle to verify for unborn branch (P0 #7): %v", err)
+	}
+}

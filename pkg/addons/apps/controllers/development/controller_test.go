@@ -34,6 +34,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 	"sigs.k8s.io/controller-runtime/pkg/cluster"
+	"sigs.k8s.io/controller-runtime/pkg/event"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 	"sigs.k8s.io/multicluster-runtime/pkg/multicluster"
 	mcreconcile "sigs.k8s.io/multicluster-runtime/pkg/reconcile"
@@ -251,11 +252,11 @@ func TestReconcileKeepsOffsetsAndRefusals(t *testing.T) {
 		Components: []appsv1alpha1.ProjectDevelopmentComponentStatus{{Name: "web", RevisionOffset: 4}}}
 	w, s, r := setup(t, p, template(), instance("inst-1"))
 	s.err = devsandbox.ErrRevisionChanged
-	if _, err := w.reconcile(t, r); err != nil {
-		t.Fatal(err)
+	if _, err := w.reconcile(t, r); !errors.Is(err, devsandbox.ErrRevisionChanged) {
+		t.Fatalf("expected ErrRevisionChanged for backoff retry, got %v", err)
 	}
-	if dev := w.project(t).Status.Development; dev.InstanceUID != "inst-1" || len(dev.Components) != 1 || dev.Components[0].RevisionOffset != 4 {
-		t.Fatalf("an early failure reset status.development: %+v", dev)
+	if dev := w.project(t).Status.Development; dev.InstanceUID != "inst-1" || len(dev.Components) != 1 || dev.Components[0].RevisionOffset != 4 || dev.LastSyncError != "" {
+		t.Fatalf("an early ErrRevisionChanged failure mutated status.development: %+v", dev)
 	}
 
 	s.err = fmt.Errorf("component web: %w", devsandbox.ErrRefused)
@@ -312,5 +313,295 @@ func TestReconcileTellsNoSandboxFromAFailedRead(t *testing.T) {
 	r.clusters = failing
 	if _, err := failing.reconcile(t, r); err == nil {
 		t.Error("a failed read was not retried")
+	}
+}
+
+func TestSourceWorkspaceFanOutAndRevisionAdvance(t *testing.T) {
+	web := newProject(t, 2)
+	web.Name = "web"
+	web.UID = "uid-web"
+	web.Spec.SourceWorkspaceRef = "sws-mono-main"
+	web.Spec.Repository = &appsv1alpha1.ProjectRepositoryBinding{
+		RepositoryRef: "mono",
+		Branch:        "main",
+		Path:          "apps/web",
+		IncludePaths:  []string{"packages/ui/**"},
+	}
+
+	admin := newProject(t, 2)
+	admin.Name = "admin"
+	admin.UID = "uid-admin"
+	admin.Spec.SourceWorkspaceRef = "sws-mono-main"
+	admin.Spec.Repository = &appsv1alpha1.ProjectRepositoryBinding{
+		RepositoryRef: "mono",
+		Branch:        "main",
+		Path:          "apps/admin",
+		IncludePaths:  []string{"packages/ui/**"},
+	}
+
+	api := newProject(t, 2)
+	api.Name = "api"
+	api.UID = "uid-api"
+	api.Spec.SourceWorkspaceRef = "sws-mono-main"
+	api.Spec.Repository = &appsv1alpha1.ProjectRepositoryBinding{
+		RepositoryRef: "mono",
+		Branch:        "main",
+		Path:          "apps/api",
+	}
+
+	web.Status.Development = &appsv1alpha1.ProjectDevelopmentStatus{Instance: "shop-dev", InstanceUID: "inst-1", SyncedRevision: 4}
+	admin.Status.Development = &appsv1alpha1.ProjectDevelopmentStatus{Instance: "admin-dev", InstanceUID: "inst-2", SyncedRevision: 4}
+	api.Status.Development = &appsv1alpha1.ProjectDevelopmentStatus{Instance: "api-dev", InstanceUID: "inst-3", SyncedRevision: 4}
+
+	sw := &appsv1alpha1.SourceWorkspace{
+		ObjectMeta: metav1.ObjectMeta{Name: "sws-mono-main", UID: "sws-uid-1"},
+		Spec:       appsv1alpha1.SourceWorkspaceSpec{RepositoryRef: "mono", Branch: "main"},
+		Status: appsv1alpha1.SourceWorkspaceStatus{
+			SourceRevision:   5,
+			AttachedProjects: []string{"web", "admin", "api"},
+			LastChangedPaths: []string{"packages/ui/src/Button.tsx"},
+		},
+	}
+
+	w, _, _ := setup(t, web, admin, api, sw, template(), instance("inst-1"))
+	reqs := projectsAffectedBySourceWorkspace(t.Context(), w.client, sw)
+	var got []string
+	for _, r := range reqs {
+		got = append(got, r.Name)
+	}
+	if len(got) != 2 || (got[0] != "web" && got[1] != "web") || (got[0] != "admin" && got[1] != "admin") {
+		t.Fatalf("shared includePath fan-out got %v, want [web admin]", got)
+	}
+
+	// Root lockfile affects ALL attached projects (including api).
+	sw.Status.LastChangedPaths = []string{"pnpm-lock.yaml"}
+	reqs = projectsAffectedBySourceWorkspace(t.Context(), w.client, sw)
+	if len(reqs) != 3 {
+		t.Fatalf("root lockfile fan-out got %d projects, want 3", len(reqs))
+	}
+
+	// Subpath-only edit in apps/web affects only web.
+	sw.Status.LastChangedPaths = []string{"apps/web/src/App.tsx"}
+	reqs = projectsAffectedBySourceWorkspace(t.Context(), w.client, sw)
+	if len(reqs) != 1 || reqs[0].Name != "web" {
+		t.Fatalf("apps/web fan-out got %+v, want [web]", reqs)
+	}
+
+	// Reconcile picks up SourceWorkspace.Status.SourceRevision even when
+	// Project.Status.Workspace.SourceRevision is unchanged.
+	web.Status.Development = &appsv1alpha1.ProjectDevelopmentStatus{Instance: "shop-dev", InstanceUID: "inst-1", SyncedRevision: 2}
+	w2, s2, r2 := setup(t, web, sw, template(), instance("inst-1"))
+	s2.answer = devsandbox.Synced{Revision: 5, Instance: "shop-dev", InstanceUID: "inst-1"}
+	if _, err := r2.Reconcile(t.Context(), mcreconcile.Request{ClusterName: testCluster, Request: reconcile.Request{NamespacedName: types.NamespacedName{Name: "web"}}}); err != nil {
+		t.Fatal(err)
+	}
+	if s2.calls != 1 {
+		t.Fatalf("expected Reconcile to sync on SourceWorkspace revision advance, got %d calls", s2.calls)
+	}
+	updated := &appsv1alpha1.Project{}
+	if err := w2.client.Get(t.Context(), types.NamespacedName{Name: "web"}, updated); err != nil {
+		t.Fatal(err)
+	}
+	if updated.Status.Development.SyncedRevision != 5 {
+		t.Fatalf("expected SyncedRevision=5, got %d", updated.Status.Development.SyncedRevision)
+	}
+
+	// Skipped revisions (SourceRevision > SyncedRevision+1) bypass LastChangedPaths filtering.
+	sw.Status.SourceRevision = 10
+	sw.Status.LastChangedPaths = []string{"apps/api/main.go"}
+	w3, _, _ := setup(t, updated, admin, api, sw, template(), instance("inst-1"))
+	reqs = projectsAffectedBySourceWorkspace(t.Context(), w3.client, sw)
+	if len(reqs) != 3 {
+		t.Fatalf("expected skipped revisions to bypass LastChangedPaths filter and enqueue all 3 projects, got %d", len(reqs))
+	}
+
+	// When SourceWorkspaceRef is explicitly set to sws-A, stale AttachedProjects on sws-B must not match.
+	webOther := web.DeepCopy()
+	webOther.Spec.SourceWorkspaceRef = "sws-other"
+	if projectMatchesSourceWorkspace(webOther, sw, map[string]bool{"web": true}, nil) {
+		t.Fatal("expected projectMatchesSourceWorkspace to ignore AttachedProjects when SourceWorkspaceRef points elsewhere")
+	}
+
+	// Empty Branch hashes default branch ("main" / repo.status.defaultBranch), not "HEAD".
+	emptyBranchProj := newProject(t, 2)
+	emptyBranchProj.Name = "empty-br"
+	emptyBranchProj.Spec.SourceWorkspaceRef = ""
+	emptyBranchProj.Spec.Repository = &appsv1alpha1.ProjectRepositoryBinding{
+		RepositoryRef: "mono",
+		Branch:        "",
+		Path:          "apps/web",
+	}
+	mainSWName := appsv1alpha1.SourceWorkspaceName("mono", "main")
+	mainSW := &appsv1alpha1.SourceWorkspace{ObjectMeta: metav1.ObjectMeta{Name: mainSWName}, Spec: appsv1alpha1.SourceWorkspaceSpec{RepositoryRef: "mono", Branch: "main"}}
+	headSW := &appsv1alpha1.SourceWorkspace{ObjectMeta: metav1.ObjectMeta{Name: appsv1alpha1.SourceWorkspaceName("mono", "")}, Spec: appsv1alpha1.SourceWorkspaceSpec{RepositoryRef: "mono"}}
+	if !projectMatchesSourceWorkspace(emptyBranchProj, mainSW, nil, nil) {
+		t.Fatalf("expected empty branch project to match default 'main' SourceWorkspace %s", mainSWName)
+	}
+	if projectMatchesSourceWorkspace(emptyBranchProj, headSW, nil, nil) {
+		t.Fatal("empty branch project must not match SourceWorkspace hashed with 'HEAD'")
+	}
+	masterRepo := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "code.railgrid.ai/v1alpha1",
+		"kind":       "Repository",
+		"metadata":   map[string]any{"name": "mono"},
+		"status":     map[string]any{"defaultBranch": "master"},
+	}}
+	masterSW := &appsv1alpha1.SourceWorkspace{ObjectMeta: metav1.ObjectMeta{Name: appsv1alpha1.SourceWorkspaceName("mono", "master")}, Spec: appsv1alpha1.SourceWorkspaceSpec{RepositoryRef: "mono", Branch: "master"}}
+	if !projectMatchesSourceWorkspace(emptyBranchProj, masterSW, nil, masterRepo) {
+		t.Fatal("expected empty branch project to match repo status.defaultBranch 'master' SourceWorkspace")
+	}
+}
+
+func TestReconcileResyncsOnSpecChange(t *testing.T) {
+	p := newProject(t, 3)
+	p.Spec.Development = &appsv1alpha1.ProjectDevelopmentSpec{StartCommand: "npm run dev"}
+	w, s, r := setup(t, p, template(), instance("inst-1"))
+	s.answer = devsandbox.Synced{Instance: "shop-dev", InstanceUID: "inst-1", Revision: 3}
+	if _, err := w.reconcile(t, r); err != nil {
+		t.Fatal(err)
+	}
+	if s.calls != 1 {
+		t.Fatalf("expected 1 initial sync, got %d", s.calls)
+	}
+	// Unchanged spec & revision: no sync.
+	if _, err := w.reconcile(t, r); err != nil {
+		t.Fatal(err)
+	}
+	if s.calls != 1 {
+		t.Fatalf("expected no re-sync on unchanged spec, got %d", s.calls)
+	}
+	// Modify Spec.Development.StartCommand without bumping SourceRevision: must re-sync!
+	cur := w.project(t)
+	cur.Spec.Development.StartCommand = "pnpm --filter web dev"
+	if err := w.client.Update(t.Context(), cur); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.reconcile(t, r); err != nil {
+		t.Fatal(err)
+	}
+	if s.calls != 2 {
+		t.Fatalf("expected re-sync after Spec.Development change, got %d", s.calls)
+	}
+
+	// After a controller restart while RefusedRevision == revision (SyncedRevision == 0),
+	// bumping Generation via a spec fix must unblock the refused revision.
+	refusedProj := newProject(t, 3)
+	refusedProj.Name = "shop"
+	refusedProj.Generation = 2
+	refusedProj.Status.Development = &appsv1alpha1.ProjectDevelopmentStatus{
+		Instance:        "shop-dev",
+		InstanceUID:     "inst-1",
+		SyncedRevision:  0,
+		RefusedRevision: 3,
+	}
+	meta.SetStatusCondition(&refusedProj.Status.Conditions, metav1.Condition{
+		Type:               appsv1alpha1.ProjectConditionDevelopmentSynced,
+		Status:             metav1.ConditionFalse,
+		Reason:             reasonRefused,
+		ObservedGeneration: 1,
+	})
+	w2, s2, r2 := setup(t, refusedProj, template(), instance("inst-1"))
+	s2.answer = devsandbox.Synced{Instance: "shop-dev", InstanceUID: "inst-1", Revision: 3}
+	if _, err := w2.reconcile(t, r2); err != nil {
+		t.Fatal(err)
+	}
+	if s2.calls != 1 {
+		t.Fatalf("expected fresh reconciler to unblock RefusedRevision when ObservedGeneration < Generation, got %d calls", s2.calls)
+	}
+}
+
+func TestDevelopmentSpecDigestIncludesSourceWorkspaceRef(t *testing.T) {
+	p1 := newProject(t, 3)
+	p1.Spec.SourceWorkspaceRef = "sws-alpha"
+	p2 := p1.DeepCopy()
+	p2.Spec.SourceWorkspaceRef = "sws-beta"
+	if developmentSpecDigest(p1) == developmentSpecDigest(p2) {
+		t.Fatal("expected developmentSpecDigest to change when SourceWorkspaceRef changes")
+	}
+
+	sw := &appsv1alpha1.SourceWorkspace{
+		ObjectMeta: metav1.ObjectMeta{Name: "sws-beta", UID: "sws-uid-beta"},
+		Status:     appsv1alpha1.SourceWorkspaceStatus{SourceRevision: 1},
+	}
+	w, s, r := setup(t, p1, sw, template(), instance("inst-1"))
+	s.answer = devsandbox.Synced{Instance: "shop-dev", InstanceUID: "inst-1", Revision: 3}
+	if _, err := w.reconcile(t, r); err != nil {
+		t.Fatal(err)
+	}
+	if s.calls != 1 {
+		t.Fatalf("expected 1 initial sync, got %d", s.calls)
+	}
+	cur := w.project(t)
+	cur.Spec.SourceWorkspaceRef = "sws-beta"
+	if err := w.client.Update(t.Context(), cur); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.reconcile(t, r); err != nil {
+		t.Fatal(err)
+	}
+	if s.calls != 2 {
+		t.Fatalf("expected resync after SourceWorkspaceRef switch to lower revision, got %d calls", s.calls)
+	}
+}
+
+func TestSourceWorkspacePredicateFiltersTimestampTicks(t *testing.T) {
+	pred := sourceWorkspacePredicate()
+	base := &appsv1alpha1.SourceWorkspace{
+		ObjectMeta: metav1.ObjectMeta{Name: "sws-mono", Generation: 1},
+		Status: appsv1alpha1.SourceWorkspaceStatus{
+			SourceRevision:   4,
+			AttachedProjects: []string{"web"},
+			LastChangedPaths: []string{"apps/web/index.ts"},
+		},
+	}
+	tickOnly := base.DeepCopy()
+	now := metav1.Now()
+	tickOnly.Status.LastSyncTime = &now
+	if pred.Update(event.UpdateEvent{ObjectOld: base, ObjectNew: tickOnly}) {
+		t.Fatal("expected timestamp-only SourceWorkspace status tick to be filtered out")
+	}
+
+	revBump := base.DeepCopy()
+	revBump.Status.SourceRevision = 5
+	if !pred.Update(event.UpdateEvent{ObjectOld: base, ObjectNew: revBump}) {
+		t.Fatal("expected SourceRevision advance to pass predicate")
+	}
+
+	attachChange := base.DeepCopy()
+	attachChange.Status.AttachedProjects = []string{"web", "api"}
+	if !pred.Update(event.UpdateEvent{ObjectOld: base, ObjectNew: attachChange}) {
+		t.Fatal("expected AttachedProjects change to pass predicate")
+	}
+
+	pathChange := base.DeepCopy()
+	pathChange.Status.LastChangedPaths = []string{"packages/ui/Button.tsx"}
+	if !pred.Update(event.UpdateEvent{ObjectOld: base, ObjectNew: pathChange}) {
+		t.Fatal("expected LastChangedPaths change to pass predicate")
+	}
+}
+
+func TestPartialRevisionChangedPreservesOffsetsAndInstanceUID(t *testing.T) {
+	p := newProject(t, 5)
+	p.Status.Development = &appsv1alpha1.ProjectDevelopmentStatus{
+		Instance:       "shop-dev",
+		InstanceUID:    "inst-1",
+		SyncedRevision: 2,
+	}
+	w, s, r := setup(t, p, template(), instance("inst-1"))
+	s.answer = devsandbox.Synced{
+		Instance:    "shop-dev",
+		InstanceUID: "inst-1",
+		Offsets:     map[string]uint64{"api": 7},
+	}
+	s.err = fmt.Errorf("component web failed: %w", devsandbox.ErrRevisionChanged)
+	if _, err := w.reconcile(t, r); !errors.Is(err, devsandbox.ErrRevisionChanged) {
+		t.Fatalf("expected ErrRevisionChanged, got %v", err)
+	}
+	dev := w.project(t).Status.Development
+	if dev == nil || dev.InstanceUID != "inst-1" || len(dev.Components) != 1 || dev.Components[0].Name != "api" || dev.Components[0].RevisionOffset != 7 {
+		t.Fatalf("expected partial offsets/instanceUID preserved, got %+v", dev)
+	}
+	if dev.LastSyncError != "" || dev.SyncedRevision != 2 {
+		t.Fatalf("expected LastSyncError empty and SyncedRevision unchanged, got %+v", dev)
 	}
 }

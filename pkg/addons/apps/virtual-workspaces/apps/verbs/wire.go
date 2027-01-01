@@ -64,11 +64,14 @@ type Details struct {
 
 // Conflict is a working-copy write refused for what the files are now.
 // Code is the workspace's MutationErrorCode (target_exists, stale_source,
-// target_not_found, workspace_conflict); ChangedFiles are the paths that
-// are not as the caller last read them.
+// target_not_found, workspace_conflict) or a monorepo boundary error
+// (OwnedBySiblingProject, OutsideProjectClosure); ChangedFiles are the paths
+// that are not as the caller last read them.
 type Conflict struct {
 	Code         string   `json:"code"`
 	Path         string   `json:"path,omitempty"`
+	OwnerProject string   `json:"ownerProject,omitempty"`
+	Message      string   `json:"message,omitempty"`
 	ChangedFiles []string `json:"changedFiles,omitempty"`
 }
 

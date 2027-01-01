@@ -95,8 +95,8 @@ func (s *FileStore) WithReadSnapshot(
 		return err
 	}
 
-	s.mutationMu.Lock()
-	defer s.mutationMu.Unlock()
+	unlock := s.lockMutation(scope)
+	defer unlock()
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -116,7 +116,7 @@ func (s *FileStore) WithReadSnapshot(
 		}
 	}
 	limit := boundedPositive(opts.Limit, DefaultListLimit, MaxListLimit)
-	files, err := s.allFiles(ctx, dir, limit+1)
+	files, err := s.allFiles(ctx, dir, limit+1, opts.Filter)
 	if err != nil {
 		return err
 	}

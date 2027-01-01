@@ -83,7 +83,7 @@ func (s *ObjectStore) Stage(ctx context.Context, cluster, scope string, data []b
 	} else if !objectstore.IsNotFound(err) {
 		return "", fmt.Errorf("stat snapshot: %w", err)
 	}
-	count, size, err := s.tenantUsage(ctx, cluster, now)
+	count, size, err := s.tenantUsage(ctx, cluster, key, now)
 	if err != nil {
 		return "", err
 	}
@@ -96,14 +96,18 @@ func (s *ObjectStore) Stage(ctx context.Context, cluster, scope string, data []b
 	return ref, nil
 }
 
-// tenantUsage counts a tenant's live snapshots and removes expired ones.
-func (s *ObjectStore) tenantUsage(ctx context.Context, cluster string, now time.Time) (int, int64, error) {
+// tenantUsage counts a tenant's live snapshots (excluding excludeKey, which
+// is being overwritten) and removes expired ones.
+func (s *ObjectStore) tenantUsage(ctx context.Context, cluster, excludeKey string, now time.Time) (int, int64, error) {
 	count := 0
 	var size int64
 	var expired []string
 	err := s.backend.List(ctx, tenantPrefix(cluster), func(obj objectstore.Object) error {
 		if now.Sub(obj.LastModified) > TTL {
 			expired = append(expired, obj.Key)
+			return nil
+		}
+		if obj.Key == excludeKey {
 			return nil
 		}
 		count++
@@ -114,7 +118,7 @@ func (s *ObjectStore) tenantUsage(ctx context.Context, cluster string, now time.
 		return 0, 0, fmt.Errorf("list snapshots: %w", err)
 	}
 	for _, key := range expired {
-		if err := s.backend.Delete(ctx, key); err != nil {
+		if err := s.backend.Delete(ctx, key); err != nil && !objectstore.IsNotFound(err) {
 			return 0, 0, fmt.Errorf("remove expired snapshot: %w", err)
 		}
 	}
@@ -213,6 +217,9 @@ func (s *ObjectStore) Sweep(ctx context.Context, now time.Time) (int, error) {
 	var errs []error
 	for _, key := range expired {
 		if err := s.backend.Delete(ctx, key); err != nil {
+			if objectstore.IsNotFound(err) {
+				continue
+			}
 			errs = append(errs, err)
 			continue
 		}

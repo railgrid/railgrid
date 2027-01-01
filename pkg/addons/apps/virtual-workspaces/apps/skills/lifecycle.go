@@ -199,12 +199,13 @@ func (s *Server) createOrImport(w http.ResponseWriter, r *http.Request, call ver
 		return
 	}
 	activation := aiskills.Activation{Enabled: true, Version: aiskills.ContentVersion(parsed.Content)}
-	if err := setActivation(withLedger(ctx, call.Workspace.Client), s.opts.Files, scopeOf(call, p), aiskills.ScopeWorkspace, name, &activation); err != nil {
+	metaPath := projectMetadataPath(p)
+	if err := setActivationAt(withLedger(ctx, call.Workspace.Client), s.opts.Files, scopeOf(ctx, call, p), metaPath, aiskills.ScopeWorkspace, name, &activation); err != nil {
 		// A Skill the project cannot use is not left behind.
 		if derr := call.Workspace.Client.Delete(ctx, obj); derr != nil && !apierrors.IsNotFound(derr) {
 			klog.FromContext(ctx).Error(derr, "Removing a skill whose activation failed", "skill", name)
 		}
-		verbs.WriteError(w, r, call, mutationError(err))
+		verbs.WriteError(w, r, call, mutationErrorAt(err, metaPath))
 		return
 	}
 	s.writeDetail(w, r, call, p, name)
@@ -312,8 +313,9 @@ func (s *Server) update(w http.ResponseWriter, r *http.Request, call verbs.Call)
 		return
 	}
 	activation := aiskills.Activation{Enabled: entry.Enabled, Version: aiskills.ContentVersion(parsed.Content)}
-	if err := setActivation(withLedger(ctx, call.Workspace.Client), s.opts.Files, scopeOf(call, p), aiskills.ScopeWorkspace, name, &activation); err != nil {
-		verbs.WriteError(w, r, call, mutationError(err))
+	metaPath := projectMetadataPath(p)
+	if err := setActivationAt(withLedger(ctx, call.Workspace.Client), s.opts.Files, scopeOf(ctx, call, p), metaPath, aiskills.ScopeWorkspace, name, &activation); err != nil {
+		verbs.WriteError(w, r, call, mutationErrorAt(err, metaPath))
 		return
 	}
 	s.writeDetail(w, r, call, p, name)
@@ -367,8 +369,9 @@ func (s *Server) remove(w http.ResponseWriter, r *http.Request, call verbs.Call)
 		verbs.WriteError(w, r, call, err)
 		return
 	}
-	if err := setActivation(withLedger(ctx, call.Workspace.Client), s.opts.Files, scopeOf(call, p), aiskills.ScopeWorkspace, name, nil); err != nil {
-		verbs.WriteError(w, r, call, mutationError(err))
+	metaPath := projectMetadataPath(p)
+	if err := setActivationAt(withLedger(ctx, call.Workspace.Client), s.opts.Files, scopeOf(ctx, call, p), metaPath, aiskills.ScopeWorkspace, name, nil); err != nil {
+		verbs.WriteError(w, r, call, mutationErrorAt(err, metaPath))
 		return
 	}
 	verbs.WriteResult(w, r, call, struct{}{})
@@ -409,8 +412,9 @@ func (s *Server) activate(w http.ResponseWriter, r *http.Request, call verbs.Cal
 		return
 	}
 	activation := aiskills.Activation{Enabled: req.Enabled, Version: entry.Version, Digest: entry.Digest}
-	if err := setActivation(withLedger(ctx, call.Workspace.Client), s.opts.Files, scopeOf(call, p), entry.Scope, entry.PackagePath, &activation); err != nil {
-		verbs.WriteError(w, r, call, mutationError(err))
+	metaPath := projectMetadataPath(p)
+	if err := setActivationAt(withLedger(ctx, call.Workspace.Client), s.opts.Files, scopeOf(ctx, call, p), metaPath, entry.Scope, entry.PackagePath, &activation); err != nil {
+		verbs.WriteError(w, r, call, mutationErrorAt(err, metaPath))
 		return
 	}
 	updated, err := s.catalog(ctx, call, p)
@@ -637,8 +641,8 @@ func skillObject(name string, document []byte, resources []resourceInput) (*unst
 	return obj, nil
 }
 
-// mutationError is a failed write to a project's activations.
-func mutationError(err error) error {
+// mutationErrorAt is a failed write to a project's activations at metadataPath.
+func mutationErrorAt(err error, metadataPath string) error {
 	var mutation *workspace.MutationError
 	if errors.As(err, &mutation) {
 		switch mutation.Code {
@@ -654,7 +658,7 @@ func mutationError(err error) error {
 		return notFound("project skill activations not found")
 	}
 	if errors.Is(err, errMetadataInvalid) {
-		return conflict("project skill activations cannot be read; fix " + MetadataPath + " in the working copy")
+		return conflict("project skill activations cannot be read; fix " + metadataPath + " in the working copy")
 	}
 	return err
 }

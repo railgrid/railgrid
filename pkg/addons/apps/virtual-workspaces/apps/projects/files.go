@@ -25,6 +25,7 @@ package projects
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"io/fs"
 	"mime"
@@ -33,7 +34,13 @@ import (
 	"strconv"
 	"strings"
 
+	apimeta "k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+
 	appsv1alpha1 "github.com/railgrid/railgrid/pkg/addons/apps/apis/v1alpha1"
+	"github.com/railgrid/railgrid/pkg/addons/apps/utils/bindings"
 	"github.com/railgrid/railgrid/pkg/addons/apps/utils/codecommit"
 	"github.com/railgrid/railgrid/pkg/addons/apps/virtual-workspaces/apps/verbs"
 	"github.com/railgrid/railgrid/pkg/addons/apps/workspace"
@@ -85,14 +92,30 @@ func (f fileContent) bytes() ([]byte, error) {
 	return codecommit.DecodeContent(f.Content, f.Encoding)
 }
 
-// listFiles is GET projects/{project}/files: every file of the working copy,
-// a sorted path list with sizes.
+// fileEntryView extends workspace.FileInfo with monorepo ownership metadata.
+type fileEntryView struct {
+	Path         string `json:"path"`
+	Size         int64  `json:"size,omitempty"`
+	Ownership    string `json:"ownership,omitempty"`
+	OwnerProject string `json:"ownerProject,omitempty"`
+}
+
+type listFilesView struct {
+	Files     []fileEntryView `json:"files"`
+	Truncated bool            `json:"truncated,omitempty"`
+	Limit     int             `json:"limit,omitempty"`
+	Scope     string          `json:"scope,omitempty"`
+}
+
+// listFiles is GET projects/{project}/files: defaults to the Project's closure
+// (path + includePaths + workflowFile); pass ?scope=workspace to browse the
+// full shared SourceWorkspace. Each entry reports ownership metadata.
 func (s *Server) listFiles(w http.ResponseWriter, r *http.Request, call verbs.Call) {
 	p, files, ctx, ok := s.fileCall(w, r, call)
 	if !ok {
 		return
 	}
-	scope := scopeOf(call, p)
+	scope := scopeOf(ctx, call, p)
 	revision, err := files.SourceRevision(ctx, scope)
 	if err != nil {
 		verbs.WriteError(w, r, call, err)
@@ -109,12 +132,43 @@ func (s *Server) listFiles(w http.ResponseWriter, r *http.Request, call verbs.Ca
 			return
 		}
 	}
-	list, err := files.ListFiles(ctx, scope, workspace.ListOptions{})
+	listScope := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("scope")))
+	if listScope != "workspace" {
+		listScope = "closure"
+	}
+	closure := projectClosureOf(p)
+	listOpts := workspace.ListOptions{Limit: workspace.MaxListLimit}
+	if listScope != "workspace" && closure.Path != "." {
+		listOpts.Filter = func(rel string) bool {
+			return closure.InClosure(rel) || workspace.IsRootWorkspaceManifest(rel)
+		}
+	}
+	list, err := files.ListFiles(ctx, scope, listOpts)
 	if err != nil {
 		verbs.WriteError(w, r, call, err)
 		return
 	}
-	verbs.WriteResult(w, r, call, list)
+	siblings, err := listSiblingProjects(ctx, call.Workspace.Client, p)
+	if err != nil {
+		verbs.WriteError(w, r, call, err)
+		return
+	}
+	entries := make([]fileEntryView, 0, len(list.Files))
+	for _, f := range list.Files {
+		own, owner := classifyOwnership(closure, siblings, f.Path)
+		entries = append(entries, fileEntryView{
+			Path:         f.Path,
+			Size:         f.Size,
+			Ownership:    own,
+			OwnerProject: owner,
+		})
+	}
+	verbs.WriteResult(w, r, call, listFilesView{
+		Files:     entries,
+		Truncated: list.Truncated,
+		Limit:     list.Limit,
+		Scope:     listScope,
+	})
 }
 
 // readFile is GET projects/{project}/files-content?path=: one file, bounded,
@@ -129,7 +183,7 @@ func (s *Server) readFile(w http.ResponseWriter, r *http.Request, call verbs.Cal
 		verbs.WriteError(w, r, call, verr)
 		return
 	}
-	content, err := files.ReadFile(ctx, scopeOf(call, p), workspace.ReadOptions{Path: filePath, MaxBytes: workspace.MaxReadMaxBytes})
+	content, err := files.ReadFile(ctx, scopeOf(ctx, call, p), workspace.ReadOptions{Path: filePath, MaxBytes: workspace.MaxReadMaxBytes})
 	if err != nil {
 		verbs.WriteError(w, r, call, fileError(err))
 		return
@@ -154,7 +208,7 @@ func (s *Server) readFileRaw(w http.ResponseWriter, r *http.Request, call verbs.
 		verbs.WriteError(w, r, call, verr)
 		return
 	}
-	f, meta, err := files.OpenVersionedFile(ctx, scopeOf(call, p), filePath)
+	f, meta, err := files.OpenVersionedFile(ctx, scopeOf(ctx, call, p), filePath)
 	if err != nil {
 		verbs.WriteError(w, r, call, fileError(err))
 		return
@@ -278,11 +332,15 @@ func (s *Server) writeFile(w http.ResponseWriter, r *http.Request, call verbs.Ca
 	if !ok {
 		return
 	}
+	if verr := checkWriteBoundary(ctx, call.Workspace.Client, p, filePath); verr != nil {
+		verbs.WriteError(w, r, call, verr)
+		return
+	}
 	opts := workspace.PutOptions{Path: filePath, Data: data, CreateOnly: createOnly}
 	if !createOnly {
 		opts.ExpectedVersion = expected
 	}
-	result, err := files.PutFile(ctx, scopeOf(call, p), opts)
+	result, err := files.PutFile(ctx, scopeOf(ctx, call, p), opts)
 	if err != nil {
 		verbs.WriteError(w, r, call, writeError(err, true))
 		return
@@ -309,7 +367,11 @@ func (s *Server) deleteFile(w http.ResponseWriter, r *http.Request, call verbs.C
 	if !ok {
 		return
 	}
-	if _, err := files.DeleteFile(ctx, scopeOf(call, p), workspace.DeleteOptions{Path: filePath, ExpectedVersion: expected}); err != nil {
+	if verr := checkWriteBoundary(ctx, call.Workspace.Client, p, filePath); verr != nil {
+		verbs.WriteError(w, r, call, verr)
+		return
+	}
+	if _, err := files.DeleteFile(ctx, scopeOf(ctx, call, p), workspace.DeleteOptions{Path: filePath, ExpectedVersion: expected}); err != nil {
 		var mutation *workspace.MutationError
 		if errors.As(err, &mutation) && mutation.Code == workspace.MutationErrorTargetNotFound {
 			verbs.WriteError(w, r, call, notFound("file not found"))
@@ -362,8 +424,15 @@ func (s *Server) uploadFiles(w http.ResponseWriter, r *http.Request, call verbs.
 	if !ok {
 		return
 	}
-	scope := scopeOf(call, p)
+	scope := scopeOf(ctx, call, p)
 	dir := strings.Trim(strings.TrimSpace(req.Dir), "/")
+
+	// Hoist sibling project lookup outside the per-file loop (avoid N+1 API calls).
+	closure, siblings, err := loadWriteBoundary(ctx, call.Workspace.Client, p)
+	if err != nil {
+		verbs.WriteError(w, r, call, verbs.AsError(err))
+		return
+	}
 
 	// Every target is checked before anything is written, so a refused
 	// upload changes nothing: its path, duplicates, its bound, whether it
@@ -375,6 +444,7 @@ func (s *Server) uploadFiles(w http.ResponseWriter, r *http.Request, call verbs.
 	}
 	plan := make([]planned, 0, len(req.Files))
 	seen := map[string]bool{}
+	var targetExistsPaths []string
 	var total int64
 	for _, file := range req.Files {
 		name := strings.TrimSpace(strings.ReplaceAll(file.Name, "\\", "/"))
@@ -385,6 +455,10 @@ func (s *Server) uploadFiles(w http.ResponseWriter, r *http.Request, call verbs.
 		target, err := workspace.CleanProjectPath(path.Join(dir, name))
 		if err != nil {
 			verbs.WriteError(w, r, call, verbs.BadRequest("%v", err))
+			return
+		}
+		if verr := checkWriteBoundaryWith(closure, siblings, target); verr != nil {
+			verbs.WriteError(w, r, call, verr)
 			return
 		}
 		if seen[target] {
@@ -417,8 +491,8 @@ func (s *Server) uploadFiles(w http.ResponseWriter, r *http.Request, call verbs.
 		expected := strings.TrimSpace(req.ExpectedVersions[target])
 		switch {
 		case exists && !req.Overwrite:
-			verbs.WriteError(w, r, call, writeError(&workspace.MutationError{Code: workspace.MutationErrorTargetExists, Path: target, ChangedFiles: []string{target}, Message: "file already exists; read its version before replacing it"}, false))
-			return
+			targetExistsPaths = append(targetExistsPaths, target)
+			continue
 		case exists && (expected == "" || expected == "*"):
 			verbs.WriteError(w, r, call, verbs.Errorf(http.StatusPreconditionRequired, "PreconditionRequired", "expectedVersions is required for every replaced file"))
 			return
@@ -430,6 +504,15 @@ func (s *Server) uploadFiles(w http.ResponseWriter, r *http.Request, call verbs.
 			data = []byte{}
 		}
 		plan = append(plan, planned{path: target, data: data, expected: expected})
+	}
+	if len(targetExistsPaths) > 0 {
+		verbs.WriteError(w, r, call, writeError(&workspace.MutationError{
+			Code:         workspace.MutationErrorTargetExists,
+			Path:         targetExistsPaths[0],
+			ChangedFiles: targetExistsPaths,
+			Message:      "file already exists; read its version before replacing it",
+		}, false))
+		return
 	}
 	for raw := range req.ExpectedVersions {
 		clean, err := workspace.CleanProjectPath(raw)
@@ -464,6 +547,81 @@ func (s *Server) uploadFiles(w http.ResponseWriter, r *http.Request, call verbs.
 	verbs.WriteResult(w, r, call, map[string]any{"files": results})
 }
 
+func checkSourceWorkspaceWritable(p *appsv1alpha1.Project) *verbs.Error {
+	if p == nil {
+		return nil
+	}
+	cond := apimeta.FindStatusCondition(p.Status.Conditions, appsv1alpha1.ProjectConditionSourceWorkspaceReady)
+	if cond != nil && cond.Status == metav1.ConditionFalse {
+		switch cond.Reason {
+		case "PathOverlap", "InvalidPath", "InvalidIncludePath":
+			msg := strings.TrimSpace(cond.Message)
+			if msg == "" {
+				msg = fmt.Sprintf("project source workspace is not ready (%s)", cond.Reason)
+			}
+			return verbs.Errorf(http.StatusConflict, cond.Reason, "%s", msg)
+		}
+	}
+	return nil
+}
+
+func loadWriteBoundary(ctx context.Context, reader client.Reader, p *appsv1alpha1.Project) (projectClosure, []siblingProject, error) {
+	closure := projectClosureOf(p)
+	repoRef := linkedRepository(p)
+	if repoRef == "" || reader == nil {
+		return closure, nil, nil
+	}
+	var repo *unstructured.Unstructured
+	repo, _ = getObject(ctx, reader, bindings.RepositoryGVK, repoRef)
+	list := &appsv1alpha1.ProjectList{}
+	if err := reader.List(ctx, list); err != nil {
+		return closure, nil, err
+	}
+	if verr := checkLivePathOverlapWithList(list.Items, repo, p); verr != nil {
+		return closure, nil, verr
+	}
+	return closure, listSiblingProjectsFromList(list.Items, repo, p), nil
+}
+
+func checkWriteBoundaryWith(closure projectClosure, siblings []siblingProject, filePath string) *verbs.Error {
+	if closure.Path == "." && len(siblings) == 0 {
+		return nil
+	}
+	allowed, owner, reason := closure.allowsWrite(siblings, filePath)
+	if allowed {
+		return nil
+	}
+	if owner != "" {
+		return verbs.Errorf(http.StatusConflict, "OwnedBySiblingProject", "%s", reason).
+			WithConflict(&verbs.Conflict{
+				Code:         "OwnedBySiblingProject",
+				Path:         filePath,
+				OwnerProject: owner,
+				Message:      reason,
+				ChangedFiles: []string{filePath},
+			})
+	}
+	return verbs.Errorf(http.StatusConflict, "OutsideProjectClosure", "%s", reason).
+		WithConflict(&verbs.Conflict{
+			Code:         "OutsideProjectClosure",
+			Path:         filePath,
+			Message:      reason,
+			ChangedFiles: []string{filePath},
+		})
+}
+
+// checkWriteBoundary enforces monorepo closure write boundaries: writes are
+// allowed to p.path/**, p.includePaths, and p.workflowFile. Writes targeting a
+// sibling Project's owned path return HTTP 409 Conflict with code
+// OwnedBySiblingProject so callers/agents target the sibling Project directly.
+func checkWriteBoundary(ctx context.Context, reader client.Reader, p *appsv1alpha1.Project, filePath string) *verbs.Error {
+	closure, siblings, err := loadWriteBoundary(ctx, reader, p)
+	if err != nil {
+		return verbs.AsError(err)
+	}
+	return checkWriteBoundaryWith(closure, siblings, filePath)
+}
+
 // fileCall is a read of the working copy: the Project, the store and a
 // context carrying the ledger, or the verb answered.
 func (s *Server) fileCall(w http.ResponseWriter, r *http.Request, call verbs.Call) (*appsv1alpha1.Project, *workspace.FileStore, context.Context, bool) {
@@ -480,8 +638,8 @@ func (s *Server) fileCall(w http.ResponseWriter, r *http.Request, call verbs.Cal
 	return p, files, withLedger(r.Context(), call.Workspace.Client), true
 }
 
-// fileWriteCall is fileCall for a write: a project on its way out takes
-// none.
+// fileWriteCall is fileCall for a write: a project on its way out or blocked
+// by SourceWorkspace path/overlap errors takes none.
 func (s *Server) fileWriteCall(w http.ResponseWriter, r *http.Request, call verbs.Call) (*appsv1alpha1.Project, *workspace.FileStore, context.Context, bool) {
 	p, files, ctx, ok := s.fileCall(w, r, call)
 	if !ok {
@@ -489,6 +647,10 @@ func (s *Server) fileWriteCall(w http.ResponseWriter, r *http.Request, call verb
 	}
 	if p.DeletionTimestamp != nil {
 		verbs.WriteError(w, r, call, conflict("project is being deleted"))
+		return nil, nil, nil, false
+	}
+	if verr := checkSourceWorkspaceWritable(p); verr != nil {
+		verbs.WriteError(w, r, call, verr)
 		return nil, nil, nil, false
 	}
 	return p, files, ctx, true

@@ -129,6 +129,27 @@ type ImportRepositoriesRequest struct {
 	Result runtime.RawExtension `json:"result,omitempty"`
 }
 
+// DiscoverMonorepoRequest is the payload of the "discover-monorepo" custom
+// subresource on studios: it inspects a repository branch for workspace apps
+// and returns candidate Project configurations.
+//
+// +kubebuilder:object:root=true
+// +kubebuilder:storageversion
+// +kubebuilder:resource:path=discover-monorepo,scope=Cluster
+type DiscoverMonorepoRequest struct {
+	metav1.TypeMeta   `json:",inline"`
+	metav1.ObjectMeta `json:"metadata,omitempty"`
+
+	// Input is the request body's "input" member.
+	// +optional
+	// +kubebuilder:pruning:PreserveUnknownFields
+	Input runtime.RawExtension `json:"input,omitempty"`
+	// Result is the response's "result" member.
+	// +optional
+	// +kubebuilder:pruning:PreserveUnknownFields
+	Result runtime.RawExtension `json:"result,omitempty"`
+}
+
 // ViewRequest is the payload of the "view" custom subresource on projects: it
 // is the project joined with its Repository and working copy.
 //
@@ -358,6 +379,7 @@ func init() {
 			&CreateReadinessRequest{},
 			&DevelopmentTemplatesRequest{},
 			&ImportRepositoriesRequest{},
+			&DiscoverMonorepoRequest{},
 			&ViewRequest{},
 			&SetTemplateRequest{},
 			&RequestDevelopmentAddonRequest{},

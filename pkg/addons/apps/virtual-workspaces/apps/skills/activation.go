@@ -25,14 +25,34 @@ import (
 	"encoding/json"
 	"errors"
 	"io/fs"
+	"path"
 	"strings"
 
 	aiskills "github.com/railgrid/railgrid/pkg/addons/ai/skills"
+	appsv1alpha1 "github.com/railgrid/railgrid/pkg/addons/apps/apis/v1alpha1"
 	"github.com/railgrid/railgrid/pkg/addons/apps/workspace"
 )
 
-// MetadataPath is the working-copy file a project's activations are kept in.
+// MetadataPath is the working-copy file a root project's activations are kept in.
 const MetadataPath = ".agents/skills/.railgrid-catalog.json"
+
+// MetadataPathFor returns the skill activations catalog path for a Project at
+// projectPath: "<path>/.agents/skills/.railgrid-catalog.json" when
+// projectPath != ".", or MetadataPath when projectPath is empty or ".".
+func MetadataPathFor(projectPath string) string {
+	norm, err := workspace.NormalizeRepoPath(projectPath)
+	if err != nil || norm == "." {
+		return MetadataPath
+	}
+	return path.Join(norm, MetadataPath)
+}
+
+func projectMetadataPath(p *appsv1alpha1.Project) string {
+	if p == nil || p.Spec.Repository == nil {
+		return MetadataPath
+	}
+	return MetadataPathFor(p.Spec.Repository.Path)
+}
 
 const metadataVersion = 1
 
@@ -54,13 +74,13 @@ func newMetadata() metadata {
 
 var errMetadataInvalid = errors.New("project skill metadata is invalid")
 
-// readMetadata reads a project's activations, and the version of the file to
-// replace it at ("" when there is none). No file is no activations. A file
-// that cannot be read as activations is an error, and the caller disables
-// every skill rather than guess.
-func readMetadata(ctx context.Context, files *workspace.FileStore, scope workspace.Scope) (metadata, string, error) {
+// readMetadataAt reads a project's activations at metadataPath, and the version
+// of the file to replace it at ("" when there is none). No file is no
+// activations. A file that cannot be read as activations is an error, and the
+// caller disables every skill rather than guess.
+func readMetadataAt(ctx context.Context, files *workspace.FileStore, scope workspace.Scope, metadataPath string) (metadata, string, error) {
 	out := newMetadata()
-	file, err := files.ReadFile(ctx, scope, workspace.ReadOptions{Path: MetadataPath, MaxBytes: workspace.MaxReadMaxBytes})
+	file, err := files.ReadFile(ctx, scope, workspace.ReadOptions{Path: metadataPath, MaxBytes: workspace.MaxReadMaxBytes})
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
 			return out, "", nil
@@ -119,10 +139,10 @@ func validateMetadata(m *metadata) error {
 	return nil
 }
 
-// setActivation writes one activation of a project, or removes it, in one
-// working-copy transaction against the version it read.
-func setActivation(ctx context.Context, files *workspace.FileStore, scope workspace.Scope, skillScope aiskills.Scope, name string, activation *aiskills.Activation) error {
-	m, version, err := readMetadata(ctx, files, scope)
+// setActivationAt writes one activation of a project at metadataPath, or
+// removes it, in one working-copy transaction against the version it read.
+func setActivationAt(ctx context.Context, files *workspace.FileStore, scope workspace.Scope, metadataPath string, skillScope aiskills.Scope, name string, activation *aiskills.Activation) error {
+	m, version, err := readMetadataAt(ctx, files, scope, metadataPath)
 	if err != nil {
 		return err
 	}
@@ -139,7 +159,7 @@ func setActivation(ctx context.Context, files *workspace.FileStore, scope worksp
 	if err != nil {
 		return err
 	}
-	change := workspace.ManagedFileChange{Path: MetadataPath, Content: raw, Operation: workspace.ManagedFileCreate}
+	change := workspace.ManagedFileChange{Path: metadataPath, Content: raw, Operation: workspace.ManagedFileCreate}
 	if version != "" {
 		change.Operation, change.ExpectedVersion = workspace.ManagedFileReplace, version
 	}

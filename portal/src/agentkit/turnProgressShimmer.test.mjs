@@ -41,8 +41,8 @@ test('agent-ui.css defines accessible dark/light shimmer tokens and single share
     agentUICss,
     /@keyframes k-ai-label-shimmer\s*\{\s*0%\s*\{\s*background-position:\s*100% 0;\s*\}\s*75%,\s*100%\s*\{\s*background-position:\s*0% 0;\s*\}\s*\}/,
   )
-  assert.match(stylesTs, /export const AGENT_UI_VERSION = 110\b/)
-  assert.match(agentUICss, /--railgrid-agent-ui-version:\s*110;/)
+  assert.match(stylesTs, /export const AGENT_UI_VERSION = 111\b/)
+  assert.match(agentUICss, /--railgrid-agent-ui-version:\s*111;/)
   assert.match(agentUICss, /\.k-ai-action-row__title-text\s*\{[^}]*display:\s*block;[^}]*width:\s*fit-content;/)
   assert.doesNotMatch(agentUICss, /\.k-ai-action-row__title-text\s*\{[^}]*display:\s*inline-block;/)
 

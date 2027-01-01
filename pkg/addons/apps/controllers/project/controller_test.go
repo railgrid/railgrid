@@ -62,7 +62,7 @@ type workspace struct {
 func newWorkspace(t *testing.T, objects ...client.Object) *workspace {
 	t.Helper()
 	mapper := meta.NewDefaultRESTMapper(nil)
-	for _, gvk := range []schema.GroupVersionKind{InstanceGVK, bindings.RepositoryGVK, connectionGVK, addonRequestGVK, appsv1alpha1.SchemeGroupVersion.WithKind("Project")} {
+	for _, gvk := range []schema.GroupVersionKind{InstanceGVK, bindings.RepositoryGVK, connectionGVK, addonRequestGVK, appsv1alpha1.SchemeGroupVersion.WithKind("Project"), appsv1alpha1.SchemeGroupVersion.WithKind("SourceWorkspace")} {
 		mapper.Add(gvk, meta.RESTScopeRoot)
 	}
 	mapper.Add(corev1.SchemeGroupVersion.WithKind("Secret"), meta.RESTScopeNamespace)
@@ -70,7 +70,7 @@ func newWorkspace(t *testing.T, objects ...client.Object) *workspace {
 		WithScheme(appsscheme.NewScheme()).
 		WithRESTMapper(mapper).
 		WithObjects(objects...).
-		WithStatusSubresource(&appsv1alpha1.Project{}).
+		WithStatusSubresource(&appsv1alpha1.Project{}, &appsv1alpha1.SourceWorkspace{}).
 		Build()
 	return &workspace{client: c, config: &rest.Config{Host: "http://127.0.0.1:1"}}
 }
@@ -87,8 +87,9 @@ type engaged struct {
 	w *workspace
 }
 
-func (e engaged) GetClient() client.Client { return e.w.client }
-func (e engaged) GetConfig() *rest.Config  { return e.w.config }
+func (e engaged) GetClient() client.Client    { return e.w.client }
+func (e engaged) GetAPIReader() client.Reader { return e.w.client }
+func (e engaged) GetConfig() *rest.Config     { return e.w.config }
 
 func (w *workspace) reconcile(t *testing.T, name string) error {
 	t.Helper()
@@ -189,9 +190,11 @@ func TestReconcileCreatesTheProjectsObjects(t *testing.T) {
 	if err != nil {
 		t.Fatalf("the Repository: %v", err)
 	}
-	if repo.GetLabels()[bindings.ProjectLabel] != "shop" || repo.GetAnnotations()[bindings.RepositoryProjectUIDAnnotation] != "uid-1" ||
-		repo.GetAnnotations()[bindings.RepositoryCreateOnlyAnnotation] != "true" {
-		t.Errorf("Repository claim: labels %v annotations %v", repo.GetLabels(), repo.GetAnnotations())
+	if _, claimed := repo.GetLabels()[bindings.ProjectLabel]; claimed {
+		t.Errorf("N:1 Repository must not carry exclusive 1:1 ProjectLabel: %v", repo.GetLabels())
+	}
+	if repo.GetAnnotations()[bindings.RepositoryCreateOnlyAnnotation] != "true" {
+		t.Errorf("Repository annotations %v, want create-only=true", repo.GetAnnotations())
 	}
 	if connection, _, _ := unstructured.NestedString(repo.Object, "spec", "connectionRef"); connection != "acme" {
 		t.Errorf("Repository connection %q", connection)
@@ -388,8 +391,12 @@ func TestReconcileReportsAnInvalidBinding(t *testing.T) {
 
 // A Repository that is not this project's is refused, not adopted.
 func TestReconcileRefusesARepositoryItDoesNotClaim(t *testing.T) {
+	// Under N:1 ownership, a Repository carrying a legacy 1:1 ProjectLabel can
+	// still be attached without stealing or clearing the label; conflicts are
+	// enforced by non-overlapping (repositoryRef, branch, path).
 	p := newProject(t)
 	p.Finalizers = []string{appsv1alpha1.ProjectFinalizer}
+	p.Spec.Repository.Path = "apps/shop"
 	other := &unstructured.Unstructured{Object: map[string]any{
 		"apiVersion": "code.railgrid.ai/v1alpha1", "kind": "Repository",
 		"metadata": map[string]any{"name": "shop", "labels": map[string]any{bindings.ProjectLabel: "another"}},
@@ -399,21 +406,36 @@ func TestReconcileRefusesARepositoryItDoesNotClaim(t *testing.T) {
 	if err := w.reconcile(t, "shop"); err != nil {
 		t.Fatal(err)
 	}
-	got := w.project(t, "shop")
-	claimed := meta.FindStatusCondition(got.Status.Conditions, appsv1alpha1.ProjectConditionRepositoryClaimed)
-	if claimed == nil || claimed.Status != metav1.ConditionFalse || claimed.Reason != "ClaimedByAnotherProject" {
-		t.Fatalf("RepositoryClaimed %+v, want the Repository refused", claimed)
-	}
 	repo, err := w.get(t, bindings.RepositoryGVK, "shop")
 	if err != nil {
 		t.Fatal(err)
 	}
 	if repo.GetLabels()[bindings.ProjectLabel] != "another" {
-		t.Errorf("the Repository's claim was taken: %v", repo.GetLabels())
+		t.Errorf("the legacy Repository label was unexpectedly mutated: %v", repo.GetLabels())
+	}
+	swsCond := meta.FindStatusCondition(w.project(t, "shop").Status.Conditions, appsv1alpha1.ProjectConditionSourceWorkspaceReady)
+	if swsCond == nil || swsCond.Status != metav1.ConditionFalse || swsCond.Reason != "SourceWorkspacePending" {
+		t.Fatalf("expected SourceWorkspacePending before SourceWorkspace controller marks it Ready, got %+v", swsCond)
+	}
+	var sw appsv1alpha1.SourceWorkspace
+	if err := w.client.Get(t.Context(), types.NamespacedName{Name: w.project(t, "shop").Spec.SourceWorkspaceRef}, &sw); err != nil {
+		t.Fatal(err)
+	}
+	sw.Status.Phase = appsv1alpha1.SourceWorkspacePhaseReady
+	if err := w.client.Status().Update(t.Context(), &sw); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.reconcile(t, "shop"); err != nil {
+		t.Fatal(err)
+	}
+	swsCond = meta.FindStatusCondition(w.project(t, "shop").Status.Conditions, appsv1alpha1.ProjectConditionSourceWorkspaceReady)
+	if swsCond == nil || swsCond.Status != metav1.ConditionTrue {
+		t.Fatalf("expected SourceWorkspaceReady=True once SourceWorkspace is Ready, got %+v", swsCond)
 	}
 }
 
-// A project that imports a Repository claims it, once it is unclaimed.
+// A project that imports a Repository attaches to it without stamping an
+// exclusive 1:1 claim label and resolves a SourceWorkspace.
 func TestReconcileClaimsAnAdoptedRepository(t *testing.T) {
 	p := newProject(t)
 	p.Finalizers = []string{appsv1alpha1.ProjectFinalizer}
@@ -431,13 +453,15 @@ func TestReconcileClaimsAnAdoptedRepository(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got.GetLabels()[bindings.ProjectLabel] != "shop" || got.GetAnnotations()[bindings.RepositoryProjectUIDAnnotation] != "uid-1" ||
-		got.GetAnnotations()[bindings.RepositoryAdoptedAnnotation] != "true" {
-		t.Errorf("claim: labels %v annotations %v", got.GetLabels(), got.GetAnnotations())
+	if _, claimed := got.GetLabels()[bindings.ProjectLabel]; claimed {
+		t.Errorf("adopted N:1 Repository must not carry exclusive ProjectLabel: %v", got.GetLabels())
 	}
 	claimed := meta.FindStatusCondition(w.project(t, "shop").Status.Conditions, appsv1alpha1.ProjectConditionRepositoryClaimed)
 	if claimed == nil || claimed.Status != metav1.ConditionTrue {
 		t.Errorf("RepositoryClaimed %+v", claimed)
+	}
+	if swsRef := w.project(t, "shop").Spec.SourceWorkspaceRef; swsRef == "" {
+		t.Errorf("expected SourceWorkspaceRef populated on adopted Project")
 	}
 }
 

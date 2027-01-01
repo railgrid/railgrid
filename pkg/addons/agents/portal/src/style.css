@@ -6770,6 +6770,70 @@ railgrid-addon-agents .agents-code-tree-row__name {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  flex: 1 1 auto;
+}
+railgrid-addon-agents .agents-code-tree-row.is-sibling,
+railgrid-addon-agents .agents-code-tree-row.is-workspace {
+  opacity: 0.72;
+}
+railgrid-addon-agents .agents-code-owner-tag {
+  flex: none;
+  font-family: var(--agents-mono);
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 1;
+  padding: 2px 5px;
+  border-radius: 999px;
+  border: 1px solid var(--color-border-subtle, rgba(255, 255, 255, 0.12));
+  color: var(--color-text-muted, #8587a1);
+  background: var(--color-surface-raised, rgba(255, 255, 255, 0.04));
+  text-transform: lowercase;
+}
+railgrid-addon-agents .agents-code-owner-tag.is-shared {
+  color: var(--color-accent);
+  border-color: var(--color-accent);
+  background: var(--color-accent-subtle);
+}
+railgrid-addon-agents .agents-code-owner-tag.is-sibling {
+  color: var(--color-text-secondary, #a7a9c2);
+}
+railgrid-addon-agents .agents-code-scope-toggle {
+  display: inline-flex;
+  align-items: center;
+  border: 1px solid var(--color-border-subtle, rgba(255, 255, 255, 0.12));
+  border-radius: 6px;
+  overflow: hidden;
+  flex: none;
+}
+railgrid-addon-agents .agents-code-scope-toggle__btn {
+  border: 0;
+  background: transparent;
+  color: var(--color-text-muted, #8587a1);
+  font-size: 11px;
+  font-weight: 500;
+  padding: 3px 8px;
+  cursor: pointer;
+}
+railgrid-addon-agents .agents-code-scope-toggle__btn:focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: -2px;
+}
+railgrid-addon-agents .agents-code-scope-toggle__btn.is-active {
+  background: var(--color-surface-hover, #1e2033);
+  color: var(--color-text-primary, #e9e9f2);
+}
+railgrid-addon-agents .agents-monorepo-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+railgrid-addon-agents .agents-monorepo-grid__full {
+  grid-column: 1 / -1;
+}
+@container ai-workbench-pane (max-width: 640px) {
+  railgrid-addon-agents .agents-monorepo-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }
 
 railgrid-addon-agents .agents-code-icon {

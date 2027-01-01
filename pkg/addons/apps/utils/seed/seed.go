@@ -106,28 +106,62 @@ func onlyBoilerplate(files []workspace.FileInfo) bool {
 // without one, or a working copy with content, seeds nothing. ctx carries
 // the working copy's ledger.
 func Scaffold(ctx context.Context, files *workspace.FileStore, scope workspace.Scope, t Template, fetch Fetch) (int, error) {
+	return ScaffoldSubpath(ctx, files, scope, t, fetch, SubpathOptions{})
+}
+
+// ScaffoldSubpath lays t's scaffold into either the repo root (when
+// !opts.IsSubpath()) or into opts.Path of an existing repository without
+// clobbering root files or sibling apps.
+func ScaffoldSubpath(ctx context.Context, files *workspace.FileStore, scope workspace.Scope, t Template, fetch Fetch, opts SubpathOptions) (int, error) {
 	if files == nil || t.ScaffoldRepo == "" {
 		return 0, nil
+	}
+	if strings.TrimSpace(opts.WorkflowFile) != "" {
+		validated, err := ValidateWorkflowFile(opts.WorkflowFile)
+		if err != nil {
+			return 0, err
+		}
+		opts.WorkflowFile = validated
+	}
+	if opts.PackagePrefix != "" {
+		validated, err := ValidatePackagePrefix(opts.PackagePrefix)
+		if err != nil {
+			return 0, err
+		}
+		opts.PackagePrefix = validated
 	}
 	if fetch == nil {
 		fetch = scaffold.Fetch
 	}
-	existing, err := files.ListFiles(ctx, scope, workspace.ListOptions{})
+	listOpts := workspace.ListOptions{Limit: workspace.MaxListLimit}
+	if opts.IsSubpath() {
+		sub := normalizePath(opts.Path)
+		prefix := sub + "/"
+		wf := opts.EffectiveWorkflowFile(t.BuildWorkflowPath)
+		listOpts.Filter = func(rel string) bool {
+			clean := path.Clean(strings.TrimPrefix(rel, "./"))
+			return clean == sub || strings.HasPrefix(clean, prefix) || clean == wf
+		}
+	}
+	existing, err := files.ListFiles(ctx, scope, listOpts)
 	if err != nil {
 		return 0, fmt.Errorf("listing workspace before scaffold seed: %w", err)
 	}
 	if existing.Truncated {
 		return 0, fmt.Errorf("listing workspace before scaffold seed was truncated at %d files", existing.Limit)
 	}
-	if !onlyBoilerplate(existing.Files) {
+	if opts.IsSubpath() {
+		sub := normalizePath(opts.Path)
+		if hasFilesUnder(existing.Files, sub) {
+			return 0, nil
+		}
+	} else if !onlyBoilerplate(existing.Files) {
 		return 0, nil
 	}
-	existingPaths := make(map[string]struct{}, len(existing.Files))
 	versions := map[string]string{}
 	for _, file := range existing.Files {
 		clean := path.Clean(file.Path)
-		existingPaths[clean] = struct{}{}
-		if clean != ".gitignore" {
+		if opts.IsSubpath() || clean != ".gitignore" {
 			continue
 		}
 		read, err := files.ReadFile(ctx, scope, workspace.ReadOptions{Path: clean, MaxBytes: workspace.MaxWriteBytes})
@@ -147,18 +181,30 @@ func Scaffold(ctx context.Context, files *workspace.FileStore, scope workspace.S
 	if err := scaffold.CheckLayout(t.WorkspacePaths(), fetched); err != nil {
 		return 0, err
 	}
+	if opts.IsSubpath() {
+		fetched = RewriteScaffoldForSubpath(fetched, opts, t.BuildWorkflowPath)
+	}
 	// The fetch may take long enough for someone to write the working copy.
 	// Look again; past this point the transaction's create-only changes and
 	// the versioned .gitignore replacement fence the rest.
-	current, err := files.ListFiles(ctx, scope, workspace.ListOptions{})
+	current, err := files.ListFiles(ctx, scope, listOpts)
 	if err != nil {
 		return 0, fmt.Errorf("listing workspace after scaffold fetch: %w", err)
 	}
 	if current.Truncated {
 		return 0, fmt.Errorf("listing workspace after scaffold fetch was truncated at %d files", current.Limit)
 	}
-	if !onlyBoilerplate(current.Files) {
+	if opts.IsSubpath() {
+		if hasFilesUnder(current.Files, normalizePath(opts.Path)) {
+			return 0, nil
+		}
+	} else if !onlyBoilerplate(current.Files) {
 		return 0, nil
+	}
+
+	existingPaths := make(map[string]struct{}, len(current.Files))
+	for _, file := range current.Files {
+		existingPaths[path.Clean(file.Path)] = struct{}{}
 	}
 
 	changes := make([]workspace.ManagedFileChange, 0, len(fetched))
@@ -168,7 +214,11 @@ func Scaffold(ctx context.Context, files *workspace.FileStore, scope workspace.S
 			continue
 		}
 		if _, exists := existingPaths[clean]; exists {
-			if clean != ".gitignore" {
+			if opts.IsSubpath() {
+				// Never overwrite an existing root workflow or sibling file.
+				continue
+			}
+			if clean != ".gitignore" || versions[clean] == "" {
 				return 0, nil
 			}
 			changes = append(changes, workspace.ManagedFileChange{Path: clean, Operation: workspace.ManagedFileReplace, Content: file.Content, ExpectedVersion: versions[clean]})
@@ -188,32 +238,57 @@ func Scaffold(ctx context.Context, files *workspace.FileStore, scope workspace.S
 	return len(changes), nil
 }
 
+func hasFilesUnder(files []workspace.FileInfo, sub string) bool {
+	prefix := sub + "/"
+	for _, f := range files {
+		clean := path.Clean(strings.TrimPrefix(f.Path, "./"))
+		if clean == sub || strings.HasPrefix(clean, prefix) {
+			return true
+		}
+	}
+	return false
+}
+
 // BuildWorkflow writes t's build workflow, from its scaffold, into a working
 // copy that has content but not that file (an imported repository, say):
 // without it nothing builds the project's images. Nothing else of the
 // scaffold is touched. It returns the path it wrote, or "".
 func BuildWorkflow(ctx context.Context, files *workspace.FileStore, scope workspace.Scope, t Template, fetch Fetch) (string, error) {
+	return BuildWorkflowSubpath(ctx, files, scope, t, fetch, SubpathOptions{})
+}
+
+// BuildWorkflowSubpath writes t's build workflow (rewritten for opts.Path and
+// disambiguated to opts.EffectiveWorkflowFile when opts.IsSubpath()) at the
+// SourceWorkspace root.
+func BuildWorkflowSubpath(ctx context.Context, files *workspace.FileStore, scope workspace.Scope, t Template, fetch Fetch, opts SubpathOptions) (string, error) {
 	if files == nil || t.ScaffoldRepo == "" || t.BuildWorkflowPath == "" {
 		return "", nil
 	}
 	if fetch == nil {
 		fetch = scaffold.Fetch
 	}
-	want := path.Clean(strings.TrimPrefix(t.BuildWorkflowPath, "/"))
-	present := func() (bool, error) {
-		list, err := files.ListFiles(ctx, scope, workspace.ListOptions{})
+	src := path.Clean(strings.TrimPrefix(t.BuildWorkflowPath, "/"))
+	if strings.TrimSpace(opts.WorkflowFile) != "" {
+		validated, err := ValidateWorkflowFile(opts.WorkflowFile)
 		if err != nil {
-			return false, fmt.Errorf("listing workspace: %w", err)
+			return "", err
 		}
-		if list.Truncated {
-			return false, fmt.Errorf("listing workspace before build workflow seed was truncated at %d files", list.Limit)
+		opts.WorkflowFile = validated
+	}
+	if opts.PackagePrefix != "" {
+		validated, err := ValidatePackagePrefix(opts.PackagePrefix)
+		if err != nil {
+			return "", err
 		}
-		for _, f := range list.Files {
-			if path.Clean(f.Path) == want {
-				return true, nil
-			}
+		opts.PackagePrefix = validated
+	}
+	want := opts.EffectiveWorkflowFile(t.BuildWorkflowPath)
+	present := func() (bool, error) {
+		exists, err := files.FileExists(ctx, scope, want)
+		if err != nil {
+			return false, fmt.Errorf("checking %s: %w", want, err)
 		}
-		return false, nil
+		return exists, nil
 	}
 	if found, err := present(); err != nil || found {
 		return "", err
@@ -223,18 +298,22 @@ func BuildWorkflow(ctx context.Context, files *workspace.FileStore, scope worksp
 		return "", fmt.Errorf("fetching scaffold %s@%s: %w", t.ScaffoldRepo, t.ScaffoldRef, err)
 	}
 	for _, f := range fetched {
-		if path.Clean(f.Path) != want {
+		if path.Clean(f.Path) != src {
 			continue
 		}
 		if found, err := present(); err != nil || found {
 			return "", err
 		}
-		if _, err := files.ApplyManagedTransaction(ctx, scope, []workspace.ManagedFileChange{{Path: want, Operation: workspace.ManagedFileCreate, Content: f.Content}}); err != nil {
+		content := f.Content
+		if opts.IsSubpath() {
+			content = RewriteWorkflowForSubpath(content, opts, want)
+		}
+		if _, err := files.ApplyManagedTransaction(ctx, scope, []workspace.ManagedFileChange{{Path: want, Operation: workspace.ManagedFileCreate, Content: content}}); err != nil {
 			return "", fmt.Errorf("seeding %s: %w", want, err)
 		}
 		return want, nil
 	}
-	return "", fmt.Errorf("scaffold %s@%s has no %s", t.ScaffoldRepo, t.ScaffoldRef, want)
+	return "", fmt.Errorf("scaffold %s@%s has no %s", t.ScaffoldRepo, t.ScaffoldRef, src)
 }
 
 // Imported is what an import loaded.

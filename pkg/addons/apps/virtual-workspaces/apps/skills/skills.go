@@ -45,6 +45,7 @@ import (
 
 	aiskills "github.com/railgrid/railgrid/pkg/addons/ai/skills"
 	appsv1alpha1 "github.com/railgrid/railgrid/pkg/addons/apps/apis/v1alpha1"
+	"github.com/railgrid/railgrid/pkg/addons/apps/utils/bindings"
 	"github.com/railgrid/railgrid/pkg/addons/apps/utils/projectledger"
 	"github.com/railgrid/railgrid/pkg/addons/apps/virtual-workspaces/apps/verbs"
 	"github.com/railgrid/railgrid/pkg/addons/apps/workspace"
@@ -134,8 +135,8 @@ func viewOf(entry aiskills.Entry) skillView {
 	}
 }
 
-func scopeOf(call verbs.Call, p *appsv1alpha1.Project) workspace.Scope {
-	return workspace.Scope{Cluster: call.Cluster, ProjectName: p.Name, ProjectUID: string(p.UID)}
+func scopeOf(ctx context.Context, call verbs.Call, p *appsv1alpha1.Project) workspace.Scope {
+	return bindings.ResolveProjectScope(ctx, call.Workspace.Client, call.Cluster, p)
 }
 
 // withLedger carries the working copy's ledger, on the Project's status.
@@ -160,7 +161,7 @@ func Catalog(ctx context.Context, files *workspace.FileStore, c client.Client, c
 	disable := false
 	if files != nil {
 		var err error
-		activations, _, err = readMetadata(withLedger(ctx, c), files, workspace.Scope{Cluster: cluster, ProjectName: p.Name, ProjectUID: string(p.UID)})
+		activations, _, err = readMetadataAt(withLedger(ctx, c), files, bindings.ResolveProjectScope(ctx, c, cluster, p), projectMetadataPath(p))
 		disable = err != nil
 	}
 	return aiskills.Resolve(ctx, aiskills.ResolveOptions{

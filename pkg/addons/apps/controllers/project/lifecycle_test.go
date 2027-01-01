@@ -57,6 +57,7 @@ func newFullWorkspace(t *testing.T, objects ...client.Object) *workspace {
 	for _, gvk := range []schema.GroupVersionKind{
 		InstanceGVK, bindings.RepositoryGVK, connectionGVK, templateGVK, commitGVK, repositoryBuildStatusGVK,
 		appsv1alpha1.SchemeGroupVersion.WithKind("Project"),
+		appsv1alpha1.SchemeGroupVersion.WithKind("SourceWorkspace"),
 	} {
 		mapper.Add(gvk, meta.RESTScopeRoot)
 	}
@@ -65,7 +66,7 @@ func newFullWorkspace(t *testing.T, objects ...client.Object) *workspace {
 		WithScheme(appsscheme.NewScheme()).
 		WithRESTMapper(mapper).
 		WithObjects(objects...).
-		WithStatusSubresource(&appsv1alpha1.Project{}).
+		WithStatusSubresource(&appsv1alpha1.Project{}, &appsv1alpha1.SourceWorkspace{}).
 		Build()
 	return &workspace{client: c, config: &rest.Config{Host: "http://127.0.0.1:1"}}
 }
@@ -430,8 +431,8 @@ func adoptedRepository() *unstructured.Unstructured {
 	}}
 }
 
-// Two projects importing one Repository: the first claim wins, the second
-// is told so and imports nothing.
+// Two projects importing the same Repository path on the same branch: the
+// second project is rejected with PathOverlap and imports nothing.
 func TestReconcileLosesTheClaimRace(t *testing.T) {
 	first := newProject(t)
 	first.Finalizers = []string{appsv1alpha1.ProjectFinalizer}
@@ -457,13 +458,14 @@ func TestReconcileLosesTheClaimRace(t *testing.T) {
 		t.Fatal(err)
 	}
 	got := w.project(t, "shop-again")
-	claimed := meta.FindStatusCondition(got.Status.Conditions, appsv1alpha1.ProjectConditionRepositoryClaimed)
-	seeded := meta.FindStatusCondition(got.Status.Conditions, appsv1alpha1.ProjectConditionSourceSeeded)
-	if claimed == nil || claimed.Reason != "ClaimedByAnotherProject" || seeded == nil || seeded.Reason != seedNoClaimReason {
-		t.Errorf("the loser's conditions: claimed %+v seeded %+v", claimed, seeded)
+	swsCond := meta.FindStatusCondition(got.Status.Conditions, appsv1alpha1.ProjectConditionSourceWorkspaceReady)
+	if swsCond == nil || swsCond.Status != metav1.ConditionFalse || swsCond.Reason != "PathOverlap" {
+		t.Errorf("expected PathOverlap on overlapping sibling, got %+v", swsCond)
 	}
+	// Deterministic (CreationTimestamp, Name) tie-break: "shop" wins over
+	// "shop-again", preventing mutual PathOverlap deadlock.
 	if checkouts != 1 {
-		t.Errorf("%d imports, want the winner's only", checkouts)
+		t.Errorf("expected 1 checkout for winning project \"shop\" (not mutual deadlock), got %d", checkouts)
 	}
 }
 

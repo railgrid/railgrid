@@ -76,6 +76,27 @@ export interface ProjectSummary {
   thumbnail?: ProjectThumbnail
 }
 
+export interface ProjectDevelopmentSpec {
+  installCommand?: string
+  startCommand?: string
+  watchPaths?: string[]
+}
+
+export interface SourceWorkspaceView {
+  name?: string
+  branch?: string
+  phase?: string
+  synced?: boolean
+  syncConflict?: boolean
+  conflictPaths?: string[]
+  headCommitSHA?: string
+  upstreamCommitSHA?: string
+  uncommittedPaths?: string[]
+  pullRequestRef?: string
+  pullRequestURL?: string
+  attachedProjects?: string[]
+}
+
 export interface ProjectCR extends KubeObject {
   metadata: KubeObject['metadata'] & {
     name: string
@@ -87,7 +108,20 @@ export interface ProjectCR extends KubeObject {
     displayName?: string
     description?: string
     template?: { name?: string }
-    repository?: { repositoryRef?: string; name?: string; connectionRef?: string }
+    sourceWorkspaceRef?: string
+    repository?: {
+      repositoryRef?: string
+      name?: string
+      connectionRef?: string
+      branch?: string
+      path?: string
+      includePaths?: string[]
+      workflowFile?: string
+      packagePrefix?: string
+      publishMode?: 'direct' | 'pullRequest' | string
+      baseBranch?: string
+    }
+    development?: ProjectDevelopmentSpec
     sharing?: { visibility?: string; accessMode?: string }
     model?: string
   }
@@ -114,6 +148,9 @@ export interface ProjectDevelopmentAddon {
 
 export interface ProjectView extends ProjectSummary {
   sourceRevision?: number
+  sourceWorkspaceRef?: string
+  sourceWorkspace?: SourceWorkspaceView
+  development?: ProjectDevelopmentSpec
   developmentAddon?: ProjectDevelopmentAddon
   setup?: {
     state?: string
@@ -126,6 +163,13 @@ export interface ProjectView extends ProjectSummary {
     name?: string
     connectionRef?: string
     htmlURL?: string
+    branch?: string
+    path?: string
+    includePaths?: string[]
+    workflowFile?: string
+    packagePrefix?: string
+    publishMode?: 'direct' | 'pullRequest' | string
+    baseBranch?: string
     status?: string
     message?: string
     ready?: boolean
@@ -142,16 +186,23 @@ export interface ProjectView extends ProjectSummary {
   thumbnail?: ProjectThumbnail
 }
 
+export type ProjectFileOwnership = 'owned' | 'shared' | 'sibling' | 'workspace'
+
 export interface ProjectFileEntry {
   path: string
   name?: string
   dir?: boolean
   size?: number
   version?: string
+  ownership?: ProjectFileOwnership
+  ownerProject?: string
 }
 
 export interface ProjectFileList {
   files: ProjectFileEntry[]
+  truncated?: boolean
+  limit?: number
+  scope?: string
 }
 
 export interface ProjectFileContent {
@@ -307,12 +358,25 @@ function appsClient(ctx: RailgridContext): KubeClient {
   return createKubeClient({ fetch: ctx.fetch, cluster: ctx.cluster, fieldManager: 'railgrid-agents-studio' })
 }
 
-interface Envelope<T> {
-  result?: T
-  error?: { code?: string; message?: string; conflict?: { code?: string; path?: string; changedFiles?: string[] } }
+export interface ProjectVerbConflict {
+  code?: string
+  path?: string
+  ownerProject?: string
+  message?: string
+  changedFiles?: string[]
 }
 
-function parseVerbResponse<T>(status: number, text: string, statusText = ''): T {
+interface Envelope<T> {
+  result?: T
+  error?: {
+    code?: string
+    message?: string
+    details?: { conflict?: ProjectVerbConflict }
+    conflict?: ProjectVerbConflict
+  }
+}
+
+export function parseVerbResponse<T>(status: number, text: string, statusText = ''): T {
   let body: (Envelope<T> & { message?: string }) | undefined
   if (text.trim()) {
     try {
@@ -324,17 +388,18 @@ function parseVerbResponse<T>(status: number, text: string, statusText = ''): T 
       throw new Error('Unexpected non-JSON response from apps API')
     }
   }
+  const conflict = body?.error?.details?.conflict ?? body?.error?.conflict
   if (status < 200 || status >= 300) {
     throw Object.assign(
       new Error(body?.error?.message || body?.message || text.trim() || statusText || `HTTP ${status}`),
-      { status, ...(body?.error?.conflict ? { conflict: body.error.conflict } : {}) },
+      { status, ...(conflict ? { conflict } : {}) },
     )
   }
   if (body && typeof body === 'object' && ('result' in body || 'error' in body)) {
     if (body.error) {
       throw Object.assign(
         new Error(body.error.message || body.error.code || 'Apps request failed'),
-        { status, ...(body.error.conflict ? { conflict: body.error.conflict } : {}) },
+        { status, ...(conflict ? { conflict } : {}) },
       )
     }
     return body.result as T
@@ -477,11 +542,64 @@ export async function getProjectThumbnail(
   return blob
 }
 
+export interface ImportRepositoryProjectRef {
+  name: string
+  displayName?: string
+  path?: string
+  branch?: string
+}
+
 export interface ImportRepositoryOption {
   ref: string
   name?: string
   connectionRef?: string
   htmlURL?: string
+  defaultBranch?: string
+  projectCount?: number
+  projects?: ImportRepositoryProjectRef[]
+}
+
+export interface MonorepoCandidateProject {
+  path: string
+  suggestedName: string
+  displayName: string
+  suggestedTemplate?: string
+  includePaths?: string[]
+  kind?: string
+  existingProject?: string
+  markers?: string[]
+}
+
+export interface MonorepoExistingProject {
+  name: string
+  displayName?: string
+  path: string
+  branch?: string
+}
+
+export interface MonorepoDiscoveryResult {
+  repositoryRef: string
+  branch?: string
+  workspaceFiles?: string[]
+  candidates: MonorepoCandidateProject[]
+  existingProjects?: MonorepoExistingProject[]
+}
+
+export interface CreateProjectBody {
+  name?: string
+  displayName?: string
+  description?: string
+  prompt?: string
+  templateName?: string
+  existingRepositoryRef?: string
+  branch?: string
+  path?: string
+  includePaths?: string[]
+  workflowFile?: string
+  packagePrefix?: string
+  publishMode?: 'direct' | 'pullRequest' | string
+  baseBranch?: string
+  development?: ProjectDevelopmentSpec
 }
 
 export interface CodeConnectionOption {
@@ -494,6 +612,28 @@ export async function listImportRepositories(ctx: RailgridContext): Promise<Impo
   await ensureStudio(ctx)
   const body = await callVerb<{ repositories?: ImportRepositoryOption[] }>(ctx, 'studios', STUDIO_NAME, 'import-repositories')
   return body?.repositories ?? []
+}
+
+export async function discoverMonorepo(
+  ctx: RailgridContext,
+  input: { existingRepositoryRef: string; branch?: string },
+): Promise<MonorepoDiscoveryResult> {
+  await ensureStudio(ctx)
+  const payload: Record<string, unknown> = {
+    existingRepositoryRef: input.existingRepositoryRef.trim(),
+  }
+  if (input.branch?.trim()) payload.branch = input.branch.trim()
+  const body = await callVerb<MonorepoDiscoveryResult>(ctx, 'studios', STUDIO_NAME, 'discover-monorepo', {
+    method: 'POST',
+    input: payload,
+  })
+  return {
+    repositoryRef: body?.repositoryRef ?? input.existingRepositoryRef,
+    ...(body?.branch ? { branch: body.branch } : {}),
+    ...(body?.workspaceFiles ? { workspaceFiles: body.workspaceFiles } : {}),
+    candidates: body?.candidates ?? [],
+    ...(body?.existingProjects ? { existingProjects: body.existingProjects } : {}),
+  }
 }
 
 const CODE_R = {
@@ -509,7 +649,7 @@ export async function listCodeConnections(ctx: RailgridContext): Promise<CodeCon
 
 export async function registerExistingRepository(
   ctx: RailgridContext,
-  input: { connectionRef: string; owner: string; repo: string },
+  input: { connectionRef: string; owner: string; repo: string; connectionOwner?: string },
 ): Promise<{ ref: string; name: string }> {
   const client = createKubeClient({ fetch: ctx.fetch, cluster: ctx.cluster, fieldManager: 'railgrid-agents-studio' })
   return registerExistingCodeRepository({
@@ -520,7 +660,7 @@ export async function registerExistingRepository(
 
 export async function createProject(
   ctx: RailgridContext,
-  body: { name?: string; displayName?: string; description?: string; prompt?: string; templateName?: string; existingRepositoryRef?: string },
+  body: CreateProjectBody,
 ): Promise<ProjectView> {
   await ensureStudio(ctx)
   return callVerb<ProjectView>(ctx, 'studios', STUDIO_NAME, 'create-project', {
@@ -531,7 +671,7 @@ export async function createProject(
 
 export async function createProjectStream(
   ctx: RailgridContext,
-  body: { name?: string; displayName?: string; description?: string; prompt?: string; templateName?: string; existingRepositoryRef?: string },
+  body: CreateProjectBody,
   onStatus?: (message: string) => void,
   signal?: AbortSignal,
 ): Promise<ProjectView> {
@@ -582,6 +722,62 @@ export async function uploadProjectFiles(
     method: 'POST',
     input,
   })
+}
+
+export interface ProjectMonorepoPatch {
+  branch?: string | null
+  path?: string | null
+  includePaths?: string[] | null
+  workflowFile?: string | null
+  packagePrefix?: string | null
+  publishMode?: 'direct' | 'pullRequest' | string | null
+  baseBranch?: string | null
+  development?: {
+    installCommand?: string | null
+    startCommand?: string | null
+    watchPaths?: string[] | null
+  } | null
+}
+
+export async function updateProjectMonorepoConfig(
+  ctx: RailgridContext,
+  name: string,
+  patch: ProjectMonorepoPatch,
+  uid?: string,
+): Promise<ProjectCR> {
+  const repositoryPatch: Record<string, unknown> = {}
+  if ('branch' in patch) repositoryPatch.branch = patch.branch?.trim() || null
+  if ('path' in patch) repositoryPatch.path = patch.path?.trim() || '.'
+  if ('includePaths' in patch) {
+    const clean = (patch.includePaths ?? []).map(p => p.trim()).filter(Boolean)
+    repositoryPatch.includePaths = clean.length ? clean : null
+  }
+  if ('workflowFile' in patch) repositoryPatch.workflowFile = patch.workflowFile?.trim() || null
+  if ('packagePrefix' in patch) repositoryPatch.packagePrefix = patch.packagePrefix?.trim() || null
+  if ('publishMode' in patch) repositoryPatch.publishMode = patch.publishMode?.trim() || null
+  if ('baseBranch' in patch) repositoryPatch.baseBranch = patch.baseBranch?.trim() || null
+
+  const spec: Record<string, unknown> = {}
+  if (Object.keys(repositoryPatch).length) spec.repository = repositoryPatch
+  if ('development' in patch) {
+    if (!patch.development) {
+      spec.development = null
+    } else {
+      const devPatch: Record<string, unknown> = {}
+      if ('installCommand' in patch.development) devPatch.installCommand = patch.development.installCommand?.trim() || null
+      if ('startCommand' in patch.development) devPatch.startCommand = patch.development.startCommand?.trim() || null
+      if ('watchPaths' in patch.development) {
+        const clean = (patch.development.watchPaths ?? []).map(p => p.trim()).filter(Boolean)
+        devPatch.watchPaths = clean.length ? clean : null
+      }
+      if (Object.keys(devPatch).length) spec.development = devPatch
+    }
+  }
+
+  return appsClient(ctx).patch<ProjectCR>(APPS_R.projects, name, {
+    ...(uid ? { metadata: { uid } } : {}),
+    spec,
+  }, { type: 'merge' })
 }
 
 export async function updateProjectDetails(
@@ -645,8 +841,14 @@ export async function setPreviewAccess(
   })
 }
 
-export async function listProjectFiles(ctx: RailgridContext, name: string): Promise<ProjectFileList> {
-  return callVerb<ProjectFileList>(ctx, 'projects', name, 'files')
+export async function listProjectFiles(
+  ctx: RailgridContext,
+  name: string,
+  opts?: { scope?: 'closure' | 'workspace' },
+): Promise<ProjectFileList> {
+  return callVerb<ProjectFileList>(ctx, 'projects', name, 'files', {
+    query: opts?.scope === 'workspace' ? { scope: 'workspace' } : undefined,
+  })
 }
 
 export async function readProjectFile(ctx: RailgridContext, name: string, path: string): Promise<ProjectFileContent> {

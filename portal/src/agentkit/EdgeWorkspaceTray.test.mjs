@@ -135,6 +135,7 @@ function mountTrayScript(initialProps = {}) {
       openEditProject,
       openBranchesModal,
       pickBranch,
+      onCreatedHosted,
       customBranchCount,
       defaultBaseRefFor,
     }`,
@@ -547,4 +548,23 @@ test('ConfigureBranchesModal selects defaultBaseRef by default and pins Default 
     { name: 'main', isDefault: false, isHead: true },
     { name: 'feat/beta', isDefault: false, isHead: false },
   ])
+})
+
+test('EdgeWorkspaceTray onCreatedHosted ignores partialFailure so modal stays open without navigating away', () => {
+  const t = mountTrayScript()
+  t.openMenu.value = 'project'
+  t.editingProject.value = t.props.catalog.projects[0]
+
+  t.onCreatedHosted('created-1', { imported: true, batchCount: 1, partialFailure: true })
+  assert.equal(t.emitted.length, 0)
+  assert.equal(t.openMenu.value, 'project')
+  assert.ok(t.editingProject.value)
+
+  t.onCreatedHosted('created-1', { imported: true, batchCount: 2 })
+  assert.deepEqual(t.emitted, [
+    { event: 'update:modelValue', args: [null] },
+    { event: 'imported-hosted-project', args: ['created-1'] },
+  ])
+  assert.equal(t.openMenu.value, null)
+  assert.equal(t.editingProject.value, null)
 })

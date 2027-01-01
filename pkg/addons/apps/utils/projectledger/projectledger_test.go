@@ -320,7 +320,7 @@ func TestLedgerRejectsOversizedMultibyteWorkspaceStatusBeforeStatusWrite(t *test
 	projects := newFakeProjects()
 	ledger := New(projects)
 	scope := workspace.Scope{Cluster: "org-ws", ProjectName: "demo", ProjectUID: "uid-demo"}
-	paths := make([]string, 400)
+	paths := make([]string, 700)
 	for i := range paths {
 		// Each path is under the path-byte limit, but its UTF-8 encoding is
 		// several times longer than its character count.
@@ -767,6 +767,25 @@ func TestLedgerRefusesToSilentlyDropPathsPastTheBound(t *testing.T) {
 	}
 	if projects.patches != 0 {
 		t.Fatal("sent a patch the API server would have rejected")
+	}
+}
+
+func TestLedgerAccepts1550UncommittedPaths(t *testing.T) {
+	ctx := context.Background()
+	projects := newFakeProjects()
+	ledger := New(projects)
+	scope := workspace.Scope{Cluster: "org-ws", ProjectName: "demo", ProjectUID: "uid-demo"}
+	rec, err := ledger.Update(ctx, scope, func(record *workspace.LedgerRecord) (bool, error) {
+		for i := 0; i < 1550; i++ {
+			record.UncommittedPaths = append(record.UncommittedPaths, fmt.Sprintf("assets/img-%04d.png", i))
+		}
+		return true, nil
+	})
+	if err != nil {
+		t.Fatalf("1,550 uncommitted paths rejected: %v", err)
+	}
+	if len(rec.UncommittedPaths) != 1550 {
+		t.Fatalf("got %d uncommitted paths, want 1550", len(rec.UncommittedPaths))
 	}
 }
 

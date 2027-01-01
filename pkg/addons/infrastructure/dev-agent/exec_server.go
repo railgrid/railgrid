@@ -110,6 +110,7 @@ type execResponse struct {
 type persistentExecRequest struct {
 	Argv           []string `json:"argv"`
 	WorkDir        string   `json:"workDir,omitempty"`
+	DefaultWorkDir string   `json:"defaultWorkDir,omitempty"`
 	TimeoutMS      int      `json:"timeoutMs,omitempty"`
 	MaxOutputBytes int      `json:"maxOutputBytes,omitempty"`
 	SourceRevision uint64   `json:"sourceRevision,omitempty"`
@@ -463,7 +464,11 @@ func startPersistentExecWithContext(parent context.Context, workspace string, ex
 		return nil, fmt.Errorf("open execution workspace: %w", err)
 	}
 	defer func() { _ = root.Close() }()
-	workDir, err := cleanExecWorkDir(req.WorkDir)
+	effectiveWorkDir := req.WorkDir
+	if strings.TrimSpace(effectiveWorkDir) == "" {
+		effectiveWorkDir = req.DefaultWorkDir
+	}
+	workDir, err := cleanExecWorkDir(effectiveWorkDir)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", errExecInvalidWorkdir, err)
 	}
@@ -479,7 +484,7 @@ func startPersistentExecWithContext(parent context.Context, workspace string, ex
 		return nil, fmt.Errorf("%w: read workspace manifest: %w", errExecSourceConflict, err)
 	}
 	if unsynced {
-		if found && len(manifest.PendingReloadCommands) > 0 {
+		if found && manifestHasPendingReload(manifest) {
 			return nil, fmt.Errorf("%w: source revision dependency reload is still pending", errExecSourceConflict)
 		}
 	} else {
@@ -492,7 +497,7 @@ func startPersistentExecWithContext(parent context.Context, workspace string, ex
 		if normalizeSourceDigest(manifest.SourceDigest) != normalizeSourceDigest(req.SourceDigest) {
 			return nil, fmt.Errorf("%w: source digest does not match the applied workspace manifest", errExecSourceConflict)
 		}
-		if len(manifest.PendingReloadCommands) > 0 {
+		if manifestHasPendingReload(manifest) {
 			return nil, fmt.Errorf("%w: source revision dependency reload is still pending", errExecSourceConflict)
 		}
 		if err := verifyWorkspaceManifest(root, manifest); err != nil {

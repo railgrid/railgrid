@@ -81,7 +81,7 @@ func TestFinalizeLeavesAddonRequestsUntouched(t *testing.T) {
 
 	var addonRequestDeletes atomic.Int32
 	mapper := meta.NewDefaultRESTMapper(nil)
-	for _, gvk := range []schema.GroupVersionKind{InstanceGVK, bindings.RepositoryGVK, connectionGVK, addonRequestGVK, appsv1alpha1.SchemeGroupVersion.WithKind("Project")} {
+	for _, gvk := range []schema.GroupVersionKind{InstanceGVK, bindings.RepositoryGVK, connectionGVK, addonRequestGVK, appsv1alpha1.SchemeGroupVersion.WithKind("Project"), appsv1alpha1.SchemeGroupVersion.WithKind("SourceWorkspace")} {
 		mapper.Add(gvk, meta.RESTScopeRoot)
 	}
 	mapper.Add(corev1.SchemeGroupVersion.WithKind("Secret"), meta.RESTScopeNamespace)
@@ -89,7 +89,7 @@ func TestFinalizeLeavesAddonRequestsUntouched(t *testing.T) {
 		WithScheme(appsscheme.NewScheme()).
 		WithRESTMapper(mapper).
 		WithObjects(p, inst, repo, devAR, prodAR).
-		WithStatusSubresource(&appsv1alpha1.Project{}).
+		WithStatusSubresource(&appsv1alpha1.Project{}, &appsv1alpha1.SourceWorkspace{}).
 		WithInterceptorFuncs(interceptor.Funcs{
 			Delete: func(ctx context.Context, cl client.WithWatch, obj client.Object, opts ...client.DeleteOption) error {
 				if obj.GetObjectKind().GroupVersionKind() == addonRequestGVK {

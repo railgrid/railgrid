@@ -66,6 +66,9 @@ const (
 	// RepositoryClaimed says whether the project holds its claim on an
 	// adopted (imported) Repository.
 	ProjectConditionRepositoryClaimed = "RepositoryClaimed"
+	// SourceWorkspaceReady says whether the project's shared SourceWorkspace
+	// is resolved, healthy, and free of path-overlap or sync conflicts.
+	ProjectConditionSourceWorkspaceReady = "SourceWorkspaceReady"
 	// SourceSeeded says whether the working copy holds what the project was
 	// created with: the Template's scaffold, or the imported Repository's
 	// tree (status.seed).
@@ -132,6 +135,13 @@ type ProjectSpec struct {
 	// +kubebuilder:validation:MaxLength=253
 	Model string `json:"model,omitempty"`
 
+	// SourceWorkspaceRef names the SourceWorkspace backing this Project's
+	// working copy. Populated automatically by the Project controller from
+	// spec.repository (or an unattached SourceWorkspace when repo-less).
+	// +optional
+	// +kubebuilder:validation:MaxLength=253
+	SourceWorkspaceRef string `json:"sourceWorkspaceRef,omitempty"`
+
 	// Repository is the code Repository the project's source is in.
 	// +optional
 	Repository *ProjectRepositoryBinding `json:"repository,omitempty"`
@@ -142,6 +152,12 @@ type ProjectSpec struct {
 	// or logs work.
 	// +optional
 	Template *ProjectTemplateSpec `json:"template,omitempty"`
+
+	// Development holds optional per-project development command overrides
+	// layered on top of the Template defaults. devImage remains strictly
+	// Template-owned and cannot be overridden here.
+	// +optional
+	Development *ProjectDevelopmentSpec `json:"development,omitempty"`
 
 	// Memory is durable context the assistant considers for this project.
 	// +optional
@@ -332,7 +348,31 @@ type ProjectTemplateSpec struct {
 	Name string `json:"name"`
 }
 
-// ProjectRepositoryBinding names the code Repository behind a Project.
+// ProjectDevelopmentSpec holds optional per-project dev sandbox command
+// overrides layered on top of the Template defaults. devImage remains
+// strictly Template-owned.
+type ProjectDevelopmentSpec struct {
+	// InstallCommand optionally overrides the dependency-install command run
+	// inside the development sandbox (typically at workspace root).
+	// +optional
+	// +kubebuilder:validation:MaxLength=1024
+	InstallCommand string `json:"installCommand,omitempty"`
+
+	// StartCommand optionally overrides the supervised app start command.
+	// +optional
+	// +kubebuilder:validation:MaxLength=1024
+	StartCommand string `json:"startCommand,omitempty"`
+
+	// WatchPaths lists additional repo-relative paths/globs that trigger
+	// reload/resync inside the development sandbox.
+	// +optional
+	// +kubebuilder:validation:MaxItems=128
+	// +kubebuilder:validation:items:MaxLength=1024
+	WatchPaths []string `json:"watchPaths,omitempty"`
+}
+
+// ProjectRepositoryBinding names the code Repository and monorepo subpath
+// behind a Project.
 type ProjectRepositoryBinding struct {
 	// RepositoryRef names the Repository in the same workspace.
 	// +kubebuilder:validation:Required
@@ -355,6 +395,54 @@ type ProjectRepositoryBinding struct {
 	// binding that is not adopted, and never deletes an adopted one.
 	// +optional
 	Adopted bool `json:"adopted,omitempty"`
+
+	// Branch is the tracked branch of RepositoryRef. Empty defaults to the
+	// Repository's default branch.
+	// +optional
+	// +kubebuilder:validation:MaxLength=255
+	Branch string `json:"branch,omitempty"`
+
+	// Path is the normalized repo-relative root owned by this Project. Empty
+	// defaults to "." (whole repository). Projects sharing (repositoryRef,
+	// branch) must have non-overlapping paths.
+	// +optional
+	// +kubebuilder:validation:MaxLength=1024
+	Path string `json:"path,omitempty"`
+
+	// IncludePaths lists shared repo-relative paths/globs (such as
+	// pnpm-workspace.yaml, package.json, pnpm-lock.yaml, packages/ui/**,
+	// go.mod, pkg/**) included in this Project's closure alongside Path.
+	// Overlapping IncludePaths across sibling Projects are allowed.
+	// +optional
+	// +kubebuilder:validation:MaxItems=128
+	// +kubebuilder:validation:items:MaxLength=1024
+	IncludePaths []string `json:"includePaths,omitempty"`
+
+	// WorkflowFile is the repo-relative GitHub Actions workflow path
+	// (default ".github/workflows/build.yaml" when Path is ".", or
+	// ".github/workflows/build-<project>.yaml" otherwise).
+	// +optional
+	// +kubebuilder:validation:MaxLength=253
+	WorkflowFile string `json:"workflowFile,omitempty"`
+
+	// PackagePrefix overrides the GHCR package prefix matched for this
+	// Project's releases (default "<repo>/<component>" when Path is ".", or
+	// "<repo>/<project>/<component>" otherwise).
+	// +optional
+	// +kubebuilder:validation:MaxLength=253
+	// +kubebuilder:validation:Pattern="^[a-z0-9]+([._/-][a-z0-9]+)*$"
+	PackagePrefix string `json:"packagePrefix,omitempty"`
+
+	// PublishMode selects how this Project's SourceWorkspace publishes
+	// changes ("direct" default or "pullRequest").
+	// +optional
+	// +kubebuilder:validation:Enum=direct;pullRequest
+	PublishMode string `json:"publishMode,omitempty"`
+
+	// BaseBranch is the PR target branch when PublishMode is "pullRequest".
+	// +optional
+	// +kubebuilder:validation:MaxLength=255
+	BaseBranch string `json:"baseBranch,omitempty"`
 }
 
 // ProjectMemory is the project's memory document.
@@ -791,6 +879,12 @@ type ProjectDevelopmentStatus struct {
 	// +optional
 	// +kubebuilder:validation:MaxLength=64
 	ObservedSyncRequest string `json:"observedSyncRequest,omitempty"`
+
+	// ObservedSpecDigest is the digest of the last development/repository spec
+	// configuration synced to the sandbox.
+	// +optional
+	// +kubebuilder:validation:MaxLength=64
+	ObservedSpecDigest string `json:"observedSpecDigest,omitempty"`
 }
 
 // ProjectDevelopmentComponentStatus is one development component's revision
@@ -926,7 +1020,7 @@ type ProjectWorkspaceStatus struct {
 	// +optional
 	// +listType=map
 	// +listMapKey=path
-	// +kubebuilder:validation:MaxItems=1024
+	// +kubebuilder:validation:MaxItems=5000
 	SourcePathAttributions []ProjectSourcePathAttribution `json:"sourcePathAttributions,omitempty"`
 
 	// UncommittedPaths are the working-copy paths that differ from the last
@@ -935,7 +1029,7 @@ type ProjectWorkspaceStatus struct {
 	// paths.
 	// +optional
 	// +listType=atomic
-	// +kubebuilder:validation:MaxItems=1024
+	// +kubebuilder:validation:MaxItems=5000
 	// +kubebuilder:validation:items:MaxLength=1024
 	UncommittedPaths []string `json:"uncommittedPaths,omitempty"`
 
@@ -945,7 +1039,7 @@ type ProjectWorkspaceStatus struct {
 	// +optional
 	// +listType=map
 	// +listMapKey=path
-	// +kubebuilder:validation:MaxItems=1024
+	// +kubebuilder:validation:MaxItems=5000
 	SourceDeletions []ProjectSourceDeletion `json:"sourceDeletions,omitempty"`
 
 	// PendingCommit is a RepositoryCommit the code add-on accepted and has
@@ -1062,7 +1156,7 @@ type ProjectPendingCommit struct {
 	// Paths are the paths the commit carried, deletions included.
 	// +optional
 	// +listType=atomic
-	// +kubebuilder:validation:MaxItems=1024
+	// +kubebuilder:validation:MaxItems=5000
 	// +kubebuilder:validation:items:MaxLength=1024
 	Paths []string `json:"paths,omitempty"`
 
@@ -1075,7 +1169,7 @@ type ProjectPendingCommit struct {
 	// them. A path in none of them has no single author.
 	// +optional
 	// +listType=atomic
-	// +kubebuilder:validation:MaxItems=1024
+	// +kubebuilder:validation:MaxItems=5000
 	Attributions []ProjectCommitAttribution `json:"attributions,omitempty"`
 
 	// RequestedAt is when the commit was asked for.
@@ -1117,7 +1211,7 @@ type ProjectCommitAttribution struct {
 	// +kubebuilder:validation:MaxLength=253
 	RunID string `json:"runID"`
 
-	// +kubebuilder:validation:MaxItems=1024
+	// +kubebuilder:validation:MaxItems=5000
 	// +kubebuilder:validation:items:MaxLength=1024
 	Paths []string `json:"paths"`
 }
@@ -1134,7 +1228,7 @@ type ProjectCommitSettlement struct {
 	// Paths are the committed paths to clear from the dirty set.
 	// +optional
 	// +listType=atomic
-	// +kubebuilder:validation:MaxItems=1024
+	// +kubebuilder:validation:MaxItems=5000
 	// +kubebuilder:validation:items:MaxLength=1024
 	Paths []string `json:"paths,omitempty"`
 

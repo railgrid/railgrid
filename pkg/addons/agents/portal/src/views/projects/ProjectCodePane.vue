@@ -40,12 +40,14 @@ import {
 import type { ApiClient } from '../../api'
 import type { CodeFileOpenRequest } from '../../types'
 import {
+  getProjectView,
   listProjectFiles,
   readProjectFile,
   readProjectFileBlob,
   readProjectFileVersion,
   uploadProjectFiles,
   type ProjectFileEntry,
+  type ProjectFileOwnership,
 } from '../../projectsApi'
 import CodeFileIcon from './CodeFileIcon.vue'
 import { highlightCodeLines } from './codeHighlight'
@@ -63,6 +65,12 @@ const fileLoading = ref(false)
 const error = ref('')
 const fileError = ref('')
 const files = ref<ProjectFileEntry[]>([])
+const filesTruncated = ref(false)
+const filesLimit = ref<number | undefined>(undefined)
+const workspaceScope = ref<'closure' | 'workspace'>('closure')
+const projectPath = ref('.')
+const projectHasIncludePaths = ref(false)
+const viewLoadedForProject = ref('')
 const selectedPath = ref('')
 const IMAGE_PREVIEW_EXTS = new Set(['png', 'jpg', 'jpeg', 'gif', 'webp', 'avif', 'bmp', 'ico'])
 
@@ -129,6 +137,7 @@ let dragDepth = 0
 const uploadMenuRef = ref<HTMLElement | null>(null)
 
 let listSerial = 0
+let viewSerial = 0
 let readSerial = 0
 let imageAbortController: AbortController | null = null
 let copyResetTimer: ReturnType<typeof setTimeout> | undefined
@@ -163,6 +172,55 @@ const treeRows = computed(() => rootExpanded.value ? flattenCodeTree(tree.value,
 const highlightedLines = computed(() =>
   selectedPath.value && !fileBinary.value ? highlightCodeLines(fileContent.value, selectedPath.value) : [],
 )
+
+const showScopeToggle = computed(() =>
+  workspaceScope.value === 'workspace'
+  || (projectPath.value && projectPath.value !== '.')
+  || projectHasIncludePaths.value
+  || files.value.some(f => f.ownership === 'shared' || f.ownership === 'sibling' || f.ownership === 'workspace'),
+)
+
+const selectedFileEntry = computed(() =>
+  selectedPath.value ? files.value.find(f => f.path === selectedPath.value) ?? null : null,
+)
+
+const selectedOwnership = computed<ProjectFileOwnership | ''>(() =>
+  selectedFileEntry.value?.ownership ?? '',
+)
+
+function fileOwnershipLabel(entry?: { ownership?: ProjectFileOwnership; ownerProject?: string } | null): string {
+  if (!entry?.ownership || entry.ownership === 'owned') return ''
+  if (entry.ownership === 'shared') return 'shared'
+  if (entry.ownership === 'sibling') return entry.ownerProject ? entry.ownerProject : 'sibling'
+  if (entry.ownership === 'workspace') return 'repo'
+  return ''
+}
+
+const defaultUploadDir = computed(() =>
+  projectPath.value && projectPath.value !== '.' ? projectPath.value.replace(/^\/+|\/+$/g, '') : '',
+)
+
+function isReadOnlyEntry(entry?: { ownership?: ProjectFileOwnership } | null): boolean {
+  return entry?.ownership === 'sibling' || entry?.ownership === 'workspace'
+}
+
+function isDirWritable(dirPath: string): boolean {
+  const clean = dirPath.replace(/^\/+|\/+$/g, '')
+  const own = defaultUploadDir.value
+  if (!clean) return own === ''
+  if (own && (clean === own || clean.startsWith(`${own}/`))) return true
+  if (own && own.startsWith(`${clean}/`)) return false
+  const prefix = `${clean}/`
+  const descendants = files.value.filter(f => f.path.startsWith(prefix))
+  if (descendants.length === 0) return own === ''
+  return descendants.every(f => !isReadOnlyEntry(f))
+}
+
+function setWorkspaceScope(next: 'closure' | 'workspace'): void {
+  if (workspaceScope.value === next) return
+  workspaceScope.value = next
+  void loadFiles({ skipView: true })
+}
 
 const breadcrumbDirs = computed(() => {
   if (!selectedPath.value) return [] as Array<{ name: string; path: string }>
@@ -249,6 +307,9 @@ async function selectFile(path: string, opts: { preserveMenu?: boolean; preserve
     highlightRange.value = null
     pendingScrollLine.value = null
   }
+  if (!opts.preserveHighlight && !opts.preserveMenu) {
+    pendingOpenRequest.value = null
+  }
   selectedPath.value = path
   focusedTreePath.value = path
   fileError.value = ''
@@ -308,7 +369,7 @@ async function selectFile(path: string, opts: { preserveMenu?: boolean; preserve
   }
 }
 
-async function loadFiles(): Promise<void> {
+async function loadFiles(opts: { skipView?: boolean } = {}): Promise<void> {
   if (!props.projectName) return
   const targetProject = props.projectName
   const serial = ++listSerial
@@ -317,8 +378,25 @@ async function loadFiles(): Promise<void> {
   error.value = ''
 
   try {
-    const res = await listProjectFiles(props.api.ctx, targetProject)
+    const shouldFetchView = !opts.skipView
+    const currentViewSerial = shouldFetchView ? ++viewSerial : 0
+    const scopeOpt = workspaceScope.value === 'workspace' ? { scope: 'workspace' as const } : undefined
+    const [res, viewRes] = await Promise.all([
+      scopeOpt ? listProjectFiles(props.api.ctx, targetProject, scopeOpt) : listProjectFiles(props.api.ctx, targetProject),
+      shouldFetchView ? getProjectView(props.api.ctx, targetProject).catch(() => null) : Promise.resolve(null),
+    ])
+    if (shouldFetchView && currentViewSerial === viewSerial && props.projectName === targetProject) {
+      if (viewRes) {
+        projectPath.value = viewRes.repository?.path?.trim() || '.'
+        projectHasIncludePaths.value = Boolean(viewRes.repository?.includePaths?.length)
+        viewLoadedForProject.value = targetProject
+      } else {
+        viewLoadedForProject.value = ''
+      }
+    }
     if (serial !== listSerial || props.projectName !== targetProject) return
+    filesTruncated.value = Boolean(res.truncated)
+    filesLimit.value = typeof res.limit === 'number' ? res.limit : undefined
     const nextFiles = (res.files ?? []).filter(f => !f.dir && f.path)
     files.value = nextFiles
 
@@ -339,13 +417,15 @@ async function loadFiles(): Promise<void> {
       await applyOpenRequest(pending)
       return
     }
-    if (pending) pendingOpenRequest.value = null
+    if (pending && (workspaceScope.value === 'workspace' || !showScopeToggle.value)) {
+      pendingOpenRequest.value = null
+    }
 
     const currentStillExists = selectedPath.value && nextFiles.some(f => f.path === selectedPath.value)
     if (currentStillExists) {
       await selectFile(selectedPath.value, { preserveMenu: true, preserveHighlight: true })
     } else {
-      const def = pickDefaultCodeFile(nextFiles)
+      const def = pickDefaultCodeFile(nextFiles, projectPath.value)
       if (def) await selectFile(def, { preserveMenu: true })
     }
   } catch (err) {
@@ -359,8 +439,8 @@ async function loadFiles(): Promise<void> {
         if (files.value.some(f => f.path === latePending.path)) {
           void applyOpenRequest(latePending)
         } else if (latePending.nonce !== startedPendingNonce) {
-          void loadFiles()
-        } else {
+          void loadFiles({ skipView: true })
+        } else if (workspaceScope.value === 'workspace' || !showScopeToggle.value) {
           pendingOpenRequest.value = null
         }
       }
@@ -556,19 +636,29 @@ async function onUploadInputChange(event: Event, isFolder: boolean): Promise<voi
     relativePath: (file as File & { webkitRelativePath?: string }).webkitRelativePath || file.name,
   }))
   if (input) input.value = ''
-  await runUploadCandidates(candidates, '', isFolder)
+  await runUploadCandidates(candidates, defaultUploadDir.value, isFolder)
 }
 
-function onDropzoneDragEnter(event: DragEvent, targetDir = ''): void {
+function onDropzoneDragEnter(event: DragEvent, targetDir = defaultUploadDir.value): void {
   if (!dragCarriesFiles(event) || uploadBusy.value) return
   event.preventDefault()
+  if (!isDirWritable(targetDir)) {
+    if (event.dataTransfer) event.dataTransfer.dropEffect = 'none'
+    dropTargetDir.value = null
+    return
+  }
   dragDepth += 1
   dropTargetDir.value = targetDir
 }
 
-function onDropzoneDragOver(event: DragEvent, targetDir = ''): void {
+function onDropzoneDragOver(event: DragEvent, targetDir = defaultUploadDir.value): void {
   if (!dragCarriesFiles(event) || uploadBusy.value) return
   event.preventDefault()
+  if (!isDirWritable(targetDir)) {
+    if (event.dataTransfer) event.dataTransfer.dropEffect = 'none'
+    dropTargetDir.value = null
+    return
+  }
   if (event.dataTransfer) event.dataTransfer.dropEffect = 'copy'
   dropTargetDir.value = targetDir
 }
@@ -578,11 +668,18 @@ function onDropzoneDragLeave(): void {
   if (dragDepth === 0) dropTargetDir.value = null
 }
 
-async function onDropzoneDrop(event: DragEvent, targetDir = ''): Promise<void> {
+async function onDropzoneDrop(event: DragEvent, targetDir = defaultUploadDir.value): Promise<void> {
   if (!dragCarriesFiles(event) || uploadBusy.value) return
   event.preventDefault()
   dragDepth = 0
   dropTargetDir.value = null
+  if (!isDirWritable(targetDir)) {
+    uploadNotice.value = {
+      tone: 'error',
+      message: `Cannot upload into read-only directory ${targetDir || '/'}.`,
+    }
+    return
+  }
   const { files: dropped, hasDirectories } = await extractDroppedProjectFiles(event.dataTransfer)
   await runUploadCandidates(dropped, targetDir, hasDirectories)
 }
@@ -775,10 +872,17 @@ watch(quickQuery, () => {
 
 watch(() => props.projectName, () => {
   listSerial++
+  viewSerial++
   readSerial++
   loading.value = false
   fileLoading.value = false
   files.value = []
+  filesTruncated.value = false
+  filesLimit.value = undefined
+  workspaceScope.value = 'closure'
+  projectPath.value = '.'
+  projectHasIncludePaths.value = false
+  viewLoadedForProject.value = ''
   selectedPath.value = ''
   fileContent.value = ''
   fileBinary.value = false
@@ -816,8 +920,10 @@ watch(() => props.openRequest, req => {
   }
 }, { immediate: true })
 
-watch([() => props.projectName, () => props.active, () => props.refreshTick], ([name, active]) => {
-  if (name && active) void loadFiles()
+watch([() => props.projectName, () => props.active, () => props.refreshTick], ([name, active], prev) => {
+  if (!name || !active) return
+  if (!prev?.length && loading.value) return
+  void loadFiles()
 }, { immediate: true })
 
 onMounted(() => {
@@ -857,6 +963,18 @@ onBeforeUnmount(() => {
         <span class="agents-code-breadcrumb__leaf" :title="selectedPath">
           <CodeFileIcon :name="leafName" :size="14" />
           <span>{{ leafName }}</span>
+          <span
+            v-if="fileOwnershipLabel(selectedFileEntry)"
+            class="agents-code-owner-tag"
+            :class="`is-${selectedOwnership}`"
+            data-code-file-ownership
+          >{{ fileOwnershipLabel(selectedFileEntry) }}</span>
+          <span
+            v-if="isReadOnlyEntry(selectedFileEntry)"
+            class="agents-code-owner-tag"
+            title="Read-only in this project view. Switch to the owning project to edit."
+            data-code-file-readonly
+          >read-only</span>
         </span>
       </nav>
       <div v-else class="agents-code-breadcrumb agents-code-breadcrumb--empty" />
@@ -984,7 +1102,7 @@ onBeforeUnmount(() => {
           :disabled="loading"
           title="Refresh files"
           aria-label="Refresh files"
-          @click="loadFiles"
+          @click="loadFiles()"
         >
           <RefreshCw :size="15" :class="{ 'k-spin': loading }" :stroke-width="1.8" aria-hidden="true" />
         </button>
@@ -1039,7 +1157,7 @@ onBeforeUnmount(() => {
             title="Code capability unavailable"
             :message="error"
             action-label="Retry"
-            @action="loadFiles"
+            @action="loadFiles()"
           />
         </div>
         <div v-else-if="loading && files.length === 0" class="agents-project-state">
@@ -1049,12 +1167,12 @@ onBeforeUnmount(() => {
         <div
           v-else-if="files.length === 0"
           class="agents-project-state agents-code-empty-drop"
-          :class="{ 'is-dragover': dropTargetDir === '' }"
+          :class="{ 'is-dragover': dropTargetDir === defaultUploadDir }"
           data-code-empty-dropzone
-          @dragenter="onDropzoneDragEnter($event, '')"
-          @dragover="onDropzoneDragOver($event, '')"
+          @dragenter="onDropzoneDragEnter($event, defaultUploadDir)"
+          @dragover="onDropzoneDragOver($event, defaultUploadDir)"
           @dragleave="onDropzoneDragLeave"
-          @drop="onDropzoneDrop($event, '')"
+          @drop="onDropzoneDrop($event, defaultUploadDir)"
         >
           <FolderUp :size="20" class="agents-code-empty-drop__icon" aria-hidden="true" />
           <span class="agents-code-empty-drop__title">No files in {{ projectName }} yet.</span>
@@ -1075,7 +1193,13 @@ onBeforeUnmount(() => {
               title="Could not refresh workspace files"
               :message="error"
               action-label="Retry"
-              @action="loadFiles"
+              @action="loadFiles()"
+            />
+          </div>
+          <div v-if="filesTruncated" class="agents-code-notice" data-code-files-truncated>
+            <InlineNotification
+              tone="warning"
+              :message="filesLimit ? `File list truncated at ${filesLimit} entries.` : 'File list truncated; not all workspace files are shown.'"
             />
           </div>
 
@@ -1195,21 +1319,39 @@ onBeforeUnmount(() => {
         :class="{ 'is-collapsed': !sidebarOpen, 'is-dragover': dropTargetDir !== null }"
         :aria-hidden="!sidebarOpen"
         :inert="!sidebarOpen"
-        @dragenter="onDropzoneDragEnter($event, '')"
-        @dragover="onDropzoneDragOver($event, '')"
+        @dragenter="onDropzoneDragEnter($event, defaultUploadDir)"
+        @dragover="onDropzoneDragOver($event, defaultUploadDir)"
         @dragleave="onDropzoneDragLeave"
-        @drop="onDropzoneDrop($event, '')"
+        @drop="onDropzoneDrop($event, defaultUploadDir)"
       >
         <div class="agents-code-sidebar__inner">
           <div class="agents-code-sidebar__head">
             <span class="agents-code-sidebar__title">Files</span>
+            <div v-if="showScopeToggle" class="agents-code-scope-toggle" role="group" aria-label="File tree scope" data-code-scope-toggle>
+              <button
+                type="button"
+                class="agents-code-scope-toggle__btn"
+                :class="{ 'is-active': workspaceScope === 'closure' }"
+                :aria-pressed="workspaceScope === 'closure'"
+                data-code-scope-closure
+                @click="setWorkspaceScope('closure')"
+              >Project</button>
+              <button
+                type="button"
+                class="agents-code-scope-toggle__btn"
+                :class="{ 'is-active': workspaceScope === 'workspace' }"
+                :aria-pressed="workspaceScope === 'workspace'"
+                data-code-scope-workspace
+                @click="setWorkspaceScope('workspace')"
+              >Full repo</button>
+            </div>
             <button
               type="button"
               class="agents-code-iconbtn agents-code-iconbtn--sm"
               :disabled="loading"
               title="Refresh workspace files"
               aria-label="Refresh workspace files"
-              @click="loadFiles"
+              @click="loadFiles()"
             >
               <RefreshCw :size="13" :class="{ 'k-spin': loading }" :stroke-width="1.8" aria-hidden="true" />
             </button>
@@ -1247,12 +1389,16 @@ onBeforeUnmount(() => {
                 'is-active': !row.node.dir && selectedPath === row.node.path,
                 'is-focused': focusedTreePath === row.node.path,
                 'is-drop-target': row.node.dir && dropTargetDir === row.node.path,
+                'is-shared': !row.node.dir && row.node.ownership === 'shared',
+                'is-sibling': !row.node.dir && row.node.ownership === 'sibling',
+                'is-workspace': !row.node.dir && row.node.ownership === 'workspace',
               }"
               :style="{ paddingInlineStart: `${12 + row.depth * 14}px` }"
               :data-tree-path="row.node.path"
+              :data-ownership="!row.node.dir ? (row.node.ownership || undefined) : undefined"
               :aria-expanded="row.node.dir ? expandedDirs.has(row.node.path) : undefined"
               :aria-selected="!row.node.dir && selectedPath === row.node.path"
-              :title="row.node.path"
+              :title="row.node.ownerProject ? `${row.node.path} (owned by ${row.node.ownerProject})` : row.node.path"
               @dragenter.stop="row.node.dir && onDropzoneDragEnter($event, row.node.path)"
               @dragover.stop="row.node.dir && onDropzoneDragOver($event, row.node.path)"
               @drop.stop="row.node.dir && onDropzoneDrop($event, row.node.path)"
@@ -1265,6 +1411,11 @@ onBeforeUnmount(() => {
                 :size="15"
               />
               <span class="agents-code-tree-row__name">{{ row.node.name }}</span>
+              <span
+                v-if="!row.node.dir && fileOwnershipLabel(row.node)"
+                class="agents-code-owner-tag"
+                :class="`is-${row.node.ownership}`"
+              >{{ fileOwnershipLabel(row.node) }}</span>
             </button>
           </div>
         </div>

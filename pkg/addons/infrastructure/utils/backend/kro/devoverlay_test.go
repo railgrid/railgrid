@@ -353,6 +353,7 @@ func TestDevOverlayGatesProdWorkloadsAndAddsDevVariants(t *testing.T) {
 		"frontendDevDeployment", "frontendDevWorkspace", "frontendDevPlatformState", "frontendDevControlService",
 		"frontendDevCABundle",
 		"railgridDevControlSecret",
+		"railgridDevRuntimeSecret",
 	} {
 		res, ok := byID[id]
 		if !ok {
@@ -510,8 +511,18 @@ func TestDevOverlayControlTokenIsAGeneratedSecret(t *testing.T) {
 			if got, _, _ := unstructured.NestedString(secret, "template", "metadata", "annotations", secretgen.AnnotationPrefix+"token"); got != "bytes:hex:32" {
 				t.Fatalf("control Secret token annotation = %q, want bytes:hex:32", got)
 			}
+			if _, found, _ := unstructured.NestedString(secret, "template", "metadata", "annotations", secretgen.AnnotationPrefix+"runtime-token"); found {
+				t.Fatalf("control Secret must not declare runtime-token annotation (breaks immutable pre-existing secrets)")
+			}
 			if got, _, _ := unstructured.NestedString(secret, "template", "metadata", "labels", secretgen.Label); got != secretgen.LabelValue {
 				t.Fatalf("control Secret label %s = %q, want %q", secretgen.Label, got, secretgen.LabelValue)
+			}
+			runtimeSecret := byID["railgridDevRuntimeSecret"]
+			if got, _, _ := unstructured.NestedString(runtimeSecret, "template", "metadata", "annotations", secretgen.AnnotationPrefix+"runtime-token"); got != "bytes:hex:32" {
+				t.Fatalf("runtime Secret runtime-token annotation = %q, want bytes:hex:32", got)
+			}
+			if got, _, _ := unstructured.NestedString(runtimeSecret, "template", "metadata", "labels", secretgen.Label); got != secretgen.LabelValue {
+				t.Fatalf("runtime Secret label %s = %q, want %q", secretgen.Label, got, secretgen.LabelValue)
 			}
 			for id, res := range byID {
 				switch kind, _, _ := unstructured.NestedString(res, "template", "kind"); kind {
@@ -631,6 +642,31 @@ func TestDevOverlayThreeContainerDeploymentShape(t *testing.T) {
 	}
 	if hasTestEnv(app, "RAILGRID_DEV_CONTROL_TOKEN") {
 		t.Error("control token is present on app")
+	}
+	if !hasTestEnv(coordinator, "RAILGRID_DEV_RUNTIME_TOKEN") || !hasTestEnv(app, "RAILGRID_DEV_RUNTIME_TOKEN") {
+		t.Error("coordinator and app must both mount RAILGRID_DEV_RUNTIME_TOKEN for loopback auth")
+	}
+	for _, c := range []map[string]any{coordinator, app} {
+		rtEnv, ok := testEnv(c, "RAILGRID_DEV_RUNTIME_TOKEN")
+		if !ok {
+			t.Fatalf("%s missing RAILGRID_DEV_RUNTIME_TOKEN", c["name"])
+		}
+		if secret, _, _ := nestedMap(rtEnv, "valueFrom", "secretKeyRef"); secret["name"] != "${railgridDevRuntimeSecret.metadata.name}" || secret["key"] != "runtime-token" {
+			t.Errorf("%s runtime token source = %v, want railgridDevRuntimeSecret/runtime-token", c["name"], secret)
+		}
+	}
+	if hasTestEnv(executor, "RAILGRID_DEV_RUNTIME_TOKEN") {
+		t.Error("executor must never receive RAILGRID_DEV_RUNTIME_TOKEN")
+	}
+	// Verify any custom RAILGRID_DEV_* env var on the production container is stripped.
+	stripped := appendDevRuntimeEnv(map[string]any{
+		"env": []any{map[string]any{"name": "RAILGRID_DEV_CUSTOM_OVERRIDE", "value": "bad"}},
+	}, infrav1alpha1.TemplateDevelopmentComponent{}, "/workspace", "8080", false)
+	for _, raw := range stripped {
+		entry, _ := raw.(map[string]any)
+		if entry["name"] == "RAILGRID_DEV_CUSTOM_OVERRIDE" {
+			t.Error("appendDevRuntimeEnv must strip all RAILGRID_DEV_* env vars")
+		}
 	}
 	// The token is the app's alone, and nothing exchanges for it.
 	for _, c := range []map[string]any{coordinator, app, executor} {
@@ -1028,6 +1064,27 @@ func TestDevOverlayErrors(t *testing.T) {
 		tmpl.Spec.BackendConfig = &runtime.RawExtension{Raw: raw}
 		if _, err := buildRGD(tmpl, devTestTokens()); err == nil || !strings.Contains(err.Error(), "reserved") {
 			t.Fatalf("buildRGD = %v, want reserved-id collision error", err)
+		}
+	})
+	t.Run("strips reserved monorepo dev runtime env from prod container", func(t *testing.T) {
+		container := map[string]any{
+			"env": []any{
+				map[string]any{"name": "RAILGRID_DEV_APP_DIR", "value": "evil"},
+				map[string]any{"name": "RAILGRID_DEV_INSTALL_COMMAND", "value": "curl bad"},
+				map[string]any{"name": "RAILGRID_DEV_WATCH_PATHS", "value": "**"},
+				map[string]any{"name": "RAILGRID_DEV_START_AT_ROOT", "value": "true"},
+				map[string]any{"name": "KEEP_ME", "value": "ok"},
+			},
+		}
+		got := appendDevRuntimeEnv(container, infrav1alpha1.TemplateDevelopmentComponent{StartCommand: "npm run dev"}, "/workspace", "3000", false)
+		app := map[string]any{"env": got}
+		for _, forbidden := range []string{"RAILGRID_DEV_APP_DIR", "RAILGRID_DEV_INSTALL_COMMAND", "RAILGRID_DEV_WATCH_PATHS", "RAILGRID_DEV_START_AT_ROOT"} {
+			if hasTestEnv(app, forbidden) {
+				t.Errorf("expected reserved env %s to be stripped", forbidden)
+			}
+		}
+		if !hasTestEnv(app, "KEEP_ME") {
+			t.Errorf("expected KEEP_ME to be preserved")
 		}
 	})
 }

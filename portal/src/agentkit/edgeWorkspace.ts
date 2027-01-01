@@ -148,11 +148,53 @@ export interface WorkspaceLocalProject extends LocalProjectEntry {
   key: string
 }
 
+export interface ImportRepositoryProjectRef {
+  name: string
+  displayName?: string
+  path?: string
+  branch?: string
+}
+
 export interface ImportRepositoryOption {
   ref: string
   name?: string
   connectionRef?: string
   htmlURL?: string
+  defaultBranch?: string
+  projectCount?: number
+  projects?: ImportRepositoryProjectRef[]
+}
+
+export interface MonorepoCandidateProject {
+  path: string
+  suggestedName: string
+  displayName: string
+  suggestedTemplate?: string
+  includePaths?: string[]
+  kind?: string
+  existingProject?: string
+  markers?: string[]
+}
+
+export interface MonorepoExistingProject {
+  name: string
+  displayName?: string
+  path: string
+  branch?: string
+}
+
+export interface MonorepoDiscoveryResult {
+  repositoryRef: string
+  branch?: string
+  workspaceFiles?: string[]
+  candidates: MonorepoCandidateProject[]
+  existingProjects?: MonorepoExistingProject[]
+}
+
+export interface ProjectDevelopmentOverrides {
+  installCommand?: string
+  startCommand?: string
+  watchPaths?: string[]
 }
 
 export interface CodeConnectionOption {
@@ -179,6 +221,14 @@ export interface CreateHostedProjectInput {
   displayName?: string
   templateName?: string
   existingRepositoryRef?: string
+  branch?: string
+  path?: string
+  includePaths?: string[]
+  workflowFile?: string
+  packagePrefix?: string
+  publishMode?: 'direct' | 'pullRequest' | string
+  baseBranch?: string
+  development?: ProjectDevelopmentOverrides
   onStatus?: (message: string) => void
   signal?: AbortSignal
 }
@@ -192,6 +242,8 @@ export interface ProjectUploadFilePayload {
 export interface ProjectUploadConflict {
   code?: string
   path?: string
+  ownerProject?: string
+  message?: string
   changedFiles?: string[]
 }
 
@@ -217,13 +269,15 @@ export interface EdgeWorkspaceClient {
   listDevelopmentTemplates?: () => Promise<DevelopmentTemplateOption[]>
   setHostedProjectTemplate?: (projectName: string, input: { template?: string; auto?: boolean }) => Promise<SetHostedProjectTemplateResult>
   listImportRepositories?: () => Promise<ImportRepositoryOption[]>
+  discoverMonorepo?: (input: { existingRepositoryRef: string; branch?: string }) => Promise<MonorepoDiscoveryResult>
   listCodeConnections?: () => Promise<CodeConnectionOption[]>
-  registerExistingRepository?: (input: { connectionRef: string; owner: string; repo: string }) => Promise<{ ref: string; name: string }>
+  registerExistingRepository?: (input: { connectionRef: string; owner: string; repo: string; connectionOwner?: string }) => Promise<{ ref: string; name: string }>
   uploadHostedProjectFiles?: (
     projectName: string,
     files: readonly ProjectUploadFilePayload[],
     opts?: { dir?: string; overwrite?: boolean; expectedVersions?: Record<string, string> },
   ) => Promise<{ files: Array<{ path: string; size: number; version: string; binary?: boolean }> }>
+  readHostedProjectFileVersion?: (projectName: string, filePath: string) => Promise<string | null>
   refreshProjects?: () => Promise<void>
 }
 
@@ -592,16 +646,28 @@ export function normalizeEdgeWorkspaceSetting(raw: unknown): EdgeWorkspaceSettin
   }
 }
 
+function extractEnvelopeErrorMessage(parsed: unknown): string {
+  if (!parsed || typeof parsed !== 'object') return ''
+  const obj = parsed as { message?: unknown; error?: unknown }
+  if (typeof obj.error === 'string' && obj.error.trim()) return obj.error.trim()
+  if (obj.error && typeof obj.error === 'object') {
+    const errObj = obj.error as { message?: unknown; code?: unknown }
+    if (typeof errObj.message === 'string' && errObj.message.trim()) return errObj.message.trim()
+    if (typeof obj.message === 'string' && obj.message.trim()) return obj.message.trim()
+    if (typeof errObj.code === 'string' && errObj.code.trim()) return errObj.code.trim()
+  }
+  if (typeof obj.message === 'string' && obj.message.trim()) return obj.message.trim()
+  return ''
+}
+
 async function readFailure(response: Response): Promise<Error & { status?: number }> {
   let message = `Request failed (HTTP ${response.status})`
   try {
     const text = await response.text()
     if (text) {
       try {
-        const parsed = JSON.parse(text) as { message?: string; error?: string }
-        if (parsed.message) message = parsed.message
-        else if (parsed.error) message = parsed.error
-        else message = text.slice(0, 240)
+        const parsed = JSON.parse(text) as unknown
+        message = extractEnvelopeErrorMessage(parsed) || text.slice(0, 240)
       } catch {
         message = text.slice(0, 240)
       }
@@ -727,6 +793,20 @@ export function createClusterEdgeWorkspaceClient(
       if (cleanName) bodyInput.displayName = cleanName
       if (opts.templateName?.trim()) bodyInput.templateName = opts.templateName.trim()
       if (existingRepositoryRef) bodyInput.existingRepositoryRef = existingRepositoryRef
+      if (opts.branch?.trim()) bodyInput.branch = opts.branch.trim()
+      if (opts.path?.trim()) bodyInput.path = opts.path.trim()
+      if (opts.includePaths?.length) bodyInput.includePaths = opts.includePaths.map(p => p.trim()).filter(Boolean)
+      if (opts.workflowFile?.trim()) bodyInput.workflowFile = opts.workflowFile.trim()
+      if (opts.packagePrefix?.trim()) bodyInput.packagePrefix = opts.packagePrefix.trim()
+      if (opts.publishMode?.trim()) bodyInput.publishMode = opts.publishMode.trim()
+      if (opts.baseBranch?.trim()) bodyInput.baseBranch = opts.baseBranch.trim()
+      if (opts.development && (opts.development.installCommand?.trim() || opts.development.startCommand?.trim() || opts.development.watchPaths?.length)) {
+        const dev: Record<string, unknown> = {}
+        if (opts.development.installCommand?.trim()) dev.installCommand = opts.development.installCommand.trim()
+        if (opts.development.startCommand?.trim()) dev.startCommand = opts.development.startCommand.trim()
+        if (opts.development.watchPaths?.length) dev.watchPaths = opts.development.watchPaths.map(p => p.trim()).filter(Boolean)
+        bodyInput.development = dev
+      }
 
       if (opts.onStatus) {
         const response = await fetchFn(`${appsBase}/studios/studio/create-project-stream`, {
@@ -848,6 +928,32 @@ export function createClusterEdgeWorkspaceClient(
       if (parsed.error) throw new Error(parsed.error.message || parsed.error.code || 'Could not load repositories.')
       return parsed.result?.repositories ?? parsed.repositories ?? []
     },
+    async discoverMonorepo(input: { existingRepositoryRef: string; branch?: string }): Promise<MonorepoDiscoveryResult> {
+      await ensureStudioExists()
+      const bodyInput: Record<string, unknown> = {
+        existingRepositoryRef: input.existingRepositoryRef.trim(),
+      }
+      if (input.branch?.trim()) bodyInput.branch = input.branch.trim()
+      const response = await fetchFn(`${appsBase}/studios/studio/discover-monorepo`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+        body: JSON.stringify({ input: bodyInput }),
+      })
+      if (!response.ok) throw await readFailure(response)
+      const parsed = (await response.json()) as {
+        result?: MonorepoDiscoveryResult
+        error?: { message?: string; code?: string }
+      } & Partial<MonorepoDiscoveryResult>
+      if (parsed.error) throw new Error(parsed.error.message || parsed.error.code || 'Could not inspect repository.')
+      const res = parsed.result ?? parsed
+      return {
+        repositoryRef: res.repositoryRef ?? input.existingRepositoryRef,
+        ...(res.branch ? { branch: res.branch } : {}),
+        ...(res.workspaceFiles ? { workspaceFiles: res.workspaceFiles } : {}),
+        candidates: res.candidates ?? [],
+        ...(res.existingProjects ? { existingProjects: res.existingProjects } : {}),
+      }
+    },
     async listCodeConnections(): Promise<CodeConnectionOption[]> {
       const response = await fetchFn(`${codeBase}/connections`, {
         method: 'GET',
@@ -857,7 +963,7 @@ export function createClusterEdgeWorkspaceClient(
       const parsed = (await response.json()) as { items?: CodeConnectionObject[] }
       return normalizeCodeConnections(parsed.items ?? [])
     },
-    async registerExistingRepository(input: { connectionRef: string; owner: string; repo: string }): Promise<{ ref: string; name: string }> {
+    async registerExistingRepository(input: { connectionRef: string; owner: string; repo: string; connectionOwner?: string }): Promise<{ ref: string; name: string }> {
       return registerExistingCodeRepository({
         listRepositories: async () => {
           const listRes = await fetchFn(`${codeBase}/repositories`, {
@@ -898,7 +1004,12 @@ export function createClusterEdgeWorkspaceClient(
       const text = await response.text().catch(() => '')
       let parsed: {
         result?: { files?: Array<{ path: string; size: number; version: string; binary?: boolean }> }
-        error?: { message?: string; code?: string; conflict?: ProjectUploadConflict }
+        error?: string | {
+          message?: string
+          code?: string
+          details?: { conflict?: ProjectUploadConflict }
+          conflict?: ProjectUploadConflict
+        }
         message?: string
       } | null = null
       if (text) {
@@ -909,13 +1020,25 @@ export function createClusterEdgeWorkspaceClient(
         }
       }
       if (!response.ok || parsed?.error) {
-        const msg = parsed?.error?.message || parsed?.error?.code || parsed?.message || text.slice(0, 240) || `Upload failed (HTTP ${response.status})`
+        const errObj = parsed?.error && typeof parsed.error === 'object' ? parsed.error : undefined
+        const conflict = errObj?.details?.conflict ?? errObj?.conflict
+        const msg = extractEnvelopeErrorMessage(parsed) || text.slice(0, 240) || `Upload failed (HTTP ${response.status})`
         const err = new Error(msg) as ProjectUploadConflictError
         err.status = response.status
-        if (parsed?.error?.conflict) err.conflict = parsed.error.conflict
+        if (conflict) err.conflict = conflict
         throw err
       }
       return { files: parsed?.result?.files ?? [] }
+    },
+    async readHostedProjectFileVersion(projectName: string, filePath: string): Promise<string | null> {
+      const response = await fetchFn(
+        `${appsBase}/projects/${encodeURIComponent(projectName)}/files-content?path=${encodeURIComponent(filePath)}`,
+        { method: 'GET', headers: { Accept: 'application/json' } },
+      )
+      if (!response.ok) return null
+      const parsed = await response.json().catch(() => null) as { result?: { version?: string }; version?: string } | null
+      const ver = parsed?.result?.version ?? parsed?.version
+      return typeof ver === 'string' && ver.trim() ? ver.trim() : null
     },
     refreshEdges,
     ...(refreshProjects ? { refreshProjects } : {}),

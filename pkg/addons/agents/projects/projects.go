@@ -71,6 +71,7 @@ const ProjectIdentityPrefix = "project"
 // Module holds the folded Project runtime components owned by railgrid-agents.
 type Module struct {
 	Files              *workspace.FileStore
+	Git                *workspace.GitFileStore
 	Store              store.Store
 	Workspaces         verbs.Workspaces
 	Development        development.Options
@@ -96,6 +97,7 @@ func Open(ctx context.Context, log logr.Logger, config *rest.Config, clusters wo
 		return nil, err
 	}
 	files := openWorkingCopies(log)
+	git := workspace.NewGitFileStore(files.Root())
 	actionsURL, actionsCA, err := actionsAddress(config)
 	if err != nil {
 		_ = store.Close()
@@ -114,7 +116,7 @@ func Open(ctx context.Context, log logr.Logger, config *rest.Config, clusters wo
 		return nil, err
 	}
 	devOpts := development.Options{
-		SourceTree:                   development.FileStoreTree(files),
+		SourceTree:                   development.FileStoreAndGitTree(files, git),
 		PreviewInsecureSkipTLSVerify: os.Getenv("RAILGRID_AGENTS_PREVIEW_INSECURE_SKIP_TLS_VERIFY") == "true",
 	}
 	dev := development.New(devOpts)
@@ -126,6 +128,7 @@ func Open(ctx context.Context, log logr.Logger, config *rest.Config, clusters wo
 	})
 	return &Module{
 		Files:              files,
+		Git:                git,
 		Store:              store,
 		Workspaces:         verbs.FromClusters(clusters, appsscheme.NewScheme()),
 		Development:        devOpts,
@@ -181,6 +184,7 @@ func (m *Module) ControllerOptions(hasInfra, hasCode bool) ControllerOptions {
 	}
 	return ControllerOptions{
 		Files:              m.Files,
+		Git:                m.Git,
 		Store:              m.Store,
 		ActionsExternalURL: m.ActionsExternalURL,
 		ActionsCABundle:    m.ActionsCABundle,
@@ -199,6 +203,7 @@ func (m *Module) VirtualWorkspace(reviewer *virtualworkspace.Reviewer, ready fun
 	dev := m.dev()
 	projectOpts := appsprojects.Options{
 		Files:            m.Files,
+		History:          m.Git,
 		Thumbnails:       m.Thumbnails,
 		Reviewer:         reviewer,
 		DevelopmentAddon: m.AddonFlow.DevelopmentAddon,
@@ -208,7 +213,7 @@ func (m *Module) VirtualWorkspace(reviewer *virtualworkspace.Reviewer, ready fun
 		Files:    m.Files,
 		Reviewer: reviewer,
 	}
-	releaseOpts := release.Options{Callers: m.Callers, Files: m.Files}
+	releaseOpts := release.Options{Callers: m.Callers, Files: m.Files, History: m.Git}
 	tbl := verbs.Merge(
 		dev.Table(),
 		release.Table(releaseOpts),

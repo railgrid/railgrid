@@ -36,8 +36,10 @@ package projects
 import (
 	"context"
 	"net/http"
+	"strings"
 	"time"
 
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	utilcache "k8s.io/apimachinery/pkg/util/cache"
 	"k8s.io/apiserver/pkg/authentication/user"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -46,6 +48,7 @@ import (
 	"github.com/railgrid/railgrid/pkg/addons/ai/resolve"
 	appsv1alpha1 "github.com/railgrid/railgrid/pkg/addons/apps/apis/v1alpha1"
 	"github.com/railgrid/railgrid/pkg/addons/apps/scaffold"
+	"github.com/railgrid/railgrid/pkg/addons/apps/utils/bindings"
 	"github.com/railgrid/railgrid/pkg/addons/apps/utils/codecommit"
 	"github.com/railgrid/railgrid/pkg/addons/apps/utils/projectledger"
 	"github.com/railgrid/railgrid/pkg/addons/apps/virtual-workspaces/apps/thumbnail"
@@ -58,6 +61,9 @@ type Options struct {
 	// Files is the working copy of every project this replica serves. Nil
 	// answers the working-copy verbs 503, and creation seeds no scaffold.
 	Files *workspace.FileStore
+	// History optionally provides git-backed path-scoped commit log, tree
+	// reads (for monorepo discovery), and subpath-only restores.
+	History workspace.HistoryReader
 	// Fetch fetches a Template's scaffold; nil is scaffold.Fetch.
 	Fetch func(ctx context.Context, repository, ref string) ([]workspace.File, error)
 	// Checkout reads a Repository's tree through the code add-on's checkout
@@ -131,6 +137,7 @@ func (s *Server) Table() verbs.Table {
 			"create-readiness":      verbs.Get(s.createReadiness),
 			"development-templates": verbs.Get(s.developmentTemplates),
 			"import-repositories":   verbs.Get(s.importRepositories),
+			"discover-monorepo":     verbs.Post(s.discoverMonorepo),
 			"plan":                  verbs.Post(s.plan),
 		},
 		verbs.ProjectsResource: {
@@ -158,8 +165,52 @@ func (s *Server) Table() verbs.Table {
 }
 
 // scopeOf is the working copy of p in the workspace the call is for.
-func scopeOf(call verbs.Call, p *appsv1alpha1.Project) workspace.Scope {
-	return workspace.Scope{Cluster: call.Cluster, ProjectName: p.Name, ProjectUID: string(p.UID)}
+// When p references a SourceWorkspace CR, it resolves the shared
+// <root>/sourceworkspaces/<cluster>/<sws>/<uid> directory so sibling Projects
+// share one tree with GitFileStore.
+func scopeOf(ctx context.Context, call verbs.Call, p *appsv1alpha1.Project) workspace.Scope {
+	return bindings.ResolveProjectScope(ctx, call.Workspace.Client, call.Cluster, p)
+}
+
+// sourceWorkspaceScope resolves the SourceWorkspaceScope for p by looking up
+// its SourceWorkspace CR (if present). Returns ok=false when no CR is found
+// or when spec.sourceWorkspaceRef does not match p's repository/branch binding.
+func sourceWorkspaceScope(ctx context.Context, r client.Reader, cluster string, p *appsv1alpha1.Project) (workspace.SourceWorkspaceScope, *appsv1alpha1.SourceWorkspace, bool) {
+	if p == nil || r == nil {
+		return workspace.SourceWorkspaceScope{}, nil, false
+	}
+	repoRef := linkedRepository(p)
+	var repo *unstructured.Unstructured
+	if repoRef != "" {
+		repo, _ = getObject(ctx, r, bindings.RepositoryGVK, repoRef)
+	}
+	expectedName := bindings.EffectiveSourceWorkspaceName(p, repo)
+	name := strings.TrimSpace(p.Spec.SourceWorkspaceRef)
+	if name == "" {
+		name = expectedName
+	}
+	if name == "" {
+		return workspace.SourceWorkspaceScope{}, nil, false
+	}
+	if expectedName != "" && name != expectedName {
+		return workspace.SourceWorkspaceScope{}, nil, false
+	}
+	sw := &appsv1alpha1.SourceWorkspace{}
+	if err := r.Get(ctx, client.ObjectKey{Name: name}, sw); err != nil {
+		return workspace.SourceWorkspaceScope{}, nil, false
+	}
+	if repoRef != "" {
+		if strings.TrimSpace(sw.Spec.RepositoryRef) != repoRef {
+			return workspace.SourceWorkspaceScope{}, nil, false
+		}
+		wantBranch := bindings.ResolveRepositoryBranch(p, repo)
+		if swBranch := strings.TrimSpace(sw.Spec.Branch); swBranch != "" && swBranch != wantBranch {
+			return workspace.SourceWorkspaceScope{}, nil, false
+		}
+	} else if strings.TrimSpace(sw.Spec.RepositoryRef) != "" {
+		return workspace.SourceWorkspaceScope{}, nil, false
+	}
+	return workspace.SourceWorkspaceScope{Cluster: cluster, Name: sw.Name, UID: string(sw.UID)}, sw, true
 }
 
 // withLedger carries the working copy's ledger, on the Project's status, on

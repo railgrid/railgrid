@@ -196,7 +196,7 @@ func TestInternalReloadDetachesFromRequestContext(t *testing.T) {
 	supCtx, cancelSup := context.WithCancel(context.Background())
 	defer cancelSup()
 	logs := newRingLog(50)
-	sup := newSupervisor(supCtx, &agentConfig{WorkDir: workdir}, logs)
+	sup := newSupervisor(supCtx, &agentConfig{WorkDir: workdir, AllowInsecureControl: true}, logs)
 	handler := newRuntimeSupervisorServer(sup, logs, nil)
 	httpSrv := httptest.NewServer(handler)
 	defer httpSrv.Close()
@@ -242,7 +242,7 @@ func TestInternalReloadCancelsOnSupervisorShutdown(t *testing.T) {
 	started := filepath.Join(workdir, "reload-started")
 	supCtx, cancelSup := context.WithCancel(context.Background())
 	logs := newRingLog(50)
-	sup := newSupervisor(supCtx, &agentConfig{WorkDir: workdir}, logs)
+	sup := newSupervisor(supCtx, &agentConfig{WorkDir: workdir, AllowInsecureControl: true}, logs)
 	handler := newRuntimeSupervisorServer(sup, logs, nil)
 	httpSrv := httptest.NewServer(handler)
 	defer httpSrv.Close()
@@ -333,6 +333,7 @@ func TestSplitCoordinatorSyncReloadSurvivesDisconnect(t *testing.T) {
 	supCtx, cancelSup := context.WithCancel(context.Background())
 	logs := newRingLog(50)
 	sup := newSupervisor(supCtx, cfg, logs)
+	cfg.AllowInsecureControl = true
 	if err := sup.start(supCtx); err != nil {
 		cancelSup()
 		t.Fatalf("start: %v", err)

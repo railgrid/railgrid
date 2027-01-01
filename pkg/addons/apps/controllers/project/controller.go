@@ -64,7 +64,9 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/cluster"
 	"sigs.k8s.io/controller-runtime/pkg/controller"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
+	"sigs.k8s.io/controller-runtime/pkg/event"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
+	"sigs.k8s.io/controller-runtime/pkg/predicate"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 	mcbuilder "sigs.k8s.io/multicluster-runtime/pkg/builder"
 	mchandler "sigs.k8s.io/multicluster-runtime/pkg/handler"
@@ -103,6 +105,16 @@ type Reconciler struct {
 	// Files is the projects' working copies. Nil commits nothing and leaves
 	// the working copy of a deleted project in place.
 	Files *appsworkspace.FileStore
+	// History resolves path-scoped git commit history for builds when
+	// SourceWorkspaceOwnsPublishing is enabled.
+	History appsworkspace.HistoryReader
+	// APIReader provides uncached List reads before destructive teardown deletes.
+	// Nil falls back to the cluster's GetAPIReader() (when available) or client.
+	APIReader client.Reader
+	// SourceWorkspaceOwnsPublishing disables the legacy RepositoryCommit loop
+	// for Projects referencing a SourceWorkspace CR so the SourceWorkspace
+	// controller is the single git publisher (preserving SyncConflict and PR mode).
+	SourceWorkspaceOwnsPublishing bool
 	// Store is what the add-on keeps outside kcp; a deleted project's rows
 	// are deleted with it. Nil deletes none.
 	Store store.Store
@@ -162,6 +174,8 @@ func (r *Reconciler) SetupWithManager(mgr mcmanager.Manager) error {
 		// 8 projects are reconciled at once: a slow scaffold fetch or checkout holds one worker, never all.
 		WithOptions(controller.TypedOptions[mcreconcile.Request]{MaxConcurrentReconciles: 8}).
 		For(&appsv1alpha1.Project{}).
+		// Fan out SourceWorkspace status/conflict changes to every attached Project.
+		Watches(&appsv1alpha1.SourceWorkspace{}, projectsOfSourceWorkspace, mcbuilder.WithPredicates(sourceWorkspaceForProjectPredicate())).
 		// A project's AddonRequests, labelled for it: the hub writing the
 		// production add-on's kubeconfig is what its production Instance
 		// waits for (addon.go). The export claims them read only.
@@ -174,11 +188,67 @@ func (r *Reconciler) SetupWithManager(mgr mcmanager.Manager) error {
 		b = b.Watches(instance, mchandler.EnqueueRequestsFromMapFunc(projectOfInstance))
 	}
 	if !r.SkipCodeWatch {
-		b = b.Watches(repository, projectsOfRepository).
+		b = b.Watches(repository, projectsOfRepository, mcbuilder.WithPredicates(repositoryForProjectPredicate())).
 			Watches(commit, projectsOfRepositoryCommit).
 			Watches(build, mchandler.EnqueueRequestsFromMapFunc(projectOfInstance))
 	}
 	return b.Complete(r)
+}
+
+func sourceWorkspaceForProjectPredicate() predicate.Predicate {
+	return predicate.Funcs{
+		CreateFunc:  func(event.CreateEvent) bool { return true },
+		DeleteFunc:  func(event.DeleteEvent) bool { return true },
+		GenericFunc: func(event.GenericEvent) bool { return true },
+		UpdateFunc: func(e event.UpdateEvent) bool {
+			oldSW, okOld := e.ObjectOld.(*appsv1alpha1.SourceWorkspace)
+			newSW, okNew := e.ObjectNew.(*appsv1alpha1.SourceWorkspace)
+			if !okOld || !okNew {
+				return true
+			}
+			if oldSW.Status.Phase != newSW.Status.Phase ||
+				oldSW.Status.SourceRevision != newSW.Status.SourceRevision ||
+				oldSW.Status.HeadCommitSHA != newSW.Status.HeadCommitSHA ||
+				oldSW.Status.UpstreamCommitSHA != newSW.Status.UpstreamCommitSHA ||
+				oldSW.Status.PublishedCommitSHA != newSW.Status.PublishedCommitSHA ||
+				len(oldSW.Status.UncommittedPaths) != len(newSW.Status.UncommittedPaths) {
+				return true
+			}
+			return !equality.Semantic.DeepEqual(oldSW.Status.Conditions, newSW.Status.Conditions)
+		},
+	}
+}
+
+func repositoryForProjectPredicate() predicate.Predicate {
+	return predicate.Funcs{
+		CreateFunc:  func(event.CreateEvent) bool { return true },
+		DeleteFunc:  func(event.DeleteEvent) bool { return true },
+		GenericFunc: func(event.GenericEvent) bool { return true },
+		UpdateFunc: func(e event.UpdateEvent) bool {
+			oldR, okOld := e.ObjectOld.(*unstructured.Unstructured)
+			newR, okNew := e.ObjectNew.(*unstructured.Unstructured)
+			if !okOld || !okNew {
+				return true
+			}
+			if repositoryReady(oldR) != repositoryReady(newR) {
+				return true
+			}
+			for _, p := range [][]string{
+				{"status", "defaultBranch"},
+				{"status", "repoID"},
+				{"spec", "connectionRef"},
+			} {
+				ov, _, _ := unstructured.NestedString(oldR.Object, p...)
+				nv, _, _ := unstructured.NestedString(newR.Object, p...)
+				if ov != nv {
+					return true
+				}
+			}
+			og, _, _ := unstructured.NestedInt64(oldR.Object, "status", "observedGeneration")
+			ng, _, _ := unstructured.NestedInt64(newR.Object, "status", "observedGeneration")
+			return og != ng
+		},
+	}
 }
 
 // projectOwning is the Project an object names as its owner.
@@ -229,15 +299,51 @@ func projectOfInstance(_ context.Context, obj client.Object) []reconcile.Request
 	return nil
 }
 
-// projectsOfRepository is the Project that claims a Repository, or, for one
-// without the claim (released, or never claimed), every Project of the
-// workspace that names it.
+// projectsOfRepository fans out Repository events to every Project in the
+// workspace referencing that Repository (N:1). Never short-circuits on a
+// legacy 1:1 ProjectLabel.
 func projectsOfRepository(name multicluster.ClusterName, cl cluster.Cluster) handler.TypedEventHandler[client.Object, mcreconcile.Request] {
 	return mchandler.EnqueueRequestsFromMapFunc(func(ctx context.Context, obj client.Object) []reconcile.Request {
-		if owner := obj.GetLabels()[bindings.ProjectLabel]; owner != "" {
-			return []reconcile.Request{{NamespacedName: types.NamespacedName{Name: owner}}}
-		}
 		return projectsNaming(ctx, cl, obj.GetName())
+	})(name, cl)
+}
+
+// projectsOfSourceWorkspace fans out SourceWorkspace events to every Project
+// attached to that SourceWorkspace, or whose EffectiveSourceWorkspaceName (or
+// UnattachedSourceWorkspaceName when repo-less) matches obj (waking Projects
+// waiting in SourceWorkspacePending during migration).
+func projectsOfSourceWorkspace(name multicluster.ClusterName, cl cluster.Cluster) handler.TypedEventHandler[client.Object, mcreconcile.Request] {
+	return mchandler.EnqueueRequestsFromMapFunc(func(ctx context.Context, obj client.Object) []reconcile.Request {
+		var projects appsv1alpha1.ProjectList
+		if err := cl.GetClient().List(ctx, &projects); err != nil {
+			klog.FromContext(ctx).Error(err, "listing Projects for SourceWorkspace", "sourceWorkspace", obj.GetName())
+			return nil
+		}
+		sws, _ := obj.(*appsv1alpha1.SourceWorkspace)
+		var repo *unstructured.Unstructured
+		if sws != nil && strings.TrimSpace(sws.Spec.RepositoryRef) != "" {
+			got := &unstructured.Unstructured{}
+			got.SetGroupVersionKind(bindings.RepositoryGVK)
+			if err := cl.GetClient().Get(ctx, types.NamespacedName{Name: strings.TrimSpace(sws.Spec.RepositoryRef)}, got); err == nil {
+				repo = got
+			}
+		}
+		var out []reconcile.Request
+		for i := range projects.Items {
+			p := &projects.Items[i]
+			if strings.TrimSpace(p.Spec.SourceWorkspaceRef) == obj.GetName() {
+				out = append(out, reconcile.Request{NamespacedName: types.NamespacedName{Name: p.Name}})
+				continue
+			}
+			var effRepo *unstructured.Unstructured
+			if repo != nil && p.Spec.Repository != nil && strings.TrimSpace(p.Spec.Repository.RepositoryRef) == repo.GetName() {
+				effRepo = repo
+			}
+			if bindings.EffectiveSourceWorkspaceName(p, effRepo) == obj.GetName() {
+				out = append(out, reconcile.Request{NamespacedName: types.NamespacedName{Name: p.Name}})
+			}
+		}
+		return out
 	})(name, cl)
 }
 
@@ -287,12 +393,16 @@ func (r *Reconciler) Reconcile(ctx context.Context, req mcreconcile.Request) (ct
 	if err := c.Get(ctx, req.NamespacedName, &p); err != nil {
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
-	scope := workingCopy(string(req.ClusterName), &p)
+	scope := bindings.ResolveProjectScope(ctx, c, string(req.ClusterName), &p)
 	// The working copy's ledger is the Project's status, written through
 	// the same client.
 	ctx = appsworkspace.ContextWithLedger(ctx, projectledger.FromControllerClient(c))
 	if !p.DeletionTimestamp.IsZero() {
-		return ctrl.Result{}, r.finalize(ctx, c, scope, &p)
+		apiReader := r.APIReader
+		if apiReader == nil {
+			apiReader = cl.GetAPIReader()
+		}
+		return ctrl.Result{}, r.finalizeWithReader(ctx, c, apiReader, scope, &p)
 	}
 	if err := r.blockPendingRepositoryBindingChange(ctx, scope, &p); err != nil {
 		return ctrl.Result{}, fmt.Errorf("check pending commit repository binding: %w", err)
@@ -466,18 +576,54 @@ func (r *Reconciler) Reconcile(ctx context.Context, req mcreconcile.Request) (ct
 		repo = nil
 	}
 
-	// The working copy seeded with what the project was created with: the
-	// scaffold, or the imported tree, before its first commit.
-	seedCtx, cancelSeed := context.WithTimeout(ctx, seedBound)
-	seeded, err := r.seed(seedCtx, c, string(req.ClusterName), scope, &p, repo, claimed)
-	cancelSeed()
+	// Resolve/create the shared (repositoryRef, branch) SourceWorkspace (or
+	// unattached local one), enforcing non-overlapping spec.repository.path and
+	// migrating any legacy or previous working-tree files before switching ref.
+	swsRes, err := r.ensureSourceWorkspace(ctx, c, string(req.ClusterName), &p, repo)
 	if err != nil {
-		log.Info("Working copy not seeded; retrying", "err", err.Error())
+		log.Info("SourceWorkspace not converged; retrying", "err", err.Error())
+		retry = true
+	}
+	// Recompute scope after ensureSourceWorkspace so brand-new Projects seed
+	// into their shared SourceWorkspace directory instead of the orphan
+	// per-Project directory.
+	scope = bindings.ResolveProjectScope(ctx, c, string(req.ClusterName), &p)
+
+	// Gate seed() until SourceWorkspace.Status.Phase is Ready (attached) or
+	// Unattached (repo-less) — never "", Pending, Conflict, or Error — so
+	// cloneShallowLocked (os.RemoveAll) can never wipe a freshly seeded scaffold.
+	var seeded seedResult
+	swsScopeReady := true
+	swRefForSeed := strings.TrimSpace(p.Spec.SourceWorkspaceRef)
+	if r.SourceWorkspaceOwnsPublishing {
+		if swsRes.condition != nil && swsRes.condition.Reason == "SourceWorkspacePending" {
+			swsScopeReady = false
+		} else if swRefForSeed != "" {
+			swsScopeReady = false
+			if scope.SourceWorkspaceUID != "" {
+				var sw appsv1alpha1.SourceWorkspace
+				if gerr := c.Get(ctx, types.NamespacedName{Name: swRefForSeed}, &sw); gerr == nil {
+					swsScopeReady = sw.Status.Phase == appsv1alpha1.SourceWorkspacePhaseReady ||
+						sw.Status.Phase == appsv1alpha1.SourceWorkspacePhaseUnattached
+				}
+			}
+		}
+	}
+	pathBlocked := swsRes.condition != nil && (swsRes.condition.Reason == "PathOverlap" || swsRes.condition.Reason == "InvalidPath" || swsRes.condition.Reason == "InvalidIncludePath" || swsRes.condition.Reason == "PublishModeConflict")
+	if err == nil && swsScopeReady && !pathBlocked {
+		seedCtx, cancelSeed := context.WithTimeout(ctx, seedBound)
+		seeded, err = r.seed(seedCtx, c, string(req.ClusterName), scope, &p, repo, claimed)
+		cancelSeed()
+		if err != nil {
+			log.Info("Working copy not seeded; retrying", "err", err.Error())
+			retry = true
+		}
+	} else if !swsScopeReady && !pathBlocked {
 		retry = true
 	}
 
 	// The CI run of the current commit, for promotion.
-	build, err := r.reconcileBuild(ctx, c, &p)
+	build, err := r.reconcileBuildInCluster(ctx, c, string(req.ClusterName), &p)
 	if err != nil {
 		if !kindUnavailable(err) {
 			log.Info("Build status not observed; retrying", "err", err.Error())
@@ -488,6 +634,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req mcreconcile.Request) (ct
 	}
 	if err := r.updateStatus(ctx, c, &p, func(status *appsv1alpha1.ProjectStatus) {
 		claimed.apply(status, p.Generation)
+		swsRes.apply(status, p.Generation)
 		seeded.apply(status, p.Generation)
 		build.apply(status)
 	}); err != nil {
@@ -495,10 +642,54 @@ func (r *Reconciler) Reconcile(ctx context.Context, req mcreconcile.Request) (ct
 	}
 
 	// Git in step with the working copy. A failed commit is retried with
-	// backoff; it holds nothing else up. Without the claim nothing is
-	// committed: the Repository is not the project's.
+	// backoff; it holds nothing else up. Skip committing when path overlaps a
+	// sibling Project or repository binding is invalid.
 	var commit commitOutcome
-	if claimed.ok() {
+	swRef := strings.TrimSpace(p.Spec.SourceWorkspaceRef)
+	if r.SourceWorkspaceOwnsPublishing && swRef != "" {
+		// SourceWorkspace controller owns git publishing (direct CAS push,
+		// rebase, SyncConflict, and pullRequest mode). Clear stale dirty lists
+		// on the Project only once SourceWorkspace confirms a clean, pushed
+		// tree at or past Project's SourceRevision.
+		var sw appsv1alpha1.SourceWorkspace
+		if getErr := c.Get(ctx, types.NamespacedName{Name: swRef}, &sw); getErr == nil &&
+			sw.Status.Phase == appsv1alpha1.SourceWorkspacePhaseReady &&
+			len(sw.Status.UncommittedPaths) == 0 &&
+			p.Status.Workspace != nil &&
+			sw.Status.SourceRevision >= p.Status.Workspace.SourceRevision &&
+			sourceWorkspacePublished(&sw) &&
+			(len(p.Status.Workspace.UncommittedPaths) > 0 || len(p.Status.Workspace.SourceDeletions) > 0 || len(p.Status.Workspace.SourcePathAttributions) > 0 || p.Status.Workspace.PendingCommit != nil) {
+			_ = r.updateStatus(ctx, c, &p, func(status *appsv1alpha1.ProjectStatus) {
+				if status.Workspace == nil {
+					return
+				}
+				// Re-check against fresh status.Workspace.SourceRevision inside
+				// the mutate callback to avoid TOCTOU-wiping newer mutations.
+				if sw.Status.SourceRevision < status.Workspace.SourceRevision {
+					return
+				}
+				status.Workspace.UncommittedPaths = nil
+				status.Workspace.SourcePathAttributions = nil
+				status.Workspace.PendingCommit = nil
+				hasDevTemplate := p.Spec.Template != nil && strings.TrimSpace(p.Spec.Template.Name) != ""
+				if hasDevTemplate {
+					var checkpointRev int64
+					if status.Workspace.LastPreviewCheckpoint != nil {
+						checkpointRev = status.Workspace.LastPreviewCheckpoint.SourceRevision
+					}
+					var keep []appsv1alpha1.ProjectSourceDeletion
+					for _, del := range status.Workspace.SourceDeletions {
+						if del.SourceRevision > checkpointRev {
+							keep = append(keep, del)
+						}
+					}
+					status.Workspace.SourceDeletions = keep
+				} else {
+					status.Workspace.SourceDeletions = nil
+				}
+			})
+		}
+	} else if claimed.ok() && !pathBlocked {
 		commit, err = r.commitWorkspace(ctx, c, scope, &p, repo)
 		if err != nil {
 			log.Info("Working copy not committed; retrying", "err", err.Error())
@@ -582,6 +773,19 @@ func projectRepository(ctx context.Context, c client.Client, p *appsv1alpha1.Pro
 func repositoryReady(repo *unstructured.Unstructured) bool {
 	status, ok := bindings.ConditionStatus(repo, "Ready")
 	return repo != nil && ok && strings.EqualFold(status, "True")
+}
+
+// sourceWorkspacePublished reports whether sw's local HEAD matches the remote
+// published tip for its publish mode (PublishedCommitSHA in pullRequest mode,
+// UpstreamCommitSHA in direct mode).
+func sourceWorkspacePublished(sw *appsv1alpha1.SourceWorkspace) bool {
+	if sw == nil || sw.Status.HeadCommitSHA == "" {
+		return false
+	}
+	if strings.TrimSpace(sw.Spec.PublishMode) == appsv1alpha1.SourcePublishModePullRequest {
+		return sw.Status.PublishedCommitSHA != "" && sw.Status.HeadCommitSHA == sw.Status.PublishedCommitSHA
+	}
+	return sw.Status.UpstreamCommitSHA != "" && sw.Status.HeadCommitSHA == sw.Status.UpstreamCommitSHA
 }
 
 // errRetry hands a pass that could not finish to the controller's backoff.

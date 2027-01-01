@@ -41,7 +41,7 @@ import (
 const (
 	MaxProjectPathBytes     = 1024
 	DefaultListLimit        = 200
-	MaxListLimit            = 500
+	MaxListLimit            = 5000
 	DefaultReadMaxBytes     = 64 << 10
 	MaxReadMaxBytes         = 256 << 10
 	MaxWriteBytes           = MaxReadMaxBytes
@@ -69,11 +69,16 @@ var ErrMutationConflict = errors.New("workspace file changed during edit")
 
 // Scope identifies one project's working copy: the kcp logical cluster of
 // its workspace, its name and its incarnation. ProjectUID keeps a recreated
-// Project from inheriting the deleted one's files.
+// Project from inheriting the deleted one's files. When SourceWorkspaceName
+// and SourceWorkspaceUID are both set, FileStore maps the working tree onto
+// the shared SourceWorkspace checkout directory (<root>/sourceworkspaces/...)
+// used by GitFileStore so sibling Projects share one tree.
 type Scope struct {
-	Cluster     string
-	ProjectName string
-	ProjectUID  string
+	Cluster             string
+	ProjectName         string
+	ProjectUID          string
+	SourceWorkspaceName string
+	SourceWorkspaceUID  string
 }
 
 // File is one file to materialize into a project workspace. Content is
@@ -142,6 +147,10 @@ type FileList struct {
 // ListOptions configures workspace file listing.
 type ListOptions struct {
 	Limit int
+	// Filter optionally limits which repo-relative paths are included and
+	// counted toward Limit so unrelated monorepo subpaths never crowd out a
+	// Project's closure.
+	Filter func(relPath string) bool
 }
 
 // ReadOptions configures a bounded file read.
@@ -253,8 +262,8 @@ func (s *FileStore) ApplyFiles(ctx context.Context, scope Scope, files []File) e
 	if s == nil {
 		return errors.New("project workspace store is not configured")
 	}
-	s.mutationMu.Lock()
-	defer s.mutationMu.Unlock()
+	unlock := s.lockMutation(scope)
+	defer unlock()
 	return s.applyFiles(ctx, scope, files)
 }
 
@@ -343,8 +352,8 @@ func (s *FileStore) WriteFile(ctx context.Context, scope Scope, opts WriteOption
 	if err := validateMutationContent(opts.Path, opts.Content); err != nil {
 		return MutationResult{}, err
 	}
-	s.mutationMu.Lock()
-	defer s.mutationMu.Unlock()
+	unlock := s.lockMutation(scope)
+	defer unlock()
 
 	clean, _ := cleanProjectPath(opts.Path)
 	before, existed, err := s.readMutationTarget(ctx, scope, clean)
@@ -448,7 +457,7 @@ func (s *FileStore) ListFiles(ctx context.Context, scope Scope, opts ListOptions
 		return FileList{}, err
 	}
 	limit := boundedPositive(opts.Limit, DefaultListLimit, MaxListLimit)
-	files, err := s.allFiles(ctx, dir, limit+1)
+	files, err := s.allFiles(ctx, dir, limit+1, opts.Filter)
 	if err != nil {
 		return FileList{}, err
 	}
@@ -662,9 +671,12 @@ func (c contextReader) Read(p []byte) (int, error) {
 	return c.r.Read(p)
 }
 
-func (s *FileStore) allFiles(ctx context.Context, dir string, maxFiles int) ([]FileInfo, error) {
+func (s *FileStore) allFiles(ctx context.Context, dir string, maxFiles int, filter func(relPath string) bool) ([]FileInfo, error) {
 	files := []FileInfo{}
 	err := s.walkFiles(ctx, dir, func(file FileInfo) error {
+		if filter != nil && !filter(file.Path) {
+			return nil
+		}
 		files = append(files, file)
 		if maxFiles > 0 && len(files) >= maxFiles {
 			return errStopWalk
@@ -725,6 +737,14 @@ func (s *FileStore) walkFiles(ctx context.Context, dir string, visit func(FileIn
 func (s *FileStore) scopeDir(scope Scope) (string, error) {
 	if s == nil || strings.TrimSpace(s.root) == "" {
 		return "", errors.New("project workspace store is not configured")
+	}
+	if swName, swUID := strings.TrimSpace(scope.SourceWorkspaceName), strings.TrimSpace(scope.SourceWorkspaceUID); swName != "" && swUID != "" {
+		for _, part := range []string{scope.Cluster, swName, swUID} {
+			if err := validateScopeSegment(part); err != nil {
+				return "", err
+			}
+		}
+		return filepath.Join(s.root, sourceWorkspacesDir, scope.Cluster, swName, swUID), nil
 	}
 	parts := []string{scope.Cluster, scope.ProjectName, scope.ProjectUID}
 	for _, part := range parts {

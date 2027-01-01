@@ -36,23 +36,43 @@ func seedTemplate(t template) seed.Template {
 	return seed.Template{Info: t.Info, ScaffoldRepo: t.ScaffoldRepo, ScaffoldRef: t.ScaffoldRef}
 }
 
+// subpathOptionsOf builds seed.SubpathOptions from p's repository binding.
+func subpathOptionsOf(p *appsv1alpha1.Project) seed.SubpathOptions {
+	if p == nil || p.Spec.Repository == nil {
+		return seed.SubpathOptions{}
+	}
+	repoName := p.Spec.Repository.Name
+	if repoName == "" {
+		repoName = p.Spec.Repository.RepositoryRef
+	}
+	return seed.SubpathOptions{
+		ProjectName:   p.Name,
+		Repository:    repoName,
+		Branch:        p.Spec.Repository.Branch,
+		Path:          projectPathOf(p),
+		IncludePaths:  p.Spec.Repository.IncludePaths,
+		WorkflowFile:  p.Spec.Repository.WorkflowFile,
+		PackagePrefix: p.Spec.Repository.PackagePrefix,
+	}
+}
+
 // seedScaffold lays the Template's scaffold into a working copy that holds
-// nothing but repository boilerplate (seed.Scaffold), and returns how many
-// files it wrote.
+// nothing but repository boilerplate (or an empty subpath in a monorepo), and
+// returns how many files it wrote.
 func (s *Server) seedScaffold(ctx context.Context, call verbs.Call, p *appsv1alpha1.Project, t template) (int, error) {
 	if s.opts.Files == nil || p == nil {
 		return 0, nil
 	}
-	return seed.Scaffold(withLedger(ctx, call.Workspace.Client), s.opts.Files, scopeOf(call, p), seedTemplate(t), s.opts.Fetch)
+	return seed.ScaffoldSubpath(withLedger(ctx, call.Workspace.Client), s.opts.Files, scopeOf(ctx, call, p), seedTemplate(t), s.opts.Fetch, subpathOptionsOf(p))
 }
 
-// seedBuildWorkflow writes the Template's build workflow into a working copy
-// that has content but not that file (seed.BuildWorkflow).
+// seedBuildWorkflow writes the Template's build workflow (disambiguated for
+// subpath Projects) into a working copy that has content but not that file.
 func (s *Server) seedBuildWorkflow(ctx context.Context, call verbs.Call, p *appsv1alpha1.Project, t template) (string, error) {
 	if s.opts.Files == nil || p == nil {
 		return "", nil
 	}
-	return seed.BuildWorkflow(withLedger(ctx, call.Workspace.Client), s.opts.Files, scopeOf(call, p), seedTemplate(t), s.opts.Fetch)
+	return seed.BuildWorkflowSubpath(withLedger(ctx, call.Workspace.Client), s.opts.Files, scopeOf(ctx, call, p), seedTemplate(t), s.opts.Fetch, subpathOptionsOf(p))
 }
 
 // reseedScaffold is POST projects/{project}/scaffold: lay the Template's
@@ -81,6 +101,12 @@ func (s *Server) reseedScaffold(w http.ResponseWriter, r *http.Request, call ver
 	if t.ScaffoldRepo == "" {
 		verbs.WriteError(w, r, call, verbs.Errorf(http.StatusUnprocessableEntity, "NoScaffold", "template %q ships no scaffold", t.Name))
 		return
+	}
+	if p.Spec.Repository != nil {
+		if _, err := normalizeIncludePaths(p.Spec.Repository.IncludePaths); err != nil {
+			verbs.WriteError(w, r, call, verbs.BadRequest("includePaths: %v", err))
+			return
+		}
 	}
 	seeded, err := s.seedScaffold(ctx, call, p, t)
 	if err != nil {

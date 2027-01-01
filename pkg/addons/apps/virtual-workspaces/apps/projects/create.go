@@ -36,6 +36,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	authorizationv1 "k8s.io/api/authorization/v1"
 	apiequality "k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	apimeta "k8s.io/apimachinery/pkg/api/meta"
@@ -48,8 +49,10 @@ import (
 	appsv1alpha1 "github.com/railgrid/railgrid/pkg/addons/apps/apis/v1alpha1"
 	"github.com/railgrid/railgrid/pkg/addons/apps/utils/addonrequests"
 	"github.com/railgrid/railgrid/pkg/addons/apps/utils/bindings"
+	"github.com/railgrid/railgrid/pkg/addons/apps/utils/seed"
 	"github.com/railgrid/railgrid/pkg/addons/apps/utils/templateinfo"
 	"github.com/railgrid/railgrid/pkg/addons/apps/virtual-workspaces/apps/verbs"
+	"github.com/railgrid/railgrid/pkg/addons/apps/workspace"
 	"github.com/railgrid/railgrid/pkg/addons/sdk/virtualworkspace"
 )
 
@@ -64,10 +67,29 @@ type createProjectRequest struct {
 	InferDevelopmentTemplate bool   `json:"inferDevelopmentTemplate,omitempty"`
 	ConnectionRef            string `json:"connectionRef,omitempty"`
 	RepositoryMode           string `json:"repositoryMode,omitempty"`
-	// ExistingRepositoryRef imports an existing Repository instead of
-	// creating one: the project claims it (and never deletes it), and its
-	// working copy is loaded from the default branch.
+	// ExistingRepositoryRef imports or shares an existing Repository instead
+	// of creating one. Multiple Projects may share one Repository on
+	// non-overlapping paths.
 	ExistingRepositoryRef string `json:"existingRepositoryRef,omitempty"`
+	// Branch pins the Project to a branch of the Repository (defaults to the
+	// Repository's default branch).
+	Branch string `json:"branch,omitempty"`
+	// Path is the repo-relative directory owned by this Project (default ".").
+	Path string `json:"path,omitempty"`
+	// IncludePaths lists shared repo-relative paths/globs included in this
+	// Project's closure (e.g. lockfiles and internal workspace packages).
+	IncludePaths []string `json:"includePaths,omitempty"`
+	// WorkflowFile overrides the CI workflow path at repo root (default
+	// ".github/workflows/build.yaml" for "." or "build-<project>.yaml" for subpaths).
+	WorkflowFile string `json:"workflowFile,omitempty"`
+	// PackagePrefix overrides the GHCR package prefix for component images.
+	PackagePrefix string `json:"packagePrefix,omitempty"`
+	// PublishMode sets the SourceWorkspace publish mode ("direct" | "pullRequest").
+	PublishMode string `json:"publishMode,omitempty"`
+	// BaseBranch sets the PR target branch when PublishMode is "pullRequest".
+	BaseBranch string `json:"baseBranch,omitempty"`
+	// Development optionally overrides install/start commands and watchPaths.
+	Development *appsv1alpha1.ProjectDevelopmentSpec `json:"development,omitempty"`
 	// turn is the chat turn an agent caller creates the project in, from the
 	// request's ?turn=; never read from the body. It names a person only
 	// once OnBehalf has checked it.
@@ -277,6 +299,47 @@ func (s *Server) create(ctx context.Context, call verbs.Call, req createProjectR
 	req.TemplateName = strings.TrimSpace(req.TemplateName)
 	req.ConnectionRef = strings.TrimSpace(req.ConnectionRef)
 	req.ExistingRepositoryRef = strings.TrimSpace(req.ExistingRepositoryRef)
+	req.Branch = strings.TrimSpace(req.Branch)
+	rawWorkflowFile := req.WorkflowFile
+	rawPackagePrefix := req.PackagePrefix
+	req.WorkflowFile = strings.TrimSpace(req.WorkflowFile)
+	req.PackagePrefix = strings.Trim(strings.TrimSpace(req.PackagePrefix), "/")
+	req.PublishMode = strings.TrimSpace(req.PublishMode)
+	req.BaseBranch = strings.TrimSpace(req.BaseBranch)
+
+	normPath, err := workspace.NormalizeRepoPath(req.Path)
+	if err != nil {
+		return nil, verbs.BadRequest("%v", err)
+	}
+	normIncludes, err := normalizeIncludePaths(req.IncludePaths)
+	if err != nil {
+		return nil, verbs.BadRequest("%v", err)
+	}
+	if err := validateOptionalBranch(req.Branch); err != nil {
+		return nil, verbs.BadRequest("%v", err)
+	}
+	if err := validateOptionalBranch(req.BaseBranch); err != nil {
+		return nil, verbs.BadRequest("baseBranch: %v", err)
+	}
+	switch req.PublishMode {
+	case "", appsv1alpha1.SourcePublishModeDirect, appsv1alpha1.SourcePublishModePullRequest:
+	default:
+		return nil, verbs.BadRequest("publishMode must be %q or %q", appsv1alpha1.SourcePublishModeDirect, appsv1alpha1.SourcePublishModePullRequest)
+	}
+	if req.WorkflowFile != "" {
+		validated, err := seed.ValidateWorkflowFile(rawWorkflowFile)
+		if err != nil {
+			return nil, verbs.BadRequest("%v", err)
+		}
+		req.WorkflowFile = validated
+	}
+	if rawPackagePrefix != "" {
+		validated, err := seed.ValidatePackagePrefix(rawPackagePrefix)
+		if err != nil {
+			return nil, verbs.BadRequest("%v", err)
+		}
+		req.PackagePrefix = validated
+	}
 
 	// An app idea needs a runtime; an import or an explicitly blank project
 	// can start without one.
@@ -290,17 +353,43 @@ func (s *Server) create(ctx context.Context, call verbs.Call, req createProjectR
 		}
 		selected = &t
 	}
-	// An import resolves its Repository first: the claim is checked before
-	// anything is created, and the project can be named after it.
+	// An import resolves its Repository first: overlap is checked before
+	// anything is created, and the project can be named after it (or subpath).
 	var adopted *repositoryPlan
 	if req.ExistingRepositoryRef != "" {
+		if s.opts.Reviewer == nil {
+			return nil, unavailable("the add-on cannot check access to repositories")
+		}
+		allowed, err := s.opts.Reviewer.Allowed(ctx, call.Cluster, call.Caller, authorizationv1.ResourceAttributes{
+			Group: "code.railgrid.ai", Version: "v1alpha1", Resource: "repositories", Name: req.ExistingRepositoryRef, Verb: "get",
+		})
+		if err != nil {
+			return nil, unavailable("could not check access to Repository %q", req.ExistingRepositoryRef)
+		}
+		if !allowed {
+			return nil, verbs.Errorf(http.StatusForbidden, "Forbidden", "you do not have permission to read Repository %q", req.ExistingRepositoryRef)
+		}
 		plan, err := adoptRepository(ctx, c, req.ExistingRepositoryRef)
 		if err != nil {
 			return nil, err
 		}
+		plan.Branch = req.Branch
+		plan.Path = normPath
+		plan.IncludePaths = normIncludes
+		plan.WorkflowFile = req.WorkflowFile
+		plan.PackagePrefix = req.PackagePrefix
+		plan.PublishMode = req.PublishMode
+		plan.BaseBranch = req.BaseBranch
+		if overlapErr := checkPathOverlap(ctx, c, plan.Ref, req.Branch, normPath, req.Name); overlapErr != nil {
+			return nil, overlapErr
+		}
 		adopted = &plan
 		if req.DisplayName == "" && req.Prompt == "" {
-			req.DisplayName = plan.Name
+			if normPath != "." {
+				req.DisplayName = humanizeName(suggestCandidateName(normPath, plan.Name, ""))
+			} else {
+				req.DisplayName = plan.Name
+			}
 		}
 	}
 	repoBase := slugify(req.DisplayName)
@@ -366,6 +455,14 @@ func (s *Server) create(ctx context.Context, call verbs.Call, req createProjectR
 		plan = *adopted
 	} else if plan, err = optionalRepository(ctx, c, req, repoBase); err != nil {
 		return nil, err
+	} else if plan.Ref != "" {
+		plan.Branch = req.Branch
+		plan.Path = normPath
+		plan.IncludePaths = normIncludes
+		plan.WorkflowFile = req.WorkflowFile
+		plan.PackagePrefix = req.PackagePrefix
+		plan.PublishMode = req.PublishMode
+		plan.BaseBranch = req.BaseBranch
 	}
 	p := &appsv1alpha1.Project{
 		ObjectMeta: metav1.ObjectMeta{
@@ -376,6 +473,19 @@ func (s *Server) create(ctx context.Context, call verbs.Call, req createProjectR
 		},
 		Spec: defaultProjectSpec(req.DisplayName, req.Description, plan.binding()),
 	}
+	if req.Development != nil {
+		dev := req.Development.DeepCopy()
+		dev.InstallCommand = strings.TrimSpace(dev.InstallCommand)
+		dev.StartCommand = strings.TrimSpace(dev.StartCommand)
+		if wp, err := normalizeIncludePaths(dev.WatchPaths); err == nil {
+			dev.WatchPaths = wp
+		} else {
+			return nil, verbs.BadRequest("development.watchPaths: %v", err)
+		}
+		if dev.InstallCommand != "" || dev.StartCommand != "" || len(dev.WatchPaths) > 0 {
+			p.Spec.Development = dev
+		}
+	}
 	if selected != nil {
 		if err := applyDevelopmentTemplate(p, *selected); err != nil {
 			return nil, err
@@ -383,6 +493,11 @@ func (s *Server) create(ctx context.Context, call verbs.Call, req createProjectR
 	}
 	if err := status.emit("Creating project"); err != nil {
 		return nil, err
+	}
+	if plan.Ref != "" && plan.Adopted {
+		if overlapErr := checkPathOverlap(ctx, c, plan.Ref, plan.Branch, normPath, name); overlapErr != nil {
+			return nil, overlapErr
+		}
 	}
 	// The one write. The reconciler claims an imported Repository, creates
 	// a new one, and seeds the working copy from the scaffold or the

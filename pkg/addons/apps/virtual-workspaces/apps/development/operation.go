@@ -35,6 +35,14 @@ var errOperationTargetChanged = errors.New("project changed while the runtime op
 
 // Scope is one project incarnation in one workspace.
 type Scope struct {
+	Cluster             string
+	Project             string
+	ProjectUID          types.UID
+	SourceWorkspaceName string
+	SourceWorkspaceUID  string
+}
+
+type operationKey struct {
 	Cluster    string
 	Project    string
 	ProjectUID types.UID
@@ -55,7 +63,7 @@ func scopeOf(cluster string, p *appsv1alpha1.Project) Scope {
 // status.development.
 type operations struct {
 	mu  sync.Mutex
-	ops map[Scope]*operation
+	ops map[operationKey]*operation
 }
 
 // processOperations is the process's one operations.
@@ -69,14 +77,15 @@ type operation struct {
 // acquire waits for the project's operation token until ctx ends, and
 // returns its release.
 func (o *operations) acquire(ctx context.Context, scope Scope) (func(), error) {
+	key := operationKey{Cluster: scope.Cluster, Project: scope.Project, ProjectUID: scope.ProjectUID}
 	o.mu.Lock()
 	if o.ops == nil {
-		o.ops = map[Scope]*operation{}
+		o.ops = map[operationKey]*operation{}
 	}
-	op := o.ops[scope]
+	op := o.ops[key]
 	if op == nil {
 		op = &operation{token: make(chan struct{}, 1)}
-		o.ops[scope] = op
+		o.ops[key] = op
 	}
 	op.references++
 	o.mu.Unlock()
@@ -85,7 +94,7 @@ func (o *operations) acquire(ctx context.Context, scope Scope) (func(), error) {
 		defer o.mu.Unlock()
 		op.references--
 		if op.references == 0 {
-			delete(o.ops, scope)
+			delete(o.ops, key)
 		}
 	}
 	select {

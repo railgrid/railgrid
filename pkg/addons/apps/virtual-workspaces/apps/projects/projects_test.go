@@ -94,6 +94,7 @@ func newFixture(t *testing.T, objects ...client.Object) *fixture {
 	for _, gvk := range []schema.GroupVersionKind{
 		templateGVK, instanceGVK, bindings.RepositoryGVK, connectionGVK, repositoryCommitGVK,
 		appsv1alpha1.SchemeGroupVersion.WithKind("Project"),
+		appsv1alpha1.SchemeGroupVersion.WithKind("SourceWorkspace"),
 	} {
 		mapper.Add(gvk, meta.RESTScopeRoot)
 	}
@@ -120,7 +121,8 @@ func newFixture(t *testing.T, objects ...client.Object) *fixture {
 	}
 	f.files.RequireContextLedger()
 	f.server = New(Options{
-		Files: f.files,
+		Files:    f.files,
+		Reviewer: &staticReviewer{allow: true},
 		Fetch: func(context.Context, string, string) ([]workspace.File, error) {
 			return []workspace.File{
 				{Path: "index.html", Content: "<h1>hello</h1>\n"},
@@ -306,8 +308,8 @@ func TestImportRepositories(t *testing.T) {
 		Repositories []importRepositoryView `json:"repositories"`
 	}
 	result(t, f.call(http.MethodGet, "studios", "studio", "import-repositories", "", "", nil), &out)
-	if len(out.Repositories) != 1 || out.Repositories[0].Ref != "free" || out.Repositories[0].HTMLURL == "" {
-		t.Errorf("repositories %+v, want the unclaimed one", out.Repositories)
+	if len(out.Repositories) != 2 || out.Repositories[0].Ref != "free" || out.Repositories[1].Ref != "taken" || out.Repositories[0].HTMLURL == "" {
+		t.Errorf("repositories %+v, want both repos under N:1 monorepo support", out.Repositories)
 	}
 }
 
@@ -461,13 +463,9 @@ func TestCreateProjectImportsARepository(t *testing.T) {
 	if got := f.uncommitted("legacy"); len(got) != 0 {
 		t.Errorf("uncommitted %v", got)
 	}
-	// Claimed (by the reconciler), it is no longer importable.
-	repo.SetLabels(map[string]string{bindings.ProjectLabel: "legacy"})
-	if err := f.client.Update(context.Background(), repo); err != nil {
-		t.Fatal(err)
-	}
-	if verr := failure(t, f.call(http.MethodPost, "studios", "studio", "create-project", "", input(map[string]any{"existingRepositoryRef": "legacy", "name": "again"}), nil)); verr.Status != http.StatusBadRequest {
-		t.Errorf("a claimed repository imported again: %+v", verr)
+	// Re-importing the same repo at overlapping path "." is rejected with 409 Conflict.
+	if verr := failure(t, f.call(http.MethodPost, "studios", "studio", "create-project", "", input(map[string]any{"existingRepositoryRef": "legacy", "name": "again"}), nil)); verr.Status != http.StatusConflict {
+		t.Errorf("overlapping repository import: %+v, want 409 Conflict", verr)
 	}
 }
 
@@ -958,7 +956,7 @@ func TestFiles(t *testing.T) {
 		verr.Details.Conflict.Code != "target_exists" || !slices.Equal(verr.Details.Conflict.ChangedFiles, []string{"src/app.js"}) {
 		t.Errorf("an upload over an existing file without overwrite: %+v", verr)
 	}
-	if exists, _ := f.files.FileExists(f.ledgerCtx(), scopeOf(verbs.Call{Request: virtualworkspace.Request{Cluster: testCluster}}, p), "src/new.js"); exists {
+	if exists, _ := f.files.FileExists(f.ledgerCtx(), scopeOf(context.Background(), verbs.Call{Request: virtualworkspace.Request{Cluster: testCluster}}, p), "src/new.js"); exists {
 		t.Errorf("a refused upload wrote a file")
 	}
 	var uploaded struct {
@@ -1222,7 +1220,7 @@ func TestPromptDefersImplementation(t *testing.T) {
 
 func TestVerbs(t *testing.T) {
 	got := Verbs()
-	if want := []string{"create-project", "create-project-stream", "create-readiness", "development-templates", "import-repositories", "plan"}; !slices.Equal(got[verbs.StudiosResource], want) {
+	if want := []string{"create-project", "create-project-stream", "create-readiness", "development-templates", "discover-monorepo", "import-repositories", "plan"}; !slices.Equal(got[verbs.StudiosResource], want) {
 		t.Errorf("studio verbs %v", got[verbs.StudiosResource])
 	}
 	if len(got[verbs.ProjectsResource]) != 12 {

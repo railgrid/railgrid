@@ -2,6 +2,7 @@ import ts from 'typescript'
 import { computed, reactive, ref, watch } from 'vue'
 import { describe, expect, it, vi } from 'vitest'
 import { useProjectAuthentication, type UseProjectAuthenticationOptions } from './useProjectAuthentication'
+import { safeExternalHref } from '../../chat/delegatedWorkbench'
 import historySource from './ProjectHistoryPane.vue?raw'
 import integrationsSource from './ProjectIntegrationsPane.vue?raw'
 import publishingSource from './ProjectPublishingPane.vue?raw'
@@ -52,7 +53,7 @@ describe('Project workbench panes redesign', () => {
       'ExternalLink', 'GitBranch', 'Loader2', 'RefreshCw', 'RotateCcw',
       'AITimestamp', 'AIWorkbenchPane', 'InlineNotification', 'StatusBadge',
       'confirmDialog', 'toast', 'AgentsWorkbenchSection',
-      'getProjectView', 'restoreProjectCheckpoint',
+      'getProjectView', 'restoreProjectCheckpoint', 'safeExternalHref',
       'defineProps', 'defineEmits',
       `${compiledHistory}
       return { commits, error, sourceRevision, repoRef, repoBranch }`,
@@ -61,7 +62,7 @@ describe('Project workbench panes redesign', () => {
       {}, {}, {}, {}, {},
       {}, {}, {}, {},
       async () => true, () => {}, {},
-      getProjectView, restoreProjectCheckpoint,
+      getProjectView, restoreProjectCheckpoint, safeExternalHref,
       () => props, () => vi.fn(),
     )
 
@@ -76,7 +77,6 @@ describe('Project workbench panes redesign', () => {
       '1111111',
     ])
     expect(historySource).not.toContain('getProjectCheckpoints')
-    expect(historySource).not.toContain('repository?.branch')
     expect(historySource).toContain('<AITimestamp')
     expect(historySource).toContain('<AIWorkbenchPane')
     expect(historySource).toContain('<AgentsWorkbenchSection')
@@ -107,7 +107,7 @@ describe('Project workbench panes redesign', () => {
       'ExternalLink', 'GitBranch', 'Loader2', 'RefreshCw', 'RotateCcw',
       'AITimestamp', 'AIWorkbenchPane', 'InlineNotification', 'StatusBadge',
       'confirmDialog', 'toast', 'AgentsWorkbenchSection',
-      'getProjectView', 'restoreProjectCheckpoint',
+      'getProjectView', 'restoreProjectCheckpoint', 'safeExternalHref',
       'defineProps', 'defineEmits',
       `${compiledHistory}
       return { commits, error, sourceRevision, repoRef, repoBranch }`,
@@ -116,7 +116,7 @@ describe('Project workbench panes redesign', () => {
       {}, {}, {}, {}, {},
       {}, {}, {}, {},
       async () => true, () => {}, {},
-      getProjectView, vi.fn(async () => ({})),
+      getProjectView, vi.fn(async () => ({})), safeExternalHref,
       () => props, () => vi.fn(),
     )
 
@@ -379,15 +379,15 @@ describe('Project workbench panes redesign', () => {
       'Loader2', 'RefreshCw', 'Users', 'Wrench',
       'AIWorkbenchPane', 'InlineNotification', 'StatusBadge',
       'getProjectView', 'useProjectAuthentication',
-      'useStoreRevision', 'AgentsWorkbenchSection', 'defineProps', 'defineEmits',
+      'safeExternalHref', 'useStoreRevision', 'AgentsWorkbenchSection', 'defineProps', 'defineEmits',
       `${compiledIntegrations}
-      return { authentication, authBadge, canToggleAuth, visibilityLabel, toggleAuthentication }`,
+      return { authentication, authBadge, canToggleAuth, visibilityLabel, safePullRequestURL, hasDevOverrides, toggleAuthentication }`,
     )(
       computed, ref, watch,
       {}, {}, {}, {},
       {}, {}, {},
       getProjectView, withAuthMocks,
-      () => ref(0), {}, () => props, () => vi.fn(),
+      safeExternalHref, () => ref(0), {}, () => props, () => vi.fn(),
     )
 
     await new Promise(r => setTimeout(r, 0))
@@ -443,17 +443,17 @@ describe('Project workbench panes redesign', () => {
       'Check', 'Layers', 'Loader2', 'Sparkles', 'Trash2', 'Unlink',
       'AIWorkbenchPane', 'FormSelect', 'InlineNotification', 'StatusBadge',
       'confirmDialog', 'toast',
-      'deleteProject', 'getProjectObject', 'getProjectView', 'listDevelopmentTemplates', 'projectStatusTag', 'setProjectTemplate', 'updateProjectDetails',
-      'AgentsWorkbenchSection', 'defineProps', 'defineEmits',
+      'deleteProject', 'getProjectObject', 'getProjectView', 'listDevelopmentTemplates', 'projectStatusTag', 'setProjectTemplate', 'updateProjectDetails', 'updateProjectMonorepoConfig',
+      'safeExternalHref', 'AgentsWorkbenchSection', 'defineProps', 'defineEmits',
       `${compiledSettings}
-      return { currentTemplate, selectedTemplate, templates, templatesError, load, applyTemplate, autoDetectTemplate }`,
+      return { currentTemplate, selectedTemplate, templates, templatesError, repoBranch, repoPath, repoIncludePaths, repoPublishMode, syncConflict, syncConflictMessage, safePullRequestURL, sourceWorkspaceConditionError, loadError, monorepoLoaded, attachedProjectCount, isMonorepoDirty, load, applyTemplate, autoDetectTemplate, saveMonorepo }`,
     )(
       computed, () => {}, ref, watch,
       {}, {}, {}, {}, {}, {},
       {}, {}, {}, {},
       confirmDialog, toast,
-      vi.fn(), getProjectObject, getProjectView, listDevelopmentTemplates, () => ({ label: 'DEV', tone: 'warning' }), setProjectTemplate, vi.fn(),
-      {}, () => props, () => emit,
+      vi.fn(), getProjectObject, getProjectView, listDevelopmentTemplates, () => ({ label: 'DEV', tone: 'warning' }), setProjectTemplate, vi.fn(), vi.fn(async () => ({})),
+      safeExternalHref, {}, () => props, () => emit,
     )
 
     await new Promise(r => setTimeout(r, 0))
@@ -490,5 +490,418 @@ describe('Project workbench panes redesign', () => {
     await state.load()
     expect(state.currentTemplate.value).toBe('application')
     expect(state.templatesError.value).toBe('catalog down')
+  })
+
+  it('ProjectSettingsPane surfaces SyncConflict banner and saves monorepo overrides', async () => {
+    const settingsScript = settingsSource.match(/<script setup lang="ts">([\s\S]*?)<\/script>/)?.[1] ?? ''
+    const compiledSettings = ts.transpileModule(
+      settingsScript.replace(/^import[\s\S]*?from\s+['"][^'"]+['"]\s*;?\n?/gm, ''),
+      { compilerOptions: { target: ts.ScriptTarget.ES2020 } },
+    ).outputText
+
+    const props = reactive({
+      store: { project: () => null, refresh: vi.fn(async () => {}) },
+      api: { ctx: { cluster: 'c1' } },
+      projectName: 'web-app',
+    })
+    const updateProjectMonorepoConfig = vi.fn(async () => ({}))
+    const toast = vi.fn()
+    const state = new Function(
+      'computed', 'onBeforeUnmount', 'ref', 'watch',
+      'Check', 'Layers', 'Loader2', 'Sparkles', 'Trash2', 'Unlink',
+      'AIWorkbenchPane', 'FormSelect', 'InlineNotification', 'StatusBadge',
+      'confirmDialog', 'toast',
+      'deleteProject', 'getProjectObject', 'getProjectView', 'listDevelopmentTemplates', 'projectStatusTag', 'setProjectTemplate', 'updateProjectDetails', 'updateProjectMonorepoConfig',
+      'safeExternalHref', 'AgentsWorkbenchSection', 'defineProps', 'defineEmits',
+      `${compiledSettings}
+      return { repoBranch, repoPath, repoIncludePaths, repoPublishMode, syncConflict, syncConflictMessage, attachedProjectCount, isMonorepoDirty, saveMonorepo }`,
+    )(
+      computed, () => {}, ref, watch,
+      {}, {}, {}, {}, {}, {},
+      {}, {}, {}, {},
+      vi.fn(async () => true), toast,
+      vi.fn(),
+      vi.fn(async () => ({
+        metadata: { name: 'web-app', uid: 'u1' },
+        spec: {
+          displayName: 'Web App',
+          repository: { branch: 'main', path: 'apps/web', includePaths: ['pnpm-workspace.yaml'], publishMode: 'direct' },
+        },
+      })),
+      vi.fn(async () => ({
+        name: 'web-app',
+        displayName: 'Web App',
+        createdAt: '',
+        sourceWorkspaceRef: 'sw-mono-main',
+        sourceWorkspace: {
+          name: 'sw-mono-main',
+          branch: 'main',
+          syncConflict: true,
+          conflictPaths: ['apps/web/src/App.tsx'],
+          attachedProjects: ['web-app', 'api-svc'],
+        },
+        repository: { ref: 'my-mono', branch: 'main', path: 'apps/web', includePaths: ['pnpm-workspace.yaml'], publishMode: 'direct' },
+      })),
+      vi.fn(async () => []),
+      () => ({ label: 'DEV', tone: 'warning' }),
+      vi.fn(), vi.fn(), updateProjectMonorepoConfig,
+      safeExternalHref, {}, () => props, () => vi.fn(),
+    )
+
+    await new Promise(r => setTimeout(r, 0))
+    expect(state.syncConflict.value).toBe(true)
+    expect(state.syncConflictMessage.value).toContain('apps/web/src/App.tsx')
+    expect(state.attachedProjectCount.value).toBe(2)
+    expect(state.isMonorepoDirty.value).toBe(false)
+
+    state.repoIncludePaths.value = 'pnpm-workspace.yaml\npackages/ui/**'
+    state.repoPublishMode.value = 'pullRequest'
+    expect(state.isMonorepoDirty.value).toBe(true)
+    await state.saveMonorepo()
+    expect(updateProjectMonorepoConfig).toHaveBeenCalledWith(
+      props.api.ctx,
+      'web-app',
+      expect.objectContaining({
+        branch: 'main',
+        path: 'apps/web',
+        includePaths: ['pnpm-workspace.yaml', 'packages/ui/**'],
+        publishMode: 'pullRequest',
+      }),
+      'u1',
+    )
+    expect(toast).toHaveBeenCalledWith('ok', 'Repository and development settings updated.')
+  })
+
+  it('ProjectSettingsPane omits spec.repository fields when saving development overrides on a repo-less project', async () => {
+    const settingsScript = settingsSource.match(/<script setup lang="ts">([\s\S]*?)<\/script>/)?.[1] ?? ''
+    const compiledSettings = ts.transpileModule(
+      settingsScript.replace(/^import[\s\S]*?from\s+['"][^'"]+['"]\s*;?\n?/gm, ''),
+      { compilerOptions: { target: ts.ScriptTarget.ES2020 } },
+    ).outputText
+
+    const props = reactive({
+      store: { project: () => null, refresh: vi.fn(async () => {}) },
+      api: { ctx: { cluster: 'c1' } },
+      projectName: 'repoless-app',
+    })
+    const updateProjectMonorepoConfig = vi.fn(async () => ({}))
+    const state = new Function(
+      'computed', 'onBeforeUnmount', 'ref', 'watch',
+      'Check', 'Layers', 'Loader2', 'Sparkles', 'Trash2', 'Unlink',
+      'AIWorkbenchPane', 'FormSelect', 'InlineNotification', 'StatusBadge',
+      'confirmDialog', 'toast',
+      'deleteProject', 'getProjectObject', 'getProjectView', 'listDevelopmentTemplates', 'projectStatusTag', 'setProjectTemplate', 'updateProjectDetails', 'updateProjectMonorepoConfig',
+      'safeExternalHref', 'AgentsWorkbenchSection', 'defineProps', 'defineEmits',
+      `${compiledSettings}
+      return { hasRepository, devInstallCommand, devStartCommand, devWatchPaths, isMonorepoDirty, saveMonorepo }`,
+    )(
+      computed, () => {}, ref, watch,
+      {}, {}, {}, {}, {}, {},
+      {}, {}, {}, {},
+      vi.fn(async () => true), vi.fn(),
+      vi.fn(),
+      vi.fn(async () => ({
+        metadata: { name: 'repoless-app', uid: 'u2' },
+        spec: { displayName: 'Repoless App' },
+      })),
+      vi.fn(async () => ({
+        name: 'repoless-app',
+        displayName: 'Repoless App',
+        createdAt: '',
+      })),
+      vi.fn(async () => []),
+      () => ({ label: 'DEV', tone: 'warning' }),
+      vi.fn(), vi.fn(), updateProjectMonorepoConfig,
+      safeExternalHref, {}, () => props, () => vi.fn(),
+    )
+
+    await new Promise(r => setTimeout(r, 0))
+    expect(state.hasRepository.value).toBe(false)
+    expect(state.isMonorepoDirty.value).toBe(false)
+
+    state.devInstallCommand.value = 'pnpm install'
+    state.devStartCommand.value = 'pnpm dev'
+    state.devWatchPaths.value = 'src/**'
+    expect(state.isMonorepoDirty.value).toBe(true)
+    await state.saveMonorepo()
+    expect(updateProjectMonorepoConfig).toHaveBeenCalledWith(
+      props.api.ctx,
+      'repoless-app',
+      {
+        development: {
+          installCommand: 'pnpm install',
+          startCommand: 'pnpm dev',
+          watchPaths: ['src/**'],
+        },
+      },
+      'u2',
+    )
+  })
+
+  it('ProjectHistoryPane formats scoped repo/branch/path and subpath-only restore copy', async () => {
+    const props = reactive({
+      api: { ctx: {} },
+      projectName: 'web-app',
+      active: true,
+      refreshTick: 0,
+    })
+    const confirmDialog = vi.fn(async () => false)
+    const state = new Function(
+      'computed', 'ref', 'watch',
+      'ExternalLink', 'GitBranch', 'Loader2', 'RefreshCw', 'RotateCcw',
+      'AITimestamp', 'AIWorkbenchPane', 'InlineNotification', 'StatusBadge',
+      'confirmDialog', 'toast', 'AgentsWorkbenchSection',
+      'getProjectView', 'restoreProjectCheckpoint', 'safeExternalHref',
+      'defineProps', 'defineEmits',
+      `${compiledHistory}
+      return { trackingDescription, repoPath, repoBranch, syncConflict, restore }`,
+    )(
+      computed, ref, watch,
+      {}, {}, {}, {}, {},
+      {}, {}, {}, {},
+      confirmDialog, () => {}, {},
+      vi.fn(async () => ({
+        name: 'web-app',
+        displayName: 'Web App',
+        createdAt: '',
+        sourceRevision: 7,
+        sourceWorkspace: { syncConflict: true, conflictPaths: ['apps/web/index.html'] },
+        repository: {
+          ref: 'my-mono',
+          branch: 'main',
+          path: 'apps/web',
+          commits: [{ commitSHA: 'abcdef1234567890', branch: 'main', message: 'Update web' }],
+        },
+      })),
+      vi.fn(async () => ({})), safeExternalHref,
+      () => props, () => vi.fn(),
+    )
+
+    await new Promise(r => setTimeout(r, 0))
+    expect(state.trackingDescription.value).toBe('Tracking my-mono (main) · apps/web')
+    expect(state.syncConflict.value).toBe(true)
+
+    await state.restore({ commitSHA: 'abcdef1234567890' })
+    expect(confirmDialog).toHaveBeenCalledWith(expect.objectContaining({
+      message: expect.stringContaining('Only files under apps/web/'),
+    }))
+  })
+
+  it('ProjectHistoryPane omits "· ." for root projects', async () => {
+    const props = reactive({
+      api: { ctx: {} },
+      projectName: 'root-app',
+      active: true,
+      refreshTick: 0,
+    })
+    const state = new Function(
+      'computed', 'ref', 'watch',
+      'ExternalLink', 'GitBranch', 'Loader2', 'RefreshCw', 'RotateCcw',
+      'AITimestamp', 'AIWorkbenchPane', 'InlineNotification', 'StatusBadge',
+      'confirmDialog', 'toast', 'AgentsWorkbenchSection',
+      'getProjectView', 'restoreProjectCheckpoint', 'safeExternalHref',
+      'defineProps', 'defineEmits',
+      `${compiledHistory}
+      return { trackingDescription }`,
+    )(
+      computed, ref, watch,
+      {}, {}, {}, {}, {},
+      {}, {}, {}, {},
+      vi.fn(async () => false), () => {}, {},
+      vi.fn(async () => ({
+        name: 'root-app',
+        displayName: 'Root App',
+        createdAt: '',
+        repository: { ref: 'root-repo', branch: 'main', path: '.', commits: [{ commitSHA: '1111111' }] },
+      })),
+      vi.fn(async () => ({})), safeExternalHref,
+      () => props, () => vi.fn(),
+    )
+    await new Promise(r => setTimeout(r, 0))
+    expect(state.trackingDescription.value).toBe('Tracking root-repo (main)')
+  })
+
+  it('ProjectSettingsPane surfaces loadError and disables saveMonorepo when both loads fail, validates pullRequestURL, and surfaces SourceWorkspaceReady errors', async () => {
+    const settingsScript = settingsSource.match(/<script setup lang="ts">([\s\S]*?)<\/script>/)?.[1] ?? ''
+    const compiledSettings = ts.transpileModule(
+      settingsScript.replace(/^import[\s\S]*?from\s+['"][^'"]+['"]\s*;?\n?/gm, ''),
+      { compilerOptions: { target: ts.ScriptTarget.ES2020 } },
+    ).outputText
+
+    const props = reactive({
+      store: { project: () => null, refresh: vi.fn(async () => {}) },
+      api: { ctx: { cluster: 'c1' } },
+      projectName: 'broken-app',
+    })
+    const updateProjectMonorepoConfig = vi.fn(async () => ({}))
+    const getProjectObject = vi.fn<() => Promise<unknown>>(async () => { throw new Error('object down') })
+    const getProjectView = vi.fn<() => Promise<unknown>>(async () => { throw new Error('view down') })
+
+    const state = new Function(
+      'computed', 'onBeforeUnmount', 'ref', 'watch',
+      'Check', 'Layers', 'Loader2', 'Sparkles', 'Trash2', 'Unlink',
+      'AIWorkbenchPane', 'FormSelect', 'InlineNotification', 'StatusBadge',
+      'confirmDialog', 'toast',
+      'deleteProject', 'getProjectObject', 'getProjectView', 'listDevelopmentTemplates', 'projectStatusTag', 'setProjectTemplate', 'updateProjectDetails', 'updateProjectMonorepoConfig',
+      'safeExternalHref', 'AgentsWorkbenchSection', 'defineProps', 'defineEmits',
+      `${compiledSettings}
+      return { loadError, monorepoLoaded, isMonorepoDirty, devStartCommand, safePullRequestURL, sourceWorkspaceConditionError, load, saveMonorepo }`,
+    )(
+      computed, () => {}, ref, watch,
+      {}, {}, {}, {}, {}, {},
+      {}, {}, {}, {},
+      vi.fn(async () => true), vi.fn(),
+      vi.fn(), getProjectObject, getProjectView, vi.fn(async () => []),
+      () => ({ label: 'DEV', tone: 'warning' }), vi.fn(), vi.fn(), updateProjectMonorepoConfig,
+      safeExternalHref, {}, () => props, () => vi.fn(),
+    )
+
+    await new Promise(r => setTimeout(r, 0))
+    expect(state.loadError.value).toBe('view down')
+    expect(state.monorepoLoaded.value).toBe(false)
+    state.devStartCommand.value = 'npm start'
+    expect(state.isMonorepoDirty.value).toBe(false)
+    await state.saveMonorepo()
+    expect(updateProjectMonorepoConfig).not.toHaveBeenCalled()
+
+    // Once load succeeds, unsafe pullRequestURL is rejected and SourceWorkspaceReady=False is surfaced.
+    getProjectObject.mockResolvedValueOnce({
+      metadata: { name: 'broken-app', uid: 'u9' },
+      spec: { displayName: 'Broken' },
+      status: { conditions: [{ type: 'SourceWorkspaceReady', status: 'False', reason: 'PathOverlap', message: 'overlaps sibling web' }] },
+    })
+    getProjectView.mockResolvedValueOnce({
+      name: 'broken-app',
+      displayName: 'Broken',
+      createdAt: '',
+      sourceWorkspace: { pullRequestURL: 'javascript:alert(1)' },
+    })
+    await state.load()
+    expect(state.loadError.value).toBe('')
+    expect(state.monorepoLoaded.value).toBe(true)
+    expect(state.safePullRequestURL.value).toBeNull()
+    expect(state.sourceWorkspaceConditionError.value).toBe('overlaps sibling web')
+    expect(settingsSource).toContain('Save development overrides')
+    expect(settingsSource).toContain('v-if="sourceWorkspaceConditionError"')
+    expect(settingsSource).not.toContain('v-else-if="sourceWorkspaceConditionError"')
+    expect(historySource).toContain('safeExternalHref(commit.commitURL)')
+  })
+
+  it('ProjectSettingsPane guards saveMonorepo across A->B->A switch and prevents background hasRepository flip', async () => {
+    const settingsScript = settingsSource.match(/<script setup lang="ts">([\s\S]*?)<\/script>/)?.[1] ?? ''
+    const compiledSettings = ts.transpileModule(
+      settingsScript.replace(/^import[\s\S]*?from\s+['"][^'"]+['"]\s*;?\n?/gm, ''),
+      { compilerOptions: { target: ts.ScriptTarget.ES2020 } },
+    ).outputText
+
+    let resolveSaveA!: () => void
+    const refresh = vi.fn(async () => {})
+    const toast = vi.fn()
+    const props = reactive({
+      store: { project: () => null, refresh },
+      api: { ctx: { cluster: 'c1' } },
+      projectName: 'proj-a',
+    })
+    const updateProjectMonorepoConfig = vi.fn(() => new Promise<void>(resolve => { resolveSaveA = resolve }))
+    const getProjectObject = vi.fn(async (_ctx: unknown, name: string) => ({
+      metadata: { name, uid: `u-${name}` },
+      spec: { displayName: name },
+    }))
+    const getProjectView = vi.fn<(_ctx: unknown, name: string) => Promise<Record<string, unknown>>>(async (_ctx: unknown, name: string) => ({
+      name,
+      displayName: name,
+      createdAt: '',
+    }))
+    const state = new Function(
+      'computed', 'onBeforeUnmount', 'ref', 'watch',
+      'Check', 'Layers', 'Loader2', 'Sparkles', 'Trash2', 'Unlink',
+      'AIWorkbenchPane', 'FormSelect', 'InlineNotification', 'StatusBadge',
+      'confirmDialog', 'toast',
+      'deleteProject', 'getProjectObject', 'getProjectView', 'listDevelopmentTemplates', 'projectStatusTag', 'setProjectTemplate', 'updateProjectDetails', 'updateProjectMonorepoConfig',
+      'safeExternalHref', 'AgentsWorkbenchSection', 'defineProps', 'defineEmits',
+      `${compiledSettings}
+      return { hasRepository, devStartCommand, isMonorepoDirty, load, saveMonorepo }`,
+    )(
+      computed, () => {}, ref, watch,
+      {}, {}, {}, {}, {}, {},
+      {}, {}, {}, {},
+      vi.fn(async () => true), toast,
+      vi.fn(), getProjectObject, getProjectView, vi.fn(async () => []),
+      () => ({ label: 'DEV', tone: 'warning' }), vi.fn(), vi.fn(), updateProjectMonorepoConfig,
+      safeExternalHref, {}, () => props, () => vi.fn(),
+    )
+
+    await new Promise(r => setTimeout(r, 0))
+    expect(state.hasRepository.value).toBe(false)
+    state.devStartCommand.value = 'npm run dev'
+    expect(state.isMonorepoDirty.value).toBe(true)
+
+    // Background refresh flipping repository presence must not corrupt dirty form state.
+    getProjectView.mockResolvedValueOnce({
+      name: 'proj-a',
+      displayName: 'proj-a',
+      createdAt: '',
+      repository: { ref: 'new-repo', branch: 'main', path: '.' },
+    })
+    await state.load()
+    expect(state.hasRepository.value).toBe(false)
+
+    // A -> B -> A while saveMonorepo for A is still in-flight must ignore the stale completion.
+    const savePromise = state.saveMonorepo()
+    props.projectName = 'proj-b'
+    await new Promise(r => setTimeout(r, 0))
+    props.projectName = 'proj-a'
+    await new Promise(r => setTimeout(r, 0))
+    resolveSaveA()
+    await savePromise
+    expect(toast).not.toHaveBeenCalled()
+    expect(refresh).not.toHaveBeenCalled()
+  })
+
+  it('ProjectIntegrationsPane validates pullRequestURL, hides publish mode when repo-less, and shows watchPaths-only dev overrides', async () => {
+    const integrationsScript = integrationsSource.match(/<script setup lang="ts">([\s\S]*?)<\/script>/)?.[1] ?? ''
+    const compiledIntegrations = ts.transpileModule(
+      integrationsScript.replace(/^import[\s\S]*?from\s+['"][^'"]+['"]\s*;?\n?/gm, ''),
+      { compilerOptions: { target: ts.ScriptTarget.ES2020 } },
+    ).outputText
+
+    const props = reactive({
+      store: { toolConnections: { data: [] } },
+      api: { ctx: { cluster: 'c1' } },
+      projectName: 'watch-only',
+      active: true,
+    })
+    const state = new Function(
+      'computed', 'ref', 'watch',
+      'Loader2', 'RefreshCw', 'Users', 'Wrench',
+      'AIWorkbenchPane', 'InlineNotification', 'StatusBadge',
+      'getProjectView', 'useProjectAuthentication',
+      'safeExternalHref', 'useStoreRevision', 'AgentsWorkbenchSection', 'defineProps', 'defineEmits',
+      `${compiledIntegrations}
+      return { safePullRequestURL, hasDevOverrides }`,
+    )(
+      computed, ref, watch,
+      {}, {}, {}, {},
+      {}, {}, {},
+      vi.fn(async () => ({
+        name: 'watch-only',
+        displayName: 'Watch Only',
+        createdAt: '',
+        sourceWorkspace: { pullRequestURL: 'javascript:alert(1)' },
+        development: { watchPaths: ['packages/ui/**'] },
+      })),
+      (opts: UseProjectAuthenticationOptions) => useProjectAuthentication({
+        ...opts,
+        getAuth: vi.fn(async () => ({ enabled: false, supported: false, supportReason: 'na' })) as never,
+        setAuth: vi.fn() as never,
+        notify: vi.fn(),
+      }),
+      safeExternalHref, () => ref(0), {}, () => props, () => vi.fn(),
+    )
+
+    await new Promise(r => setTimeout(r, 0))
+    expect(state.safePullRequestURL.value).toBeNull()
+    expect(state.hasDevOverrides.value).toBe(true)
+    expect(integrationsSource).toContain('v-if="projectView?.repository?.ref" class="agents-project-kv__row"')
   })
 })

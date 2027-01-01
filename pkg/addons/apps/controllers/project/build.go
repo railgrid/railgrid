@@ -46,6 +46,7 @@ import (
 	appsv1alpha1 "github.com/railgrid/railgrid/pkg/addons/apps/apis/v1alpha1"
 	"github.com/railgrid/railgrid/pkg/addons/apps/utils/bindings"
 	"github.com/railgrid/railgrid/pkg/addons/apps/utils/buildrun"
+	appsworkspace "github.com/railgrid/railgrid/pkg/addons/apps/workspace"
 	codev1alpha1 "github.com/railgrid/railgrid/pkg/addons/code/apis/v1alpha1"
 )
 
@@ -83,9 +84,7 @@ func (b buildResult) apply(status *appsv1alpha1.ProjectStatus) {
 	}
 }
 
-// reconcileBuild converges the request of the current commit's run, and
-// what status.build says of it.
-func (r *Reconciler) reconcileBuild(ctx context.Context, c client.Client, p *appsv1alpha1.Project) (buildResult, error) {
+func (r *Reconciler) reconcileBuildInCluster(ctx context.Context, c client.Client, cluster string, p *appsv1alpha1.Project) (buildResult, error) {
 	repository := ""
 	if p.Spec.Repository != nil {
 		repository = strings.TrimSpace(p.Spec.Repository.RepositoryRef)
@@ -93,7 +92,12 @@ func (r *Reconciler) reconcileBuild(ctx context.Context, c client.Client, p *app
 	if repository == "" || p.Spec.Template == nil || strings.TrimSpace(p.Spec.Template.Name) == "" {
 		return buildResult{set: true}, pruneBuildRequests(ctx, c, p, "")
 	}
-	commit, err := buildrun.CurrentCommitSHA(ctx, c, repository)
+	branch := ""
+	closure := bindings.EffectiveProjectClosure(p)
+	if p.Spec.Repository != nil {
+		branch = strings.TrimSpace(p.Spec.Repository.Branch)
+	}
+	commit, err := r.resolveCurrentCommitForClosure(ctx, c, cluster, p, repository, branch, closure)
 	if err != nil {
 		return buildResult{}, err
 	}
@@ -162,6 +166,52 @@ func (r *Reconciler) reconcileBuild(ctx context.Context, c client.Client, p *app
 	result.pollIn = max(r.buildWait(next), 0)
 	// The answer is mirrored; the request is done.
 	return result, pruneBuildRequests(ctx, c, p, "")
+}
+
+// resolveCurrentCommitForClosure resolves the newest remote-published commit
+// touching closure via git history when SourceWorkspace git history is
+// available, falling back to RepositoryCommit CRs when unavailable, unpushed,
+// or outside the shallow clone window.
+func (r *Reconciler) resolveCurrentCommitForClosure(ctx context.Context, c client.Client, cluster string, p *appsv1alpha1.Project, repository, branch string, closure appsworkspace.ClosureSpec) (string, error) {
+	if r.History != nil && strings.TrimSpace(p.Spec.SourceWorkspaceRef) != "" {
+		scope := bindings.ResolveProjectScope(ctx, c, cluster, p)
+		if scope.SourceWorkspaceName != "" && scope.SourceWorkspaceUID != "" {
+			var sw appsv1alpha1.SourceWorkspace
+			if gerr := c.Get(ctx, types.NamespacedName{Name: scope.SourceWorkspaceName}, &sw); gerr == nil {
+				// Query the remote-published tip (PublishedCommitSHA in PR mode,
+				// UpstreamCommitSHA in direct mode) instead of local HEAD so we
+				// never poll CI for an unpushed local-only commit.
+				ref := strings.TrimSpace(sw.Status.UpstreamCommitSHA)
+				if strings.TrimSpace(sw.Spec.PublishMode) == appsv1alpha1.SourcePublishModePullRequest {
+					ref = strings.TrimSpace(sw.Status.PublishedCommitSHA)
+				}
+				if ref != "" {
+					swScope := appsworkspace.SourceWorkspaceScope{
+						Cluster: scope.Cluster,
+						Name:    scope.SourceWorkspaceName,
+						UID:     scope.SourceWorkspaceUID,
+					}
+					var closurePaths []string
+					if closure.Path != "" && closure.Path != "." {
+						closurePaths = append(closurePaths, closure.Path)
+						closurePaths = append(closurePaths, closure.IncludePaths...)
+						if wf := strings.TrimSpace(closure.WorkflowFile); wf != "" {
+							closurePaths = append(closurePaths, wf)
+						}
+					}
+					commits, lerr := r.History.Log(ctx, swScope, appsworkspace.LogOptions{
+						ClosurePaths: closurePaths,
+						Limit:        1,
+						Ref:          ref,
+					})
+					if lerr == nil && len(commits) > 0 {
+						return commits[0].SHA, nil
+					}
+				}
+			}
+		}
+	}
+	return buildrun.CurrentCommitSHAForClosure(ctx, c, repository, branch, closure)
 }
 
 // buildWait is how long until an answered lookup is asked again: positive

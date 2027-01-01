@@ -9,6 +9,7 @@ import {
   getProjectView,
   type ProjectView,
 } from '../../projectsApi'
+import { safeExternalHref } from '../../chat/delegatedWorkbench'
 import { useProjectAuthentication } from './useProjectAuthentication'
 import type { AppStore } from '../../store'
 import { useStoreRevision } from '../../vue/runtime'
@@ -50,6 +51,37 @@ const visibilityLabel = computed(() => {
   if (vis === 'restricted') return 'Restricted'
   return 'Workspace'
 })
+
+const syncConflict = computed(() => Boolean(projectView.value?.sourceWorkspace?.syncConflict))
+const safePullRequestURL = computed(() =>
+  safeExternalHref(projectView.value?.sourceWorkspace?.pullRequestURL),
+)
+const syncConflictMessage = computed(() => {
+  const paths = projectView.value?.sourceWorkspace?.conflictPaths ?? []
+  return paths.length
+    ? `Auto-publish paused due to upstream conflicts in: ${paths.join(', ')}.`
+    : 'Auto-publish paused because the shared SourceWorkspace diverged from upstream.'
+})
+const hasDevOverrides = computed(() => Boolean(
+  devOverrides.value?.installCommand
+  || devOverrides.value?.startCommand
+  || devOverrides.value?.watchPaths?.length,
+))
+const repoPath = computed(() => projectView.value?.repository?.path?.trim() || '.')
+const repoBranch = computed(() =>
+  projectView.value?.repository?.branch?.trim() || projectView.value?.sourceWorkspace?.branch?.trim() || '',
+)
+const repoIncludePaths = computed(() => projectView.value?.repository?.includePaths ?? [])
+const repoPublishMode = computed(() =>
+  projectView.value?.repository?.publishMode === 'pullRequest' ? 'pullRequest' : 'direct',
+)
+const repoBaseBranch = computed(() => projectView.value?.repository?.baseBranch?.trim() || '')
+const repoWorkflowFile = computed(() => projectView.value?.repository?.workflowFile?.trim() || '')
+const repoPackagePrefix = computed(() => projectView.value?.repository?.packagePrefix?.trim() || '')
+const sourceWorkspaceRef = computed(() =>
+  projectView.value?.sourceWorkspaceRef?.trim() || projectView.value?.sourceWorkspace?.name?.trim() || '',
+)
+const devOverrides = computed(() => projectView.value?.development)
 
 function connectionReady(conn: (typeof toolConnections.value)[number]): { label: string; tone: 'success' | 'warning' | 'muted' } {
   const ready = conn.status?.conditions?.find(c => c.type === 'Ready')
@@ -122,6 +154,15 @@ watch([() => props.projectName, () => props.active], ([name, active]) => {
       @action="load"
     />
 
+    <InlineNotification
+      v-if="syncConflict"
+      tone="warning"
+      title="SourceWorkspace sync conflict"
+      :message="syncConflictMessage"
+      action-label="Refresh"
+      @action="load"
+    />
+
     <AgentsWorkbenchSection
       title="Access &amp; identity"
       :description="`Workspace identity headers and preview access rules for ${projectName}.`"
@@ -175,6 +216,68 @@ watch([() => props.projectName, () => props.active], ([name, active]) => {
             <code>{{ projectView.repository.ref }}</code>
           </span>
           <span v-else class="muted">Managed workspace</span>
+        </div>
+        <div v-if="sourceWorkspaceRef" class="agents-project-kv__row">
+          <span class="agents-project-kv__label">SourceWorkspace</span>
+          <span class="agents-project-kv__value">
+            <code>{{ sourceWorkspaceRef }}</code>
+            <span v-if="projectView?.sourceWorkspace?.headCommitSHA" class="muted agents-kv-sub">
+              {{ projectView.sourceWorkspace.headCommitSHA.slice(0, 7) }}
+            </span>
+          </span>
+        </div>
+        <div v-if="repoBranch || repoPath !== '.'" class="agents-project-kv__row">
+          <span class="agents-project-kv__label">Scope</span>
+          <span class="agents-project-kv__value">
+            <code v-if="repoBranch">{{ repoBranch }}</code>
+            <span v-if="repoBranch" class="muted"> · </span>
+            <code>{{ repoPath }}</code>
+          </span>
+        </div>
+        <div v-if="repoIncludePaths.length" class="agents-project-kv__row">
+          <span class="agents-project-kv__label">Shared includePaths</span>
+          <span class="agents-project-kv__value">
+            <code>{{ repoIncludePaths.join(', ') }}</code>
+          </span>
+        </div>
+        <div v-if="projectView?.repository?.ref" class="agents-project-kv__row">
+          <span class="agents-project-kv__label">Publish mode</span>
+          <span class="agents-project-kv__value">
+            <StatusBadge
+              :status="repoPublishMode === 'pullRequest' ? 'PULL REQUEST' : 'DIRECT'"
+              :tone="repoPublishMode === 'pullRequest' ? 'warning' : 'muted'"
+            />
+            <span v-if="repoPublishMode === 'pullRequest' && repoBaseBranch" class="muted agents-kv-sub">
+              base: {{ repoBaseBranch }}
+            </span>
+          </span>
+        </div>
+        <div v-if="safePullRequestURL" class="agents-project-kv__row">
+          <span class="agents-project-kv__label">Open pull request</span>
+          <a
+            :href="safePullRequestURL"
+            target="_blank"
+            rel="noopener noreferrer"
+            class="agents-project-kv__value"
+          ><code>{{ projectView?.sourceWorkspace?.pullRequestRef || 'View PR' }}</code></a>
+        </div>
+        <div v-if="repoWorkflowFile" class="agents-project-kv__row">
+          <span class="agents-project-kv__label">CI workflow file</span>
+          <code>{{ repoWorkflowFile }}</code>
+        </div>
+        <div v-if="repoPackagePrefix" class="agents-project-kv__row">
+          <span class="agents-project-kv__label">Package prefix</span>
+          <code>{{ repoPackagePrefix }}</code>
+        </div>
+        <div v-if="hasDevOverrides" class="agents-project-kv__row">
+          <span class="agents-project-kv__label">Dev overrides</span>
+          <span class="agents-project-kv__value">
+            <code v-if="devOverrides?.installCommand">{{ devOverrides.installCommand }}</code>
+            <span v-if="devOverrides?.installCommand && (devOverrides?.startCommand || devOverrides?.watchPaths?.length)" class="muted"> · </span>
+            <code v-if="devOverrides?.startCommand">{{ devOverrides.startCommand }}</code>
+            <span v-if="devOverrides?.startCommand && devOverrides?.watchPaths?.length" class="muted"> · </span>
+            <code v-if="devOverrides?.watchPaths?.length">watch: {{ devOverrides.watchPaths.join(', ') }}</code>
+          </span>
         </div>
         <div class="agents-project-kv__row">
           <span class="agents-project-kv__label">Dev preview runtime</span>

@@ -19,6 +19,7 @@ package projects
 import (
 	"context"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 
@@ -49,22 +50,25 @@ type projectView struct {
 	UID string `json:"uid"`
 	// Deleting is set from the deletion timestamp, not a phase the
 	// reconciler writes later.
-	Deleting              bool                            `json:"deleting"`
-	DisplayName           string                          `json:"displayName"`
-	Description           string                          `json:"description,omitempty"`
-	Phase                 string                          `json:"phase,omitempty"`
-	Template              string                          `json:"template,omitempty"`
-	Repository            *repositoryView                 `json:"repository,omitempty"`
-	Memory                appsv1alpha1.ProjectMemory      `json:"memory,omitempty"`
-	Sharing               appsv1alpha1.ProjectSharingSpec `json:"sharing,omitempty"`
-	Environments          []environmentView               `json:"environments,omitempty"`
-	CreatedAt             time.Time                       `json:"createdAt"`
-	UpdatedAt             *time.Time                      `json:"updatedAt,omitempty"`
-	LastSourceChange      *workspace.SourceChange         `json:"lastSourceChange,omitempty"`
-	LastPreviewCheckpoint *workspace.SourceChange         `json:"lastPreviewCheckpoint,omitempty"`
-	SourceRevision        uint64                          `json:"sourceRevision,omitempty"`
-	Thumbnail             *thumbnail.View                 `json:"thumbnail,omitempty"`
-	DevelopmentAddon      *developmentAddonView           `json:"developmentAddon,omitempty"`
+	Deleting              bool                                 `json:"deleting"`
+	DisplayName           string                               `json:"displayName"`
+	Description           string                               `json:"description,omitempty"`
+	Phase                 string                               `json:"phase,omitempty"`
+	Template              string                               `json:"template,omitempty"`
+	Repository            *repositoryView                      `json:"repository,omitempty"`
+	SourceWorkspaceRef    string                               `json:"sourceWorkspaceRef,omitempty"`
+	SourceWorkspace       *sourceWorkspaceView                 `json:"sourceWorkspace,omitempty"`
+	Development           *appsv1alpha1.ProjectDevelopmentSpec `json:"development,omitempty"`
+	Memory                appsv1alpha1.ProjectMemory           `json:"memory,omitempty"`
+	Sharing               appsv1alpha1.ProjectSharingSpec      `json:"sharing,omitempty"`
+	Environments          []environmentView                    `json:"environments,omitempty"`
+	CreatedAt             time.Time                            `json:"createdAt"`
+	UpdatedAt             *time.Time                           `json:"updatedAt,omitempty"`
+	LastSourceChange      *workspace.SourceChange              `json:"lastSourceChange,omitempty"`
+	LastPreviewCheckpoint *workspace.SourceChange              `json:"lastPreviewCheckpoint,omitempty"`
+	SourceRevision        uint64                               `json:"sourceRevision,omitempty"`
+	Thumbnail             *thumbnail.View                      `json:"thumbnail,omitempty"`
+	DevelopmentAddon      *developmentAddonView                `json:"developmentAddon,omitempty"`
 	// Setup is where the project's source and sandbox stand, from its
 	// conditions: ok, waiting (a step under way) or failed (one a person has
 	// to look at), with a line that says which.
@@ -158,22 +162,83 @@ func (s *Server) view(w http.ResponseWriter, r *http.Request, call verbs.Call) {
 	verbs.WriteResult(w, r, call, s.projectView(r.Context(), call, p))
 }
 
-// projectView joins p with its Repository, its thumbnail and, when this
-// replica has the working copy, its source state.
+// sourceWorkspaceView summarizes the Project's shared git-backed SourceWorkspace.
+type sourceWorkspaceView struct {
+	Name              string   `json:"name"`
+	Branch            string   `json:"branch,omitempty"`
+	Phase             string   `json:"phase,omitempty"`
+	Synced            bool     `json:"synced"`
+	SyncConflict      bool     `json:"syncConflict,omitempty"`
+	ConflictPaths     []string `json:"conflictPaths,omitempty"`
+	HeadCommitSHA     string   `json:"headCommitSHA,omitempty"`
+	UpstreamCommitSHA string   `json:"upstreamCommitSHA,omitempty"`
+	UncommittedPaths  []string `json:"uncommittedPaths,omitempty"`
+	PullRequestRef    string   `json:"pullRequestRef,omitempty"`
+	PullRequestURL    string   `json:"pullRequestURL,omitempty"`
+	AttachedProjects  []string `json:"attachedProjects,omitempty"`
+}
+
+func safeExternalURL(raw string) string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return ""
+	}
+	u, err := url.Parse(raw)
+	if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" {
+		return ""
+	}
+	return raw
+}
+
+func sourceWorkspaceViewOf(ctx context.Context, r client.Reader, cluster string, p *appsv1alpha1.Project) (string, *sourceWorkspaceView) {
+	ref := strings.TrimSpace(p.Spec.SourceWorkspaceRef)
+	_, sw, ok := sourceWorkspaceScope(ctx, r, cluster, p)
+	if !ok || sw == nil {
+		return ref, nil
+	}
+	if ref == "" {
+		ref = sw.Name
+	}
+	syncedCond := apimeta.FindStatusCondition(sw.Status.Conditions, appsv1alpha1.SourceWorkspaceConditionSynced)
+	conflictCond := apimeta.FindStatusCondition(sw.Status.Conditions, appsv1alpha1.SourceWorkspaceConditionSyncConflict)
+	synced := syncedCond != nil && syncedCond.Status == metav1.ConditionTrue
+	syncConflict := (conflictCond != nil && conflictCond.Status == metav1.ConditionTrue) || sw.Status.Phase == appsv1alpha1.SourceWorkspacePhaseConflict || len(sw.Status.ConflictPaths) > 0
+	return ref, &sourceWorkspaceView{
+		Name:              sw.Name,
+		Branch:            sw.Spec.Branch,
+		Phase:             sw.Status.Phase,
+		Synced:            synced,
+		SyncConflict:      syncConflict,
+		ConflictPaths:     append([]string(nil), sw.Status.ConflictPaths...),
+		HeadCommitSHA:     sw.Status.HeadCommitSHA,
+		UpstreamCommitSHA: sw.Status.UpstreamCommitSHA,
+		UncommittedPaths:  append([]string(nil), sw.Status.UncommittedPaths...),
+		PullRequestRef:    sw.Status.PullRequestRef,
+		PullRequestURL:    safeExternalURL(sw.Status.PullRequestURL),
+		AttachedProjects:  append([]string(nil), sw.Status.AttachedProjects...),
+	}
+}
+
+// projectView joins p with its Repository, its SourceWorkspace, its thumbnail
+// and, when this replica has the working copy, its source state.
 func (s *Server) projectView(ctx context.Context, call verbs.Call, p *appsv1alpha1.Project) projectView {
+	swRef, swView := sourceWorkspaceViewOf(ctx, call.Workspace.Client, call.Cluster, p)
 	view := projectView{
-		Name:         p.Name,
-		UID:          string(p.UID),
-		Deleting:     p.DeletionTimestamp != nil,
-		DisplayName:  p.Spec.DisplayName,
-		Description:  p.Spec.Description,
-		Phase:        p.Status.Phase,
-		Repository:   projectRepository(ctx, call.Workspace.Client, p),
-		Memory:       p.Spec.Memory,
-		Sharing:      effectiveSharing(p.Spec.Sharing),
-		Environments: environmentViews(p),
-		CreatedAt:    p.CreationTimestamp.Time,
-		Setup:        setupOf(p),
+		Name:               p.Name,
+		UID:                string(p.UID),
+		Deleting:           p.DeletionTimestamp != nil,
+		DisplayName:        p.Spec.DisplayName,
+		Description:        p.Spec.Description,
+		Phase:              p.Status.Phase,
+		Repository:         projectRepositoryWithHistory(ctx, call.Workspace.Client, call.Cluster, s.opts.History, p),
+		SourceWorkspaceRef: swRef,
+		SourceWorkspace:    swView,
+		Development:        p.Spec.Development.DeepCopy(),
+		Memory:             p.Spec.Memory,
+		Sharing:            effectiveSharing(p.Spec.Sharing),
+		Environments:       environmentViews(p),
+		CreatedAt:          p.CreationTimestamp.Time,
+		Setup:              setupOf(p),
 	}
 	if ws := p.Status.Workspace; ws != nil && ws.PendingCommit != nil && ws.PendingCommit.BlockedReason != "" {
 		view.CommitBlock = &workspace.CommitBlock{RequestID: ws.PendingCommit.RequestID, Reason: ws.PendingCommit.BlockedReason, Message: ws.PendingCommit.BlockedMessage}
@@ -187,7 +252,7 @@ func (s *Server) projectView(ctx context.Context, call verbs.Call, p *appsv1alph
 	}
 	if s.opts.Files != nil {
 		ctx := withLedger(ctx, call.Workspace.Client)
-		if state, err := s.opts.Files.SourceState(ctx, scopeOf(call, p)); err == nil {
+		if state, err := s.opts.Files.SourceState(ctx, scopeOf(ctx, call, p)); err == nil {
 			view.CommitBlock = state.CommitBlock
 			view.SourceRevision = state.SourceRevision
 			view.LastSourceChange = state.LastSourceChange

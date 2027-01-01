@@ -59,8 +59,8 @@ func (s *FileStore) RetainsSource(ctx context.Context, scope Scope) (bool, error
 	if s == nil {
 		return false, errors.New("project workspace store is not configured")
 	}
-	s.mutationMu.Lock()
-	defer s.mutationMu.Unlock()
+	unlock := s.lockMutation(scope)
+	defer unlock()
 	if err := ctx.Err(); err != nil {
 		return false, err
 	}
@@ -95,8 +95,8 @@ func (s *FileStore) SourceTreeExists(ctx context.Context, scope Scope) (bool, er
 	if s == nil {
 		return false, errors.New("project workspace store is not configured")
 	}
-	s.mutationMu.Lock()
-	defer s.mutationMu.Unlock()
+	unlock := s.lockMutation(scope)
+	defer unlock()
 	if err := ctx.Err(); err != nil {
 		return false, err
 	}
@@ -145,8 +145,8 @@ func (s *FileStore) HasSourceTree(ctx context.Context, scope Scope) (bool, error
 	if s == nil {
 		return false, errors.New("project workspace store is not configured")
 	}
-	s.mutationMu.Lock()
-	defer s.mutationMu.Unlock()
+	unlock := s.lockMutation(scope)
+	defer unlock()
 	if err := ctx.Err(); err != nil {
 		return false, err
 	}
@@ -164,7 +164,7 @@ func (s *FileStore) HasSourceTree(ctx context.Context, scope Scope) (bool, error
 	if !info.IsDir() {
 		return false, fmt.Errorf("workspace source is not a directory")
 	}
-	entries, err := s.allFiles(ctx, dir, 1)
+	entries, err := s.allFiles(ctx, dir, 1, nil)
 	if err != nil {
 		return false, err
 	}
@@ -178,8 +178,8 @@ func (s *FileStore) UncommittedPaths(ctx context.Context, scope Scope) ([]string
 	if s == nil {
 		return nil, errors.New("project workspace store is not configured")
 	}
-	s.mutationMu.Lock()
-	defer s.mutationMu.Unlock()
+	unlock := s.lockMutation(scope)
+	defer unlock()
 	return s.uncommittedPaths(ctx, scope)
 }
 
@@ -264,8 +264,8 @@ func (s *FileStore) AddUncommittedPaths(ctx context.Context, scope Scope, paths 
 	if s == nil {
 		return nil, errors.New("project workspace store is not configured")
 	}
-	s.mutationMu.Lock()
-	defer s.mutationMu.Unlock()
+	unlock := s.lockMutation(scope)
+	defer unlock()
 
 	return s.addUncommittedPaths(ctx, scope, paths)
 }
@@ -278,8 +278,8 @@ func (s *FileStore) SourceAttributions(ctx context.Context, scope Scope, paths [
 	if s == nil {
 		return nil, errors.New("project workspace store is not configured")
 	}
-	s.mutationMu.Lock()
-	defer s.mutationMu.Unlock()
+	unlock := s.lockMutation(scope)
+	defer unlock()
 	ledger, err := s.ledgerFor(ctx)
 	if err != nil {
 		return nil, err
@@ -412,8 +412,8 @@ func (s *FileStore) SourceRevision(ctx context.Context, scope Scope) (uint64, er
 	if s == nil {
 		return 0, errors.New("project workspace store is not configured")
 	}
-	s.mutationMu.Lock()
-	defer s.mutationMu.Unlock()
+	unlock := s.lockMutation(scope)
+	defer unlock()
 	return s.sourceRevision(ctx, scope)
 }
 
@@ -425,8 +425,8 @@ func (s *FileStore) VerifySourceRevision(ctx context.Context, scope Scope, expec
 	if s == nil {
 		return errors.New("project workspace store is not configured")
 	}
-	s.mutationMu.Lock()
-	defer s.mutationMu.Unlock()
+	unlock := s.lockMutation(scope)
+	defer unlock()
 	current, err := s.sourceRevision(ctx, scope)
 	if err != nil {
 		return err
@@ -914,8 +914,14 @@ func recordSourcePathChanges(record *LedgerRecord, paths []string, origin Source
 			}
 			continue
 		}
-		if _, wasDirty := dirty[path]; wasDirty || !knownOrigin {
+		if _, wasDirty := dirty[path]; wasDirty {
 			byPath[path] = unknown
+			continue
+		}
+		if !knownOrigin {
+			// Human/unattributed write on a clean path with no prior assistant
+			// attribution: omit empty-author entries so large uploads keep
+			// Project status compact.
 			continue
 		}
 		byPath[path] = SourcePathAttribution{Path: path, ThreadID: origin.ThreadID, RunID: origin.RunID, SourceRevision: origin.SourceRevision}
@@ -1115,8 +1121,8 @@ func (s *FileStore) EnsureSourceRevisionFloor(ctx context.Context, scope Scope, 
 	if floor <= 1 {
 		return nil
 	}
-	s.mutationMu.Lock()
-	defer s.mutationMu.Unlock()
+	unlock := s.lockMutation(scope)
+	defer unlock()
 	ledger, err := s.ledgerFor(ctx)
 	if err != nil {
 		return err
@@ -1142,8 +1148,8 @@ func (s *FileStore) ClearUncommittedPaths(ctx context.Context, scope Scope) erro
 	if s == nil {
 		return errors.New("project workspace store is not configured")
 	}
-	s.mutationMu.Lock()
-	defer s.mutationMu.Unlock()
+	unlock := s.lockMutation(scope)
+	defer unlock()
 	ledger, err := s.ledgerFor(ctx)
 	if err != nil {
 		return err
@@ -1168,8 +1174,8 @@ func (s *FileStore) RemoveUncommittedPaths(ctx context.Context, scope Scope, pat
 	if s == nil {
 		return errors.New("project workspace store is not configured")
 	}
-	s.mutationMu.Lock()
-	defer s.mutationMu.Unlock()
+	unlock := s.lockMutation(scope)
+	defer unlock()
 
 	return s.removeUncommittedPaths(ctx, scope, paths)
 }
@@ -1223,8 +1229,8 @@ func (s *FileStore) RecordCommitSettlement(ctx context.Context, scope Scope, wor
 	if s == nil {
 		return errors.New("project workspace store is not configured")
 	}
-	s.mutationMu.Lock()
-	defer s.mutationMu.Unlock()
+	unlock := s.lockMutation(scope)
+	defer unlock()
 	ledger, err := s.ledgerFor(ctx)
 	if err != nil {
 		return err
@@ -1267,8 +1273,8 @@ func (s *FileStore) RecordPendingCommitSettlement(ctx context.Context, scope Sco
 	if requestID != "" && name == "" {
 		return errors.New("keyed pending commit settlement requires its bound RepositoryCommit name")
 	}
-	s.mutationMu.Lock()
-	defer s.mutationMu.Unlock()
+	unlock := s.lockMutation(scope)
+	defer unlock()
 	ledger, err := s.ledgerFor(ctx)
 	if err != nil {
 		return err
@@ -1305,8 +1311,8 @@ func (s *FileStore) PendingCommitSettlement(ctx context.Context, scope Scope) (s
 	if s == nil {
 		return "", nil, false, errors.New("project workspace store is not configured")
 	}
-	s.mutationMu.Lock()
-	defer s.mutationMu.Unlock()
+	unlock := s.lockMutation(scope)
+	defer unlock()
 	ledger, err := s.ledgerFor(ctx)
 	if err != nil {
 		return "", nil, false, err
@@ -1343,8 +1349,8 @@ func (s *FileStore) ReconcileCommitSettlement(ctx context.Context, scope Scope) 
 	if s == nil {
 		return false, errors.New("project workspace store is not configured")
 	}
-	s.mutationMu.Lock()
-	defer s.mutationMu.Unlock()
+	unlock := s.lockMutation(scope)
+	defer unlock()
 	ledger, err := s.ledgerFor(ctx)
 	if err != nil {
 		return false, err
@@ -1405,8 +1411,8 @@ func (s *FileStore) WorkspaceDigest(ctx context.Context, scope Scope, paths []st
 	if s == nil {
 		return "", errors.New("project workspace store is not configured")
 	}
-	s.mutationMu.Lock()
-	defer s.mutationMu.Unlock()
+	unlock := s.lockMutation(scope)
+	defer unlock()
 	return s.workspaceDigest(ctx, scope, paths)
 }
 
@@ -1514,8 +1520,8 @@ func (s *FileStore) InitializeRepositorySource(ctx context.Context, scope Scope)
 	if s == nil {
 		return errors.New("project workspace store is not configured")
 	}
-	s.mutationMu.Lock()
-	defer s.mutationMu.Unlock()
+	unlock := s.lockMutation(scope)
+	defer unlock()
 	tree, err := s.scopeDir(scope)
 	if err != nil {
 		return err

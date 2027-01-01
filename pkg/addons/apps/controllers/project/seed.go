@@ -43,6 +43,7 @@ import (
 	apimeta "k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	appsv1alpha1 "github.com/railgrid/railgrid/pkg/addons/apps/apis/v1alpha1"
@@ -104,15 +105,28 @@ func (r *Reconciler) seed(ctx context.Context, c client.Client, cluster string, 
 	var messages []string
 
 	if adopted {
-		if repo == nil || !claimed.ok() || !claimedBy(p, repo) {
-			message := "Waiting for the project's claim on the repository to import"
+		if repo == nil || !claimed.ok() {
+			message := "Waiting for the project's repository to be available"
 			if claimed.condition != nil && claimed.condition.Status == metav1.ConditionFalse {
 				return seedResult{condition: seedCondition(metav1.ConditionFalse, seedNoClaimReason, claimed.condition.Message)}, nil
 			}
 			return seedResult{condition: seedCondition(metav1.ConditionFalse, SeedPendingReason, message)}, nil
 		}
 		if next.RepositoryUID != string(repo.GetUID()) {
-			if in := next.Importing; in != nil && in.RepositoryUID == string(repo.GetUID()) && p.Status.Workspace != nil && p.Status.Workspace.SourceRevision > 0 {
+			if r.SourceWorkspaceOwnsPublishing && strings.TrimSpace(p.Spec.SourceWorkspaceRef) != "" {
+				var sw appsv1alpha1.SourceWorkspace
+				if err := c.Get(ctx, types.NamespacedName{Name: strings.TrimSpace(p.Spec.SourceWorkspaceRef)}, &sw); err != nil {
+					return seedResult{condition: seedCondition(metav1.ConditionFalse, SeedPendingReason, "Waiting for the project's SourceWorkspace to be ready")}, nil
+				}
+				if sw.Status.Phase == appsv1alpha1.SourceWorkspacePhaseError {
+					return seedResult{condition: seedCondition(metav1.ConditionFalse, seedFailedReason, "SourceWorkspace failed: "+sw.Status.LastSyncError)}, nil
+				}
+				if sw.Status.Phase != appsv1alpha1.SourceWorkspacePhaseReady {
+					return seedResult{condition: seedCondition(metav1.ConditionFalse, SeedPendingReason, "Waiting for the project's SourceWorkspace to clone the repository")}, nil
+				}
+				next.RepositoryUID, next.CommitSHA, next.Importing = string(repo.GetUID()), sw.Status.HeadCommitSHA, nil
+				messages = append(messages, "Attached to shared SourceWorkspace")
+			} else if in := next.Importing; in != nil && in.RepositoryUID == string(repo.GetUID()) && p.Status.Workspace != nil && p.Status.Workspace.SourceRevision > 0 {
 				// The import landed and its record did not: it is recorded now.
 				next.RepositoryUID, next.CommitSHA, next.Importing = in.RepositoryUID, in.CommitSHA, nil
 				messages = append(messages, "Imported the repository")
@@ -143,18 +157,34 @@ func (r *Reconciler) seed(ctx context.Context, c client.Client, cluster string, 
 		if err != nil {
 			return seedResult{seed: &next}, fmt.Errorf("reading template %q: %w", template, err)
 		}
+		subpathOpts := subpathOptionsForProject(p)
 		if adopted {
-			// An imported tree rarely has the Template's build workflow, and
-			// without it nothing builds an image: that one file is added.
-			workflow, err := seed.BuildWorkflow(ctx, r.Files, scope, t, r.Fetch)
-			if err != nil {
-				return seedResult{seed: &next, condition: seedCondition(metav1.ConditionFalse, seedFailedReason, "Build workflow not added: "+err.Error())}, err
+			// On a subpath Project ("New in subpath" vs importing an existing
+			// app), try ScaffoldSubpath first: it writes nothing if the subpath
+			// already contains files, and scaffolds empty subpaths cleanly.
+			// Otherwise ensure the disambiguated build workflow exists.
+			seededCount := 0
+			if subpathOpts.IsSubpath() {
+				var scafErr error
+				seededCount, scafErr = seed.ScaffoldSubpath(ctx, r.Files, scope, t, r.Fetch, subpathOpts)
+				if scafErr != nil {
+					return seedResult{seed: &next, condition: seedCondition(metav1.ConditionFalse, seedFailedReason, "Scaffold unavailable: "+scafErr.Error())}, scafErr
+				}
+				if seededCount > 0 {
+					messages = append(messages, fmt.Sprintf("Scaffold attached (%d files)", seededCount))
+				}
 			}
-			if workflow != "" {
-				messages = append(messages, "Added the template's build workflow "+workflow)
+			if seededCount == 0 {
+				workflow, err := seed.BuildWorkflowSubpath(ctx, r.Files, scope, t, r.Fetch, subpathOpts)
+				if err != nil {
+					return seedResult{seed: &next, condition: seedCondition(metav1.ConditionFalse, seedFailedReason, "Build workflow not added: "+err.Error())}, err
+				}
+				if workflow != "" {
+					messages = append(messages, "Added the template's build workflow "+workflow)
+				}
 			}
 		} else {
-			seeded, err := seed.Scaffold(ctx, r.Files, scope, t, r.Fetch)
+			seeded, err := seed.ScaffoldSubpath(ctx, r.Files, scope, t, r.Fetch, subpathOpts)
 			if err != nil {
 				return seedResult{seed: &next, condition: seedCondition(metav1.ConditionFalse, seedFailedReason, "Scaffold unavailable: "+err.Error())}, err
 			}
@@ -206,4 +236,29 @@ func (r *Reconciler) importRepository(ctx context.Context, c client.Client, clus
 		return seed.Imported{}, fmt.Errorf("recording the import: %w", err)
 	}
 	return seed.Import(ctx, r.Files, scope, expected, out)
+}
+
+// subpathOptionsForProject builds seed.SubpathOptions from p's repository
+// binding, preserving root "." defaults when path is unset.
+func subpathOptionsForProject(p *appsv1alpha1.Project) seed.SubpathOptions {
+	if p == nil || p.Spec.Repository == nil {
+		return seed.SubpathOptions{}
+	}
+	repoName := strings.TrimSpace(p.Spec.Repository.Name)
+	if repoName == "" {
+		repoName = strings.TrimSpace(p.Spec.Repository.RepositoryRef)
+	}
+	normPath, err := appsworkspace.NormalizeRepoPath(p.Spec.Repository.Path)
+	if err != nil || normPath == "" {
+		normPath = "."
+	}
+	return seed.SubpathOptions{
+		ProjectName:   p.Name,
+		Repository:    repoName,
+		Branch:        strings.TrimSpace(p.Spec.Repository.Branch),
+		Path:          normPath,
+		IncludePaths:  p.Spec.Repository.IncludePaths,
+		WorkflowFile:  strings.TrimSpace(p.Spec.Repository.WorkflowFile),
+		PackagePrefix: strings.TrimSpace(p.Spec.Repository.PackagePrefix),
+	}
 }
