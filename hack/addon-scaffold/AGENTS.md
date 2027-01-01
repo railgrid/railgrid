@@ -139,14 +139,8 @@ A verb is an action on one object:
    `call.Name` is the object, `call.Caller` who called, and `call.Workspace` a
    client of the caller's workspace **acting as the add-on**. kcp has already
    checked that the caller may use the verb and read the object.
-4. **Name it for what it does, and a list as a list.** The verb's name is
-   kebab-case and is also its kind: the SDK serves `mint-token` as
-   `MintTokenRequest`. A verb that only lists a collection is named
-   `<kind>-list` (`issue-list`, kind `IssueListRequest`), never a bare plural
-   (`issues`) or `list-issues`. If you write Go types for a verb's bodies,
-   they are `<Verb>Request` and `<Verb>Response` (`IssueListRequest`,
-   `IssueListResponse`): one type per direction, never one type holding both,
-   and never a `Kind`/`KindList` pair, which is for stored kinds only.
+4. A verb that only lists a collection is named `<kind>-list` (`issue-list`),
+   never `issues` or `list-issues`.
 
 ## Add an MCP tool
 
