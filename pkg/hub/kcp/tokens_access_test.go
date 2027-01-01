@@ -65,7 +65,7 @@ func TestAppBuilderRulesScopedToDevAppsOnly(t *testing.T) {
 		{APIGroups: []string{"apps.ai.railgrid.ai"}, Resources: []string{"studios/plan"}, Verbs: all},
 		{APIGroups: []string{"apps.ai.railgrid.ai"}, Resources: []string{"projects"}, Verbs: all},
 		{APIGroups: []string{"apps.ai.railgrid.ai"}, Resources: []string{"projects/view"}, Verbs: all},
-		{APIGroups: []string{"apps.ai.railgrid.ai"}, Resources: []string{"projects/checkpoints"}, Verbs: all},
+		{APIGroups: []string{"apps.ai.railgrid.ai"}, Resources: []string{"projects/checkpoint-list"}, Verbs: all},
 		{APIGroups: []string{"apps.ai.railgrid.ai"}, Resources: []string{"projects/file-list"}, Verbs: all},
 		{APIGroups: []string{"apps.ai.railgrid.ai"}, Resources: []string{"projects/files-content"}, Verbs: all},
 		{APIGroups: []string{"apps.ai.railgrid.ai"}, Resources: []string{"projects/files-raw"}, Verbs: all},

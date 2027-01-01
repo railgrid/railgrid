@@ -152,7 +152,7 @@ are plain JSON (an error is a `Status`), the shapes the v1 console spoke:
 | `GET\|POST\|DELETE agents/{name}/attachments[/{id}]` | `POST`: multipart `sessionID`, `file`, `clientAttachmentID?`, `draft?=true` | `GET ?sessionID=`: `{items: [receipt], inputCapabilities: {attachments, skills, resources, reason?}}`, the caller's uploads of the session and not yet sent; `POST`: the receipt `{id, filename, contentType, sizeBytes, sha256, createdAt}`, 201 (200 for a retried id); `GET /{id}?sessionID=`: the bytes; `DELETE /{id}?sessionID=`: 204, a draft only. See [Attachments](#attachments) |
 | `GET agents/{name}/skill-catalog` | | `{skills: [{id, name, description, scope, packagePath, packageName, enabled, editable, version, digest, contentDigest, resources}], catalogDigest, warnings?, inputCapabilities}`: the workspace's Skills, enabled where the agent names them. The caller needs `list` on `ai.railgrid.ai` skills |
 | `GET agents/{name}/skill-detail?skillID=[&resource=&offset=&limit=]` | | the skill whole, `{...skill, resources[].content, instructions}`, or a range of one resource, `{path, content, size, nextOffset?, truncated}`; also `get` on that Skill |
-| `GET agents/{name}/inbox[?state=pending\|resolved\|canceled\|all]` | | `{items: [{id, agentName, runID, sessionID, turnID, kind: approval\|question, state, prompt, payload, response, ...}]}`, from the assistant store. Answering one is the engine's `respond` verb |
+| `GET agents/{name}/inbox-item-list[?state=pending\|resolved\|canceled\|all]` | | `{items: [{id, agentName, runID, sessionID, turnID, kind: approval\|question, state, prompt, payload, response, ...}]}`, from the assistant store. Answering one is the engine's `respond` verb |
 | `POST agents/{name}/mcp-app` | `{sessionID, itemID, seq}` | `{connection, resourceUri, mimeType, html, sha256, result, resultDigest, input?, inputDigest?}`: a tool call's reviewed MCP App, read again now; each refusal its own reason. See [MCP App views](#mcp-app-views) |
 | `POST runs/{name}/cancel` | | `{runId, phase, cancelRequested}`: a started turn is interrupted through the engine (at once when it waits on a person) and the Run ends Aborted; a run with none, or one waiting for its next attempt, is Aborted |
 | `GET runs/{name}/trace[?after=&limit=]` | | `{runId, sessionID, turnID, turn, items, events, next}`: the turn, its transcript items, its journal |
@@ -359,8 +359,8 @@ console's conversation kit (`portal/src/agentkit`).
 
 ### Agent templates
 
-`GET /clusters/<cluster>/apis/agents.ai.railgrid.ai/v1alpha1/agent-templates`
-(`list` on `agent-templates`) answers `{templates, note}`: the built-in
+`GET /clusters/<cluster>/apis/agents.ai.railgrid.ai/v1alpha1/agent-template-list`
+(`list` on `agent-template-list`) answers `{templates, note}`: the built-in
 catalog (`templates/builtin/*.yaml`: researcher, news-reporter,
 workspace-assistant, code-reviewer), each whole, as an `AgentTemplate`
 manifest (`apiVersion`, `kind`, `metadata.name`, `spec`). A template's

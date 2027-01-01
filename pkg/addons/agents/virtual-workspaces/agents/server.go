@@ -90,7 +90,7 @@ var (
 var verbs = map[string]map[string]verb{
 	"agents": {
 		"run":                {methods: methodPost, handler: (*Server).runAgent},
-		"inbox":              {methods: methodGet, handler: (*Server).inbox},
+		"inbox-item-list":    {methods: methodGet, handler: (*Server).inbox},
 		"attachments":        {methods: methodAny, tail: true, handler: (*Server).attachments},
 		"annotation-capture": {methods: methodPost, handler: (*Server).annotationCapture},
 		"skill-catalog":      {methods: methodGet, handler: (*Server).skillCatalog},

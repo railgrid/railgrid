@@ -438,10 +438,10 @@ export class ApiClient {
   skillResource = (agent: string, skillID: string, resource: string, range: { offset?: number; limit?: number } = {}) =>
     this.verb<SkillResourceRange>('agents', agent, 'skill-detail', { query: { skillID, resource, offset: range.offset, limit: range.limit } })
 
-  // ---- agent templates (the workspace's agent-templates resource) ------------
+  // ---- agent templates (the workspace's agent-template-list resource) ------------
 
   agentTemplates = async (): Promise<{ templates: AgentTemplate[]; note?: string }> => {
-    const path = kubeResourcePath(this.cluster, ref(GROUP, VERSION, 'agent-templates'))
+    const path = kubeResourcePath(this.cluster, ref(GROUP, VERSION, 'agent-template-list'))
     const response = await this.ctx.fetch(path, { method: 'GET', headers: { Accept: 'application/json' } })
     if (!response.ok) throw await failure(response)
     const out = await response.json() as { templates?: AgentTemplate[]; note?: string }
@@ -450,7 +450,7 @@ export class ApiClient {
 
   // inbox lists one agent's requests from the assistant store.
   inbox = async (agent: string, state: 'pending' | 'resolved' | 'canceled' | 'all' = 'pending'): Promise<InboxItem[]> => {
-    const out = await this.verb<{ items?: InboxItem[] }>('agents', agent, 'inbox', { query: { state } })
+    const out = await this.verb<{ items?: InboxItem[] }>('agents', agent, 'inbox-item-list', { query: { state } })
     return out.items ?? []
   }
 

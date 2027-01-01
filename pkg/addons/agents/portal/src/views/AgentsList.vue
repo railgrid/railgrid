@@ -1,7 +1,7 @@
 <script setup lang="ts">
 // The workspace's agents: v1's card grid (and table layout), with each
 // agent's runtime, what blocks it, its channel and automation, and pending
-// approvals, and v1's template starters (the workspace's agent-templates).
+// approvals, and v1's template starters (the workspace's agent-template-list).
 import LoadingSkeleton from '@portal/portalkit/LoadingSkeleton.vue'
 import ResourceDeleteFailure from '@portal/portalkit/ResourceDeleteFailure.vue'
 import { useTableDeletionFeedback } from '../vue/tableDeletion'

@@ -20,7 +20,7 @@ limitations under the License.
 //
 //	studios/{studio}    create-project, create-project-stream, create-readiness,
 //	                    development-template-list, import-repository-list, plan
-//	projects/{project}  view, checkpoints, set-template, set-repository,
+//	projects/{project}  view, checkpoint-list, set-template, set-repository,
 //	                    scaffold, file-list, files-content, files-raw,
 //	                    files-upload, hydrate-workspace, restore-workspace
 //
@@ -142,7 +142,7 @@ func (s *Server) Table() verbs.Table {
 		},
 		verbs.ProjectsResource: {
 			"view":                      verbs.Get(s.view),
-			"checkpoints":               verbs.Get(s.checkpoints),
+			"checkpoint-list":           verbs.Get(s.checkpoints),
 			"set-template":              verbs.Post(s.setTemplate),
 			"request-development-addon": verbs.Post(s.requestDevelopmentAddonVerb),
 			"set-repository":            verbs.Post(s.setRepository),

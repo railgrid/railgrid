@@ -28,7 +28,7 @@ func TestAgentTemplatesResource(t *testing.T) {
 	f := newFixture()
 	w := f.call(t, http.MethodGet, ResourceAgentTemplates, "", "", "", "")
 	if w.Code != http.StatusOK {
-		t.Fatalf("agent-templates: %d %s", w.Code, w.Body)
+		t.Fatalf("agent-template-list: %d %s", w.Code, w.Body)
 	}
 	var got struct {
 		Templates []templates.Template `json:"templates"`

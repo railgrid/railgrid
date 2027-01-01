@@ -199,7 +199,7 @@ func TestAChildApprovalSurfacesAndResolves(t *testing.T) {
 		t.Fatalf("the parent is %s while its child waits", now.Status)
 	}
 
-	resp, err := http.Get(f.url("agents", "researcher", "inbox"))
+	resp, err := http.Get(f.url("agents", "researcher", "inbox-item-list"))
 	if err != nil {
 		t.Fatal(err)
 	}

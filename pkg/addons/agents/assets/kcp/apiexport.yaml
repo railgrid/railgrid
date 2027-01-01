@@ -351,8 +351,8 @@ spec:
           name: agents
   # The approvals and questions the agent's turns wait on.
   - group: agents.ai.railgrid.ai
-    name: agents/inbox
-    schema: v270101-604845763.inbox.agents.ai.railgrid.ai
+    name: agents/inbox-item-list
+    schema: v270101-fac273137.inbox-item-list.agents.ai.railgrid.ai
     storage:
       virtual:
         reference:
@@ -740,8 +740,8 @@ spec:
   # The built-in agent templates the create page starts from: a resource of
   # the workspace.
   - group: agents.ai.railgrid.ai
-    name: agent-templates
-    schema: v261205-7f985ee35.agent-templates.agents.ai.railgrid.ai
+    name: agent-template-list
+    schema: v270101-fac273137.agent-template-list.agents.ai.railgrid.ai
     storage:
       virtual:
         reference:
@@ -1082,8 +1082,8 @@ spec:
           kind: EndpointSlice
           name: agents
   - group: apps.ai.railgrid.ai
-    name: projects/checkpoints
-    schema: v270101-604845763.checkpoints.apps.ai.railgrid.ai
+    name: projects/checkpoint-list
+    schema: v270101-fac273137.checkpoint-list.apps.ai.railgrid.ai
     storage:
       virtual:
         reference:

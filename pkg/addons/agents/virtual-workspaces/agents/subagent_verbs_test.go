@@ -260,10 +260,10 @@ func TestSubagentVerbsStatusCodes(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if w := f.callAs(t, "sa-orchestrator", http.MethodGet, "agents", "helper", "inbox", "", ""); w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "req-priv-1") {
+	if w := f.callAs(t, "sa-orchestrator", http.MethodGet, "agents", "helper", "inbox-item-list", "", ""); w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "req-priv-1") {
 		t.Fatalf("expected granted SA inbox to include private subagent question, got %d %s", w.Code, w.Body)
 	}
-	if w := f.callAs(t, "sa-other", http.MethodGet, "agents", "helper", "inbox", "", ""); w.Code != http.StatusOK || strings.Contains(w.Body.String(), "req-priv-1") {
+	if w := f.callAs(t, "sa-other", http.MethodGet, "agents", "helper", "inbox-item-list", "", ""); w.Code != http.StatusOK || strings.Contains(w.Body.String(), "req-priv-1") {
 		t.Fatalf("expected ungranted SA inbox to hide private subagent question, got %d %s", w.Code, w.Body)
 	}
 }

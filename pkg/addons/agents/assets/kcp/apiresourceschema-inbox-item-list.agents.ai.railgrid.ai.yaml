@@ -1,21 +1,20 @@
 apiVersion: apis.kcp.io/v1alpha1
 kind: APIResourceSchema
 metadata:
-  name: v270101-604845763.checkpoints.apps.ai.railgrid.ai
+  name: v270101-fac273137.inbox-item-list.agents.ai.railgrid.ai
 spec:
-  group: apps.ai.railgrid.ai
+  group: agents.ai.railgrid.ai
   names:
-    kind: CheckpointsRequest
-    listKind: CheckpointsRequestList
-    plural: checkpoints
-    singular: checkpointsrequest
+    kind: InboxItemListRequest
+    listKind: InboxItemListRequestList
+    plural: inbox-item-list
+    singular: inboxitemlistrequest
   scope: Cluster
   versions:
   - name: v1alpha1
     schema:
-      description: |-
-        CheckpointsRequest is the payload of the "checkpoints" custom subresource on projects: it
-        is the four gates between the project and production, and how each is passed.
+      description: 'InboxItemListRequest is the payload of the "inbox-item-list" verb:
+        the approvals and questions an agent''s turns are waiting on, across its sessions.'
       properties:
         apiVersion:
           description: |-
@@ -25,7 +24,7 @@ spec:
             More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources
           type: string
         input:
-          description: Input is the request body's "input" member.
+          description: Input is the request body.
           type: object
           x-kubernetes-preserve-unknown-fields: true
         kind:

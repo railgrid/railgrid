@@ -391,7 +391,7 @@ func TestMonorepoRestoreAndViewAndCheckpoints(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Checkpoints must flag missing root .github/workflows/build-web.yaml.
-	w = f.call(http.MethodGet, verbs.ProjectsResource, "web", "checkpoints", "", "", nil)
+	w = f.call(http.MethodGet, verbs.ProjectsResource, "web", "checkpoint-list", "", "", nil)
 	var cps checkpointsView
 	result(t, w, &cps)
 	foundCIBlock := false
@@ -415,7 +415,7 @@ func TestMonorepoRestoreAndViewAndCheckpoints(t *testing.T) {
 		t.Fatalf("expected seededWorkflow=.github/workflows/build-web.yaml, got %+v", scafResp)
 	}
 	// Checkpoints should now be done!
-	w = f.call(http.MethodGet, verbs.ProjectsResource, "web", "checkpoints", "", "", nil)
+	w = f.call(http.MethodGet, verbs.ProjectsResource, "web", "checkpoint-list", "", "", nil)
 	result(t, w, &cps)
 	for _, cp := range cps.Items {
 		if cp.Key == checkpointCI && cp.State != checkpointDone {

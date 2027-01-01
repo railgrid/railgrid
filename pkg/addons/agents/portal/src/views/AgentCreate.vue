@@ -4,7 +4,7 @@
 // harness credential's provider says) on a LinuxServer. Models and tool
 // connections are the ai add-on's: they are picked here and created there.
 //
-// Or start from a template (v1's gallery, the workspace's agent-templates):
+// Or start from a template (v1's gallery, the workspace's agent-template-list):
 // the template decides the runtime and asks for its parameters and its
 // wiring slots, and agent-template.ts instantiates it exactly as the Go
 // templates.Instantiate does. The Agent is created, then its Schedules, as

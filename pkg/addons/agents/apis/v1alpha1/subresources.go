@@ -90,12 +90,12 @@ type RunResponse struct {
 	Result runtime.RawExtension `json:"result,omitempty"`
 }
 
-// InboxRequest is the payload of the "inbox" verb: the approvals and questions an agent's turns are waiting on, across its sessions.
+// InboxItemListRequest is the payload of the "inbox-item-list" verb: the approvals and questions an agent's turns are waiting on, across its sessions.
 //
 // +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
 // +kubebuilder:storageversion
-// +kubebuilder:resource:path=inbox,scope=Cluster
-type InboxRequest struct {
+// +kubebuilder:resource:path=inbox-item-list,scope=Cluster
+type InboxItemListRequest struct {
 	metav1.TypeMeta   `json:",inline"`
 	metav1.ObjectMeta `json:"metadata,omitempty"`
 
@@ -105,8 +105,8 @@ type InboxRequest struct {
 	Input runtime.RawExtension `json:"input,omitempty"`
 }
 
-// InboxResponse is what the "inbox" verb answers with.
-type InboxResponse struct {
+// InboxItemListResponse is what the "inbox-item-list" verb answers with.
+type InboxItemListResponse struct {
 	// Result is the response body.
 	// +optional
 	// +kubebuilder:pruning:PreserveUnknownFields
@@ -435,12 +435,12 @@ type AuthorizeResponse struct {
 	Result runtime.RawExtension `json:"result,omitempty"`
 }
 
-// AgentTemplatesRequest is the kind of the "agent-templates" resource: the built-in agent templates the create page starts from.
+// AgentTemplateListRequest is the kind of the "agent-template-list" resource: the built-in agent templates the create page starts from.
 //
 // +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
 // +kubebuilder:storageversion
-// +kubebuilder:resource:path=agent-templates,scope=Cluster
-type AgentTemplatesRequest struct {
+// +kubebuilder:resource:path=agent-template-list,scope=Cluster
+type AgentTemplateListRequest struct {
 	metav1.TypeMeta   `json:",inline"`
 	metav1.ObjectMeta `json:"metadata,omitempty"`
 }
@@ -880,7 +880,7 @@ func init() {
 			&UIRequest{},
 			&McpRequest{},
 			&RunRequest{},
-			&InboxRequest{},
+			&InboxItemListRequest{},
 			&CancelRequest{},
 			&TraceRequest{},
 			&EnableRequest{},
@@ -895,7 +895,7 @@ func init() {
 			&McpAppRequest{},
 			&WaitRequest{},
 			&AuthorizeRequest{},
-			&AgentTemplatesRequest{},
+			&AgentTemplateListRequest{},
 			&SessionListRequest{},
 			&CreateSessionRequest{},
 			&EditSessionRequest{},

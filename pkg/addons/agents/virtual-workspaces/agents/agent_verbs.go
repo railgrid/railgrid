@@ -19,7 +19,7 @@ package agents
 // The verbs on an Agent:
 //
 //	POST agents/{name}/run    start an unattended run: {"task": ...}
-//	GET  agents/{name}/inbox  what its turns wait on a person for
+//	GET  agents/{name}/inbox-item-list  what its turns wait on a person for
 
 import (
 	"encoding/json"

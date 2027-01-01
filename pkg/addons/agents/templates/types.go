@@ -21,7 +21,7 @@ limitations under the License.
 //
 // A template is shipped content, not tenant state. The built-in set is
 // builtin/*.yaml, embedded into the add-on and served to the console as the
-// workspace's agent-templates resource; the create page instantiates one
+// workspace's agent-template-list resource; the create page instantiates one
 // and writes the Agent with the kube client. The files are shaped as an
 // AgentTemplate manifest of the agents API, but no such kind is stored:
 // nothing here is read from or written to kcp.

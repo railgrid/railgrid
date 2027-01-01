@@ -783,7 +783,7 @@ func TestApprovalThroughTheInboxAndRespond(t *testing.T) {
 		t.Fatal("the call ran before anyone approved it")
 	}
 
-	resp, err := http.Get(f.url("agents", "helper", "inbox"))
+	resp, err := http.Get(f.url("agents", "helper", "inbox-item-list"))
 	if err != nil {
 		t.Fatal(err)
 	}

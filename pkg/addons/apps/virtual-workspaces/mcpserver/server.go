@@ -463,7 +463,7 @@ func register(srv *mcp.Server, callers Callers, r *http.Request) {
 			return nil, nil, err
 		}
 		var out map[string]any
-		if err := callVerbJSON(ctx, cfg, client, http.MethodGet, "projects", project, "checkpoints", nil, nil, nil, &out); err != nil {
+		if err := callVerbJSON(ctx, cfg, client, http.MethodGet, "projects", project, "checkpoint-list", nil, nil, nil, &out); err != nil {
 			return nil, nil, err
 		}
 		if out != nil {
