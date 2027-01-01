@@ -140,7 +140,7 @@ func (h *Handler) HandleRefresh(w http.ResponseWriter, r *http.Request) {
 		writeRefreshError(w, http.StatusBadGateway, "upstream_unavailable", "Identity provider unavailable")
 		return
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 
 	upstreamBody, err := io.ReadAll(io.LimitReader(resp.Body, maxUpstreamBodyBytes))
 	if err != nil {
@@ -163,9 +163,11 @@ func (h *Handler) HandleRefresh(w http.ResponseWriter, r *http.Request) {
 			writeRefreshError(w, http.StatusServiceUnavailable, "upstream_unavailable", "Identity provider temporarily unavailable")
 		case resp.StatusCode >= 500 || oauthErr.Error == "server_error":
 			writeRefreshError(w, http.StatusBadGateway, "upstream_unavailable", "Identity provider temporarily unavailable")
-		case resp.StatusCode == http.StatusBadRequest || resp.StatusCode == http.StatusUnauthorized:
+		case (resp.StatusCode == http.StatusBadRequest || resp.StatusCode == http.StatusUnauthorized) &&
+			(oauthErr.Error == "invalid_grant" || oauthErr.Error == "invalid_token" || oauthErr.Error == ""):
 			writeRefreshError(w, http.StatusUnauthorized, "invalid_grant", "Refresh token expired or revoked")
 		default:
+			h.logger.Error(nil, "unexpected OIDC refresh rejection from identity provider", "status", resp.StatusCode, "oauthError", oauthErr.Error)
 			writeRefreshError(w, http.StatusBadGateway, "upstream_unavailable", "Identity provider returned an unexpected error")
 		}
 		return
