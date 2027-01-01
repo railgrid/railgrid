@@ -2405,3 +2405,10 @@ func TestAntigravityProbeSessionMetaNonHostAuthUsesScratchHome(t *testing.T) {
 		t.Fatalf("non-host-auth ProbeSessionMeta wrote into configured Home: %+v", entries)
 	}
 }
+
+func TestAntigravityClientCapabilitiesIncludesSubagents(t *testing.T) {
+	caps := clientCapabilities()
+	if _, ok := caps["subagents"].(map[string]any); !ok {
+		t.Fatalf("clientCapabilities() missing subagents map: %#v", caps)
+	}
+}

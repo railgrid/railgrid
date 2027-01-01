@@ -11,7 +11,8 @@ const activityCss = readFileSync(new URL('./activity.css', import.meta.url), 'ut
 const stylesTs = readFileSync(new URL('./styles.ts', import.meta.url), 'utf8')
 
 test('AITurnProgress, AIActionRow, and AITranscriptActivity use shared k-ai-shimmer-text class', () => {
-  assert.match(turnProgressSource, /const isLabelActive = computed\(\(\) => isRunning\.value \|\| props\.status === 'stopping'\)/)
+  assert.match(turnProgressSource, /quiet\?:\s*boolean/)
+  assert.match(turnProgressSource, /const isLabelActive = computed\(\(\) => !props\.quiet && \(isRunning\.value \|\| props\.status === 'stopping'\)\)/)
   assert.equal(
     (turnProgressSource.match(/class="k-ai-turn-progress__label" :class="\{ 'k-ai-shimmer-text': isLabelActive \}"/g) ?? []).length,
     2,

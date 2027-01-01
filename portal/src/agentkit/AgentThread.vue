@@ -274,6 +274,22 @@ function progressFocusFor(message: ChatMessage): string | undefined {
   const override = progressLifecycleFor(message).focus
   if (override !== undefined) return override || undefined
   const explicit = message.progress?.focus?.trim()
+  const runningByID = new Map<string, Extract<NonNullable<ChatMessage['progress']>['trace'][number], { kind: 'subagent' }>['subagent']>()
+  for (const block of message.progress?.trace ?? []) {
+    if (block.kind === 'subagent' && block.subagent.status === 'running') {
+      runningByID.set(block.subagent.id, block.subagent)
+    }
+  }
+  const runningSubs = [...runningByID.values()]
+  if (
+    runningSubs.length > 0
+    && !message.tools.some(t => t.pending)
+    && (!explicit || message.progress?.focusBeforeSubagents || /^Waiting on\b/i.test(explicit))
+  ) {
+    return runningSubs.length === 1
+      ? `Waiting on ${runningSubs[0].role || 'subagent'}`
+      : `Waiting on ${runningSubs.length} subagents`
+  }
   if (explicit) return explicit
   if (props.showActivity) {
     for (let i = message.tools.length - 1; i >= 0; i--) {

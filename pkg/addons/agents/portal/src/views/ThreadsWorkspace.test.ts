@@ -1497,9 +1497,12 @@ describe('ThreadsWorkspace agent filter and composer state', () => {
     expect(subagentViewSource).toContain('transcriptMessages')
     expect(subagentViewSource).not.toContain('AIConversationComposer')
 
-    expect(subagentRowSource).toContain('Started')
+    expect(subagentRowSource).toContain('subagentVerbLabel')
+    expect(subagentRowSource).toContain('subagentLiveActivity')
+    expect(subagentRowSource).toContain('k-ai-shimmer-text')
     expect(subagentRowSource).toContain('agents-subagent-row__dots')
     expect(subagentRowSource).toContain('CheckCircle2')
+    expect(subagentRowSource).not.toContain('agents-subagent-row__steps')
     expect(chatMessageSource).toContain('subagentBlocks')
 
     // SubagentWorkbenchView places cross-turn children on the last turn and deduplicates trailing commentary matching final reply.

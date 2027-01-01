@@ -1884,3 +1884,71 @@ test('reducer attaches supersededQuestions only when input is canceled with supe
   const stopAssistant = reducer.project(stopState).find(m => m.role === 'assistant')
   assert.equal(stopAssistant?.supersededQuestions, undefined)
 })
+
+test('reducer marks focusBeforeSubagents across live events, child item.updated, completion, and snapshot reload', async () => {
+  const [composer, conversation, pullRequests, sessionFreshness, question] = await Promise.all([
+    load('composer.ts', {}),
+    load('conversation.ts', {}),
+    load('thread/pullRequests.ts', {}),
+    load('thread/sessionFreshness.ts', {}),
+    load('thread/question.ts', {}),
+  ])
+  const reducer = await load('thread/reducer.ts', { '../composer': composer, '../conversation': conversation, './pullRequests': pullRequests, './sessionFreshness': sessionFreshness, './question': question })
+  const S = 's-sub-focus'
+  const at = s => `2026-12-31T21:00:${String(s).padStart(2, '0')}Z`
+  const state = reducer.emptyChatState(S)
+
+  reducer.applySnapshot(state, {
+    eventSeq: 1,
+    turns: [{ id: 't1', sessionID: S, actor: 'alice', status: 'running', createdAt: at(0) }],
+    items: [{ sessionID: S, seq: 1, id: 'u1', turnID: 't1', type: 'user_message', role: 'user', status: 'completed', content: 'go', createdAt: at(0), updatedAt: at(0) }],
+    requests: [],
+  })
+
+  // 1. Pre-subagent x.agents.focus becomes stale once subagents start.
+  reducer.applyEvent(state, { sessionID: S, seq: 2, turnID: 't1', type: 'x.agents.focus', data: { focus: 'Scaffolding' }, createdAt: at(2) })
+  reducer.applyEvent(state, {
+    sessionID: S, seq: 3, turnID: 't1', itemID: 'sa-1', type: 'item.started', createdAt: at(3),
+    data: { item: { sessionID: S, seq: 2, id: 'sa-1', turnID: 't1', type: 'subagent', status: 'in_progress', data: { id: 'sub-1', role: 'Portal Engineer', status: 'running', steps: [] }, createdAt: at(3), updatedAt: at(3) } },
+  })
+  reducer.applyEvent(state, {
+    sessionID: S, seq: 4, turnID: 't1', itemID: 'sa-2', type: 'item.started', createdAt: at(4),
+    data: { item: { sessionID: S, seq: 3, id: 'sa-2', turnID: 't1', type: 'subagent', status: 'in_progress', data: { id: 'sub-2', role: 'Store Engineer', status: 'running', steps: [] }, createdAt: at(4), updatedAt: at(4) } },
+  })
+  let msg = reducer.project(state).find(m => m.role === 'assistant')
+  assert.equal(msg?.progress?.focus, 'Scaffolding')
+  assert.equal(msg?.progress?.focusBeforeSubagents, true)
+
+  // 2. Post-subagent explicit x.agents.focus clears focusBeforeSubagents, and child item.updated does NOT invalidate it.
+  reducer.applyEvent(state, { sessionID: S, seq: 5, turnID: 't1', type: 'x.agents.focus', data: { focus: 'Monitoring Wave 1' }, createdAt: at(5) })
+  reducer.applyEvent(state, {
+    sessionID: S, seq: 6, turnID: 't1', itemID: 'sa-1', type: 'item.updated', createdAt: at(6),
+    data: { item: { sessionID: S, seq: 2, id: 'sa-1', turnID: 't1', type: 'subagent', status: 'in_progress', data: { id: 'sub-1', role: 'Portal Engineer', status: 'running', steps: [{ id: 'st-1', kind: 'tool', name: 'edit_file', status: 'in_progress' }] }, createdAt: at(3), updatedAt: at(6) } },
+  })
+  msg = reducer.project(state).find(m => m.role === 'assistant')
+  assert.equal(msg?.progress?.focus, 'Monitoring Wave 1')
+  assert.equal(msg?.progress?.focusBeforeSubagents, undefined)
+
+  // 3. Completing one subagent refreshes subagentLifecycleMeta so the earlier explicit focus yields.
+  reducer.applyEvent(state, {
+    sessionID: S, seq: 7, turnID: 't1', itemID: 'sa-2', type: 'item.completed', createdAt: at(7),
+    data: { item: { sessionID: S, seq: 3, id: 'sa-2', turnID: 't1', type: 'subagent', status: 'completed', data: { id: 'sub-2', role: 'Store Engineer', status: 'completed', steps: [] }, createdAt: at(4), updatedAt: at(7) } },
+  })
+  msg = reducer.project(state).find(m => m.role === 'assistant')
+  assert.equal(msg?.progress?.focusBeforeSubagents, true)
+
+  // 4. Snapshot reload without eventSeq on subagentLifecycleMeta falls back to timestamps.
+  const snapState = reducer.emptyChatState(S)
+  reducer.applySnapshot(snapState, {
+    eventSeq: 10,
+    turns: [{ id: 't1', sessionID: S, actor: 'alice', status: 'running', createdAt: at(0) }],
+    items: [
+      { sessionID: S, seq: 1, id: 'u1', turnID: 't1', type: 'user_message', role: 'user', status: 'completed', content: 'go', createdAt: at(0), updatedAt: at(0) },
+      { sessionID: S, seq: 2, id: 'sa-1', turnID: 't1', type: 'subagent', status: 'in_progress', data: { id: 'sub-1', role: 'Portal Engineer', status: 'running', steps: [] }, createdAt: at(5), updatedAt: at(5) },
+    ],
+    events: [{ sessionID: S, seq: 0, turnID: 't1', type: 'x.agents.focus', data: { focus: 'Scaffolding' }, createdAt: at(2) }],
+    requests: [],
+  })
+  const snapMsg = reducer.project(snapState).find(m => m.role === 'assistant')
+  assert.equal(snapMsg?.progress?.focusBeforeSubagents, true)
+})

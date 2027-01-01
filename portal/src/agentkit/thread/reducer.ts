@@ -47,6 +47,8 @@ export interface ChatState {
   markdownPlans: Map<string, Map<string, AIMarkdownPlanView>>
   modes: Map<string, string>
   focuses: Map<string, string>
+  focusMeta?: Map<string, { eventSeq?: number; updatedAt?: string }>
+  subagentLifecycleMeta?: Map<string, { eventSeq?: number; updatedAt?: string }>
   configOptions?: ConfigOption[]
   availableCommands?: AvailableCommand[]
   contextUsage?: ContextUsage
@@ -78,6 +80,8 @@ export function emptyChatState(sessionID: string): ChatState {
     markdownPlans: new Map(),
     modes: new Map(),
     focuses: new Map(),
+    focusMeta: new Map(),
+    subagentLifecycleMeta: new Map(),
     version: 0,
     ephemeralOrder: new Map(),
     ephemeralCounter: 0,
@@ -423,6 +427,11 @@ function applyTurnMetaEvent(state: ChatState, event: SessionEvent): void {
     if (focus) {
       if (!state.focuses) state.focuses = new Map()
       state.focuses.set(turnID, focus)
+      state.focusMeta ??= new Map()
+      state.focusMeta.set(turnID, {
+        ...(event.seq > 0 ? { eventSeq: event.seq } : {}),
+        ...(event.createdAt ? { updatedAt: event.createdAt } : {}),
+      })
     }
   }
 }
@@ -479,7 +488,20 @@ export function applyEvent(state: ChatState, event: SessionEvent): ChatState {
           const turn = state.turns.get(incoming.turnID)
           if (turn && isTerminalTurnStatus(turn.status)) break
         }
+        const prevItem = state.items.get(incoming.id)
+        const ignoredReplay = Boolean(prevItem && prevItem.status !== 'in_progress' && incoming.status === 'in_progress')
         upsertItem(state, incoming)
+        if (!ignoredReplay && incoming.type === 'subagent' && incoming.turnID && (event.type === 'item.started' || event.type === 'item.completed')) {
+          state.subagentLifecycleMeta ??= new Map()
+          const prev = state.subagentLifecycleMeta.get(incoming.turnID)
+          const nextSeq = event.seq > 0 ? Math.max(prev?.eventSeq ?? 0, event.seq) : prev?.eventSeq
+          const candAt = event.createdAt || incoming.updatedAt || incoming.createdAt
+          const nextAt = candAt && (!prev?.updatedAt || isTimestampNewer(candAt, prev.updatedAt)) ? candAt : prev?.updatedAt
+          state.subagentLifecycleMeta.set(incoming.turnID, {
+            ...(nextSeq !== undefined && nextSeq > 0 ? { eventSeq: nextSeq } : {}),
+            ...(nextAt ? { updatedAt: nextAt } : {}),
+          })
+        }
       }
       break
     case 'item.delta': {
@@ -1257,6 +1279,8 @@ interface Segment {
   supersededQuestions: string[]
   approval?: PendingApproval
   createdAt?: string
+  metaFocusSeq?: number
+  metaFocusAt?: string
   prepared?: PreparedSegment
 }
 
@@ -1399,6 +1423,10 @@ function projectTurn(
       case 'tool_call': {
         segment.createdAt ??= item.createdAt
         const tool = toolOf(item)
+        if (isMetaFocusTool(tool.name) && parseFocusArg(tool.args)) {
+          if (item.seq > 0) segment.metaFocusSeq = item.seq
+          if (item.createdAt) segment.metaFocusAt = item.createdAt
+        }
         if (!isMetaFocusTool(tool.name) && !isMetaStepsTool(tool.name)) {
           settleMessages(segment)
         }
@@ -1533,14 +1561,22 @@ function projectTurn(
     const mdMap = state.markdownPlans?.get(turnID)
     const markdownPlans = mdMap && mdMap.size > 0 ? [...mdMap.values()] : undefined
     const mode = state.modes?.get(turnID)
-    const focus = state.focuses?.get(turnID) || trailingPrepared.fallbackFocus || priorAssistant.progress?.focus
+    const eventFocus = state.focuses?.get(turnID)
+    const focus = eventFocus || trailingPrepared.fallbackFocus || priorAssistant.progress?.focus
+    const focusBeforeSubagents = eventFocus
+      ? isFocusBeforeSubagents(state, turnID, priorAssistant.progress!.trace, true)
+      : (trailingPrepared.fallbackFocus
+          ? isFocusBeforeSubagents(state, turnID, priorAssistant.progress!.trace, false, segment.metaFocusSeq, segment.metaFocusAt)
+          : Boolean(priorAssistant.progress?.focusBeforeSubagents))
     const startedAt = turn?.startedAt || turn?.createdAt || priorAssistant.progress!.startedAt
+    const { focusBeforeSubagents: _prevFocusStale, ...restPriorProgress } = priorAssistant.progress!
     priorAssistant.progress = {
-      ...priorAssistant.progress!,
+      ...restPriorProgress,
       ...(startedAt ? { startedAt } : {}),
       ...(turn?.runningSince ? { runningSince: turn.runningSince } : {}),
       ...(turn?.workedMS !== undefined ? { durationMS: turn.workedMS } : {}),
       ...(focus ? { focus } : {}),
+      ...(focusBeforeSubagents ? { focusBeforeSubagents: true } : {}),
       ...(plan ? { plan } : {}),
       ...(markdownPlans ? { markdownPlans } : {}),
       ...(mode ? { mode } : {}),
@@ -1965,6 +2001,46 @@ function extractPresentPlan(segment: Segment): PlanReviewCard | undefined {
   return card
 }
 
+function isFocusBeforeSubagents(
+  state: ChatState,
+  turnID: string,
+  trace: readonly ChatTraceBlock[],
+  usesEventFocus: boolean,
+  metaFocusSeq?: number,
+  metaFocusAt?: string,
+): boolean {
+  const subagentBlocks = trace.filter((b): b is Extract<ChatTraceBlock, { kind: 'subagent' }> => b.kind === 'subagent')
+  if (!subagentBlocks.some(b => b.subagent.status === 'running')) return false
+  let latestSubAt: string | undefined
+  let maxSubSeq = 0
+  for (const block of subagentBlocks) {
+    const sub = block.subagent
+    if (sub.seq > maxSubSeq) maxSubSeq = sub.seq
+    const createdAt = sub.createdAt || block.createdAt
+    if (createdAt && (!latestSubAt || isTimestampNewer(createdAt, latestSubAt))) latestSubAt = createdAt
+    if (sub.status !== 'running' && sub.updatedAt && (!latestSubAt || isTimestampNewer(sub.updatedAt, latestSubAt))) {
+      latestSubAt = sub.updatedAt
+    }
+  }
+  if (!usesEventFocus) {
+    if (metaFocusSeq && maxSubSeq > 0) return metaFocusSeq < maxSubSeq
+    if (metaFocusAt && latestSubAt) return compareTimestamps(metaFocusAt, latestSubAt) < 0
+    return false
+  }
+  const fMeta = state.focusMeta?.get(turnID)
+  const sMeta = state.subagentLifecycleMeta?.get(turnID)
+  if (fMeta?.eventSeq && sMeta?.eventSeq) {
+    return fMeta.eventSeq < sMeta.eventSeq
+  }
+  if (sMeta?.updatedAt && (!latestSubAt || isTimestampNewer(sMeta.updatedAt, latestSubAt))) {
+    latestSubAt = sMeta.updatedAt
+  }
+  if (fMeta?.updatedAt && latestSubAt) {
+    return compareTimestamps(fMeta.updatedAt, latestSubAt) < 0
+  }
+  return false
+}
+
 function flush(state: ChatState, segments: Segment[], turn: Turn | undefined, turnID: string, runID: string | undefined, last: boolean): ChatMessage[] {
   const out: ChatMessage[] = []
   segments.forEach((segment, index) => {
@@ -1989,15 +2065,29 @@ function flush(state: ChatState, segments: Segment[], turn: Turn | undefined, tu
     const markdownPlans = mdMap && mdMap.size > 0 ? [...mdMap.values()] : undefined
     const mode = final ? state.modes?.get(turnID) : undefined
     const statusActive = isAITurnProgressActive(status)
+    const eventFocus = final ? state.focuses?.get(turnID) : undefined
     const focus = final
-      ? (state.focuses?.get(turnID) || fallbackFocus)
+      ? (eventFocus || fallbackFocus)
       : (statusActive ? fallbackFocus : undefined)
+    const focusBeforeSubagents = Boolean(
+      statusActive
+      && focus
+      && isFocusBeforeSubagents(
+        state,
+        turnID,
+        segment.trace,
+        Boolean(eventFocus),
+        segment.metaFocusSeq,
+        segment.metaFocusAt,
+      ),
+    )
     const progress: ChatProgress = {
       status,
       ...(final || statusActive ? { startedAt: turn?.startedAt || turn?.createdAt } : {}),
       ...(final && turn?.runningSince ? { runningSince: turn.runningSince } : {}),
       durationMS: final ? turn?.workedMS : undefined,
       ...(focus ? { focus } : {}),
+      ...(focusBeforeSubagents ? { focusBeforeSubagents: true } : {}),
       ...(plan ? { plan } : {}),
       ...(markdownPlans ? { markdownPlans } : {}),
       ...(mode ? { mode } : {}),

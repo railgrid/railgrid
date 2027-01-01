@@ -995,7 +995,8 @@ func clientCapabilities() map[string]any {
 		"elicitation": map[string]any{
 			"form": map[string]any{},
 		},
-		"plan": map[string]any{},
+		"subagents": map[string]any{},
+		"plan":      map[string]any{},
 	}
 }
 

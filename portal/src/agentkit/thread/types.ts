@@ -296,6 +296,7 @@ export interface ChatProgress {
   readonly runningSince?: string
   readonly durationMS?: number
   readonly focus?: string
+  readonly focusBeforeSubagents?: boolean
   readonly plan?: AIPlanView
   readonly markdownPlans?: readonly AIMarkdownPlanView[]
   readonly mode?: string

@@ -31,6 +31,8 @@ const props = withDefaults(defineProps<{
   label?: string
   /** Optional calm intent line rendered beneath the header row. */
   focus?: string
+  /** Quiets the header shimmer when a trailing focus line owns the active sweep. */
+  quiet?: boolean
   /** Polite screen-reader status announcement for discrete lifecycle transitions. */
   statusAnnouncement?: string
   announce?: boolean
@@ -45,6 +47,7 @@ const props = withDefaults(defineProps<{
   expanded: false,
   hasDetails: undefined,
   focus: '',
+  quiet: false,
   statusAnnouncement: '',
   ariaLabel: '',
 })
@@ -110,7 +113,7 @@ const progressRegionID = computed(() => {
 })
 const statusClass = computed(() => sanitizeStatusClass(props.status))
 const isRunning = computed(() => isAITurnProgressRunning(props.status))
-const isLabelActive = computed(() => isRunning.value || props.status === 'stopping')
+const isLabelActive = computed(() => !props.quiet && (isRunning.value || props.status === 'stopping'))
 const isFocusActive = computed(() => isAITurnProgressFocusActive(props.status))
 const showInterrupted = computed(() => props.interrupted || (props.status === 'interrupted' && !props.label))
 const progressLabel = computed(() => props.label || aiTurnProgressLabel(props.status, props.duration))
