@@ -29,11 +29,12 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
+	corev1 "k8s.io/api/core/v1"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+
 	appsv1alpha1 "github.com/railgrid/railgrid/pkg/addons/apps/apis/v1alpha1"
 	appsscheme "github.com/railgrid/railgrid/pkg/addons/apps/scheme"
 	"github.com/railgrid/railgrid/pkg/addons/apps/utils/bindings"
-	corev1 "k8s.io/api/core/v1"
-	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
 func newMonoWorkspace(t *testing.T, objects ...client.Object) *workspace {

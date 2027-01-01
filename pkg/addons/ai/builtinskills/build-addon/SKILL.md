@@ -206,8 +206,9 @@ refuses a claim on a group nothing required serves, and says what to add.
   itself; a claim added later applies on the next init, with no re-bind.
 - Its kinds: a reconciler's `cl.GetClient()` (unstructured) or
   `dynamic.NewForConfig(cl.GetConfig())`; a verb's `call.Workspace`. Its
-  verbs: `verbcall.Call` / `verbcall.Do` with `cl.GetConfig()` or
-  `call.Config`.
+  verbs: `verbcall.Call`, `verbcall.CallWithOptions` (`WithTimeout`,
+  `WithMaxResponseBytes`, `WithHeader`), or `verbcall.Do` with
+  `cl.GetConfig()` or `call.Config`.
 - Edges: `pkg/addons/sdk/edges`. `Uses: []addon.Use{edges.UseKubernetesClusters()}`;
   list `edges.KubernetesClusters`, then `edges.KubernetesConfig(cfg, name)`
   is a `rest.Config` of that cluster's Kubernetes API through the edges
@@ -217,6 +218,29 @@ refuses a claim on a group nothing required serves, and says what to add.
   kind of yours with `RequeueAfter` (a minute), keep the latest sample in its
   `status`, store the history in the database flavour's table, and record a
   502 (no agent connected) in a condition.
+- Typed cross-add-on SDKs (zero coupling to the serving add-on, matching
+  `sdk/edges`; combine multiple capabilities for the same API group into one
+  `addon.Use`):
+  - Infrastructure (`pkg/addons/sdk/infrastructure`): `UseTemplatesRead()`,
+    `UseInstancesExec()` (least-privilege exec-only via `allowUnsynced: true`),
+    `UseSandboxInstances()`; `Client` (`CreateInstance` with tighten-only
+    `InstanceLifecycle`, `WaitReady`, `Sync`, `ExecRun` with ephemeral `Stdin`,
+    `WorkspaceList` / `WorkspaceRead` / `WorkspaceMutate`, `RuntimeStatus`).
+  - Code (`pkg/addons/sdk/code`): `UseRepositoriesRead()`, `UseCloneTokens()`,
+    `UsePullRequests()`, `UseReviews()`, `UseSnapshotPublish()`; `Client`
+    (`ResolveTarget`, `MintCloneToken`, `BranchHead`, `GetRemotePullRequest`,
+    `FindPullRequest`, `CreatePullRequest`, `StageSnapshot`, `PublishSnapshot`,
+    `SubmitReview`, `UpsertComment`, `MarkPullRequestReady`).
+  - Agents (`pkg/addons/sdk/agents`): `UseAgentsRead()`, `UseAgentsRun()`,
+    `UseRunTraces()`, `UseWebhookDeliveries()`; `Client` (`StartRun`,
+    `CancelRun`, `GetTrace`, `ListWebhookDeliveries`).
+- Repo sandboxes (`pkg/addons/sdk/sandbox`): `Uses()` (least-privilege
+  `UseInstancesExec` + `UseCloneTokens`) / `UseFull()` (adds
+  `UseSandboxInstances` + `repositories/pull-request` for `CheckoutPR`);
+  `Ensure` (`universal-coding-sandbox` with controller-managed idle TTL, no
+  dummy `/sync` stub), `Exec` (ephemeral `Stdin`), `CheckoutRef` /
+  `CheckoutPR` (zero on-disk git tokens), `CleanupCheckout`, `ExportBundle` /
+  `ExportBundleWithOptions` (canonical snapshot bundles for `StageSnapshot`).
 
 ## 2b. Skills your add-on ships
 

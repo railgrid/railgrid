@@ -753,3 +753,170 @@ func TestDecodeExecRequestCancelByRequestID(t *testing.T) {
 		})
 	}
 }
+
+func execContractWithAllowUnsynced() *infrav1alpha1.TemplateVerbs {
+	contract := execContract()
+	comp := contract.Components["backend"]
+	comp.Exec.AllowUnsynced = true
+	contract.Components["backend"] = comp
+	return contract
+}
+
+func TestHandlerExecAllowUnsyncedBehavior(t *testing.T) {
+	fastExecRun(t, time.Second)
+
+	t.Run("no applied source dispatches unsynced for start and run", func(t *testing.T) {
+		for _, action := range []ExecAction{ExecActionStart, ExecActionRun} {
+			t.Run(string(action), func(t *testing.T) {
+				rt, _, _ := statusUpstream(t, http.StatusOK, `{"running":true}`)
+				executor := &scriptedExecutor{start: ExecResult{SessionID: "session-1", State: "succeeded"}}
+				h := handlerFor(callersIn(execCluster, execInstance()), &fakeContract{contract: execContractWithAllowUnsynced()}, rt,
+					withExec(executor),
+					withDevelopment(&fakeDevelopment{component: &infrav1alpha1.TemplateDevelopmentComponent{}}))
+				rec := postExec(t, h, `{"action":"`+string(action)+`","argv":["true"]}`, "run-1")
+				if rec.Code != http.StatusOK {
+					t.Fatalf("status = %d body %q, want 200", rec.Code, rec.Body.String())
+				}
+				if !executor.startCall.AllowUnsynced || executor.startCall.Request.SourceRevision != 0 || executor.startCall.Request.SourceDigest != "" {
+					t.Fatalf("startCall = allowUnsynced:%v rev:%d digest:%q, want unsynced with zero source",
+						executor.startCall.AllowUnsynced, executor.startCall.Request.SourceRevision, executor.startCall.Request.SourceDigest)
+				}
+				got := decodeExecResult(t, rec)
+				if got.SourceRevision != 0 || got.SourceDigest != "" {
+					t.Fatalf("result source = %d/%q, want empty for unsynced exec", got.SourceRevision, got.SourceDigest)
+				}
+			})
+		}
+	})
+
+	t.Run("applied source after sync still stamps revision and disables unsynced flag", func(t *testing.T) {
+		rt, _, _ := statusUpstream(t, http.StatusOK, `{"running":true,"sourceRevision":7,"sourceDigest":"`+testSourceDigest+`"}`)
+		executor := &scriptedExecutor{start: ExecResult{SessionID: "session-1", State: "succeeded"}}
+		h := handlerFor(callersIn(execCluster, execInstance()), &fakeContract{contract: execContractWithAllowUnsynced()}, rt,
+			withExec(executor),
+			withDevelopment(&fakeDevelopment{component: &infrav1alpha1.TemplateDevelopmentComponent{}}))
+		rec := postExec(t, h, `{"action":"start","argv":["true"]}`, "run-1")
+		if rec.Code != http.StatusOK {
+			t.Fatalf("status = %d body %q, want 200", rec.Code, rec.Body.String())
+		}
+		if executor.startCall.AllowUnsynced || executor.startCall.Request.SourceRevision != 7 || executor.startCall.Request.SourceDigest != testSourceDigest {
+			t.Fatalf("startCall = allowUnsynced:%v rev:%d digest:%q, want strict applied revision",
+				executor.startCall.AllowUnsynced, executor.startCall.Request.SourceRevision, executor.startCall.Request.SourceDigest)
+		}
+	})
+
+	t.Run("explicit source keeps strict fence even when allowUnsynced is true", func(t *testing.T) {
+		executor := &scriptedExecutor{start: ExecResult{SessionID: "session-1", State: "succeeded"}}
+		h := handlerFor(callersIn(execCluster, execInstance()), &fakeContract{contract: execContractWithAllowUnsynced()}, &fakeRuntime{},
+			withExec(executor),
+			withDevelopment(&fakeDevelopment{component: &infrav1alpha1.TemplateDevelopmentComponent{}}))
+		rec := postExec(t, h, `{"action":"start","argv":["true"],"sourceRevision":3,"sourceDigest":"`+testSourceDigest+`"}`, "run-1")
+		if rec.Code != http.StatusOK {
+			t.Fatalf("status = %d body %q, want 200", rec.Code, rec.Body.String())
+		}
+		if executor.startCall.AllowUnsynced || executor.startCall.Request.SourceRevision != 3 {
+			t.Fatalf("startCall = allowUnsynced:%v rev:%d, want strict explicit revision",
+				executor.startCall.AllowUnsynced, executor.startCall.Request.SourceRevision)
+		}
+	})
+
+	t.Run("explicit allowUnsynced false rejects when component reports no applied source", func(t *testing.T) {
+		for _, action := range []ExecAction{ExecActionStart, ExecActionRun} {
+			t.Run(string(action), func(t *testing.T) {
+				rt, _, _ := statusUpstream(t, http.StatusOK, `{"running":true}`)
+				contract := execContract()
+				comp := contract.Components["backend"]
+				comp.Exec.AllowUnsynced = false
+				contract.Components["backend"] = comp
+				executor := &scriptedExecutor{start: ExecResult{SessionID: "session-1", State: "succeeded"}}
+				h := handlerFor(callersIn(execCluster, execInstance()), &fakeContract{contract: contract}, rt,
+					withExec(executor),
+					withDevelopment(&fakeDevelopment{component: &infrav1alpha1.TemplateDevelopmentComponent{}}))
+				rec := postExec(t, h, `{"action":"`+string(action)+`","argv":["true"]}`, "run-1")
+				if rec.Code != http.StatusBadRequest {
+					t.Fatalf("status = %d body %q, want 400", rec.Code, rec.Body.String())
+				}
+				if !strings.Contains(rec.Body.String(), "no applied source revision") {
+					t.Fatalf("body = %q, want actionable no applied source message", rec.Body.String())
+				}
+				if executor.startCall.Request.Action != "" {
+					t.Fatalf("executor unexpectedly started: %+v", executor.startCall)
+				}
+			})
+		}
+	})
+
+	t.Run("caller cannot spoof allowUnsynced in JSON body", func(t *testing.T) {
+		h := newScriptedExecHandler(&scriptedExecutor{}, &fakeRuntime{})
+		rec := postExec(t, h, `{"action":"start","argv":["true"],"allowUnsynced":true}`, "run-1")
+		if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), `unknown field "allowUnsynced"`) {
+			t.Fatalf("status = %d body %q, want 400 rejecting unknown field", rec.Code, rec.Body.String())
+		}
+	})
+}
+
+func TestHandlerExecStdinValidationAndNoEcho(t *testing.T) {
+	fastExecRun(t, time.Second)
+	secret := "super-secret-stdin-token-value-12345"
+
+	t.Run("forwards stdin and never echoes in result JSON", func(t *testing.T) {
+		executor := &scriptedExecutor{start: ExecResult{SessionID: "session-1", RequestID: "run-1", State: "succeeded"}}
+		h := newScriptedExecHandler(executor, &fakeRuntime{})
+		body, _ := json.Marshal(ExecRequest{
+			Action: ExecActionRun, RequestID: "run-1", Argv: []string{"true"},
+			SourceRevision: 1, SourceDigest: testSourceDigest, Stdin: secret,
+		})
+		rec := postExec(t, h, string(body), "run-1")
+		if rec.Code != http.StatusOK {
+			t.Fatalf("status = %d body %q, want 200", rec.Code, rec.Body.String())
+		}
+		if executor.startCall.Request.Stdin != secret {
+			t.Fatalf("executor did not receive stdin")
+		}
+		if strings.Contains(rec.Body.String(), secret) || strings.Contains(rec.Body.String(), `"stdin"`) {
+			t.Fatalf("response JSON leaked stdin: %s", rec.Body.String())
+		}
+	})
+
+	t.Run("accepts exact 64KiB stdin boundary", func(t *testing.T) {
+		executor := &scriptedExecutor{start: ExecResult{SessionID: "session-1", State: "succeeded"}}
+		h := newScriptedExecHandler(executor, &fakeRuntime{})
+		body, _ := json.Marshal(ExecRequest{
+			Action: ExecActionStart, RequestID: "run-1", Argv: []string{"true"},
+			SourceRevision: 1, SourceDigest: testSourceDigest, Stdin: strings.Repeat("a", ExecMaxStdinBytes),
+		})
+		rec := postExec(t, h, string(body), "run-1")
+		if rec.Code != http.StatusOK {
+			t.Fatalf("status = %d body %q, want 200", rec.Code, rec.Body.String())
+		}
+	})
+
+	t.Run("rejects oversized stdin without echoing it", func(t *testing.T) {
+		oversized := secret + strings.Repeat("x", ExecMaxStdinBytes)
+		executor := &scriptedExecutor{}
+		h := newScriptedExecHandler(executor, &fakeRuntime{})
+		body, _ := json.Marshal(ExecRequest{
+			Action: ExecActionStart, RequestID: "run-1", Argv: []string{"true"},
+			SourceRevision: 1, SourceDigest: testSourceDigest, Stdin: oversized,
+		})
+		rec := postExec(t, h, string(body), "run-1")
+		if rec.Code != http.StatusBadRequest {
+			t.Fatalf("status = %d body %q, want 400", rec.Code, rec.Body.String())
+		}
+		if strings.Contains(rec.Body.String(), secret) {
+			t.Fatalf("error body leaked stdin content: %s", rec.Body.String())
+		}
+		if executor.startCall.Request.Action != "" {
+			t.Fatal("oversized stdin reached executor")
+		}
+	})
+
+	t.Run("rejects stdin on poll and cancel", func(t *testing.T) {
+		for _, action := range []ExecAction{ExecActionPoll, ExecActionCancel} {
+			r := httptest.NewRequest(http.MethodPost, "/", strings.NewReader(`{"action":"`+string(action)+`","sessionID":"s1","stdin":"x"}`))
+			if _, _, err := decodeExecRequest(httptest.NewRecorder(), r, &infrav1alpha1.TemplateVerbsExec{}); err == nil {
+				t.Fatalf("%s accepted stdin", action)
+			}
+		}
+	})
+}

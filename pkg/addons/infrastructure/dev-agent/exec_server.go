@@ -47,9 +47,14 @@ import (
 )
 
 const (
-	execRequestMaxBytes  = 512 << 10
-	execResponseMaxBytes = 4 << 20
-	execDefaultTimeout   = 30 * time.Second
+	execRequestMaxBytes = 512 << 10
+	// execWorkerInputMaxBytes bounds internal JSON hops after virtual-workspace
+	// admission (VW keeps its strict 512 KiB / 64 KiB stdin bounds). The extra
+	// headroom covers wrapper metadata and non-HTML JSON escaping (quotes,
+	// backslashes, control characters).
+	execWorkerInputMaxBytes = 1 << 20
+	execResponseMaxBytes    = 4 << 20
+	execDefaultTimeout      = 30 * time.Second
 	// execMaxTimeout is the infrastructure add-on's exec ceiling
 	// (virtual-workspaces/infrastructure ExecMaxTimeoutSeconds): a cold build
 	// of a compiled toolchain's dependencies takes minutes. The Template's
@@ -57,6 +62,7 @@ const (
 	execMaxTimeout         = 10 * time.Minute
 	execDefaultOutputBytes = 256 << 10
 	execMaxOutputBytes     = 256 << 10
+	execMaxStdinBytes      = 64 << 10
 	execMaxWorkDirBytes    = 256
 	execStartedHeader      = "X-Railgrid-Exec-Started"
 	execWorkerArg          = "--exec-worker"
@@ -99,15 +105,20 @@ type execResponse struct {
 
 // persistentExecRequest is the normal dev-agent protocol. Source files are
 // deliberately absent: /sync owns the persistent workspace and this endpoint
-// verifies the platform-applied revision/digest before launching argv.
+// verifies the platform-applied revision/digest before launching argv unless
+// AllowUnsynced is explicitly enabled with zero revision and empty digest.
 type persistentExecRequest struct {
 	Argv           []string `json:"argv"`
 	WorkDir        string   `json:"workDir,omitempty"`
 	DefaultWorkDir string   `json:"defaultWorkDir,omitempty"`
 	TimeoutMS      int      `json:"timeoutMs,omitempty"`
 	MaxOutputBytes int      `json:"maxOutputBytes,omitempty"`
-	SourceRevision uint64   `json:"sourceRevision"`
-	SourceDigest   string   `json:"sourceDigest"`
+	SourceRevision uint64   `json:"sourceRevision,omitempty"`
+	SourceDigest   string   `json:"sourceDigest,omitempty"`
+	AllowUnsynced  bool     `json:"allowUnsynced,omitempty"`
+	// Stdin is ephemeral command input passed only via an in-memory pipe to
+	// cmd.Stdin. It must never be echoed, logged, or persisted to disk.
+	Stdin string `json:"stdin,omitempty"`
 }
 
 // execContext is the non-secret, platform-owned context an executed command
@@ -187,7 +198,7 @@ func (s *statelessExecutor) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "executor is unavailable after an unproven process cleanup", http.StatusServiceUnavailable)
 		return
 	}
-	r.Body = http.MaxBytesReader(w, r.Body, execRequestMaxBytes)
+	r.Body = http.MaxBytesReader(w, r.Body, execWorkerInputMaxBytes)
 	var req persistentExecRequest
 	decoder := json.NewDecoder(r.Body)
 	decoder.DisallowUnknownFields()
@@ -315,11 +326,11 @@ func runExecWorker() error {
 	writeMessage := func(message execWorkerMessage) error {
 		return json.NewEncoder(os.Stdout).Encode(message)
 	}
-	raw, err := io.ReadAll(io.LimitReader(os.Stdin, execRequestMaxBytes+1))
+	raw, err := io.ReadAll(io.LimitReader(os.Stdin, execWorkerInputMaxBytes+1))
 	if err != nil {
 		return fmt.Errorf("read execution helper request: %w", err)
 	}
-	if len(raw) > execRequestMaxBytes {
+	if len(raw) > execWorkerInputMaxBytes {
 		return writeMessage(execWorkerMessage{Phase: "error", Error: "execution helper request is too large"})
 	}
 	decoder := json.NewDecoder(bytes.NewReader(raw))
@@ -467,24 +478,31 @@ func startPersistentExecWithContext(parent context.Context, workspace string, ex
 		}
 		return nil, err
 	}
+	unsynced := req.AllowUnsynced && req.SourceRevision == 0 && req.SourceDigest == ""
 	manifest, found, err := readWorkspaceManifest(root)
 	if err != nil {
 		return nil, fmt.Errorf("%w: read workspace manifest: %w", errExecSourceConflict, err)
 	}
-	if !found {
-		return nil, fmt.Errorf("%w: source revision is not synchronized: workspace manifest is missing", errExecSourceConflict)
-	}
-	if manifest.SourceRevision != req.SourceRevision {
-		return nil, fmt.Errorf("%w: source revision %d is not the applied source revision %d", errExecSourceConflict, req.SourceRevision, manifest.SourceRevision)
-	}
-	if normalizeSourceDigest(manifest.SourceDigest) != normalizeSourceDigest(req.SourceDigest) {
-		return nil, fmt.Errorf("%w: source digest does not match the applied workspace manifest", errExecSourceConflict)
-	}
-	if manifestHasPendingReload(manifest) {
-		return nil, fmt.Errorf("%w: source revision dependency reload is still pending", errExecSourceConflict)
-	}
-	if err := verifyWorkspaceManifest(root, manifest); err != nil {
-		return nil, fmt.Errorf("%w: workspace manifest verification failed: %w", errExecSourceConflict, err)
+	if unsynced {
+		if found && manifestHasPendingReload(manifest) {
+			return nil, fmt.Errorf("%w: source revision dependency reload is still pending", errExecSourceConflict)
+		}
+	} else {
+		if !found {
+			return nil, fmt.Errorf("%w: source revision is not synchronized: workspace manifest is missing", errExecSourceConflict)
+		}
+		if manifest.SourceRevision != req.SourceRevision {
+			return nil, fmt.Errorf("%w: source revision %d is not the applied source revision %d", errExecSourceConflict, req.SourceRevision, manifest.SourceRevision)
+		}
+		if normalizeSourceDigest(manifest.SourceDigest) != normalizeSourceDigest(req.SourceDigest) {
+			return nil, fmt.Errorf("%w: source digest does not match the applied workspace manifest", errExecSourceConflict)
+		}
+		if manifestHasPendingReload(manifest) {
+			return nil, fmt.Errorf("%w: source revision dependency reload is still pending", errExecSourceConflict)
+		}
+		if err := verifyWorkspaceManifest(root, manifest); err != nil {
+			return nil, fmt.Errorf("%w: workspace manifest verification failed: %w", errExecSourceConflict, err)
+		}
 	}
 	if err := parent.Err(); err != nil {
 		return nil, err
@@ -505,6 +523,9 @@ func startPersistentExecWithContext(parent context.Context, workspace string, ex
 	cmd.Env = env
 	execMarker := fmt.Sprintf("%d-%d", os.Getpid(), time.Now().UnixNano())
 	cmd.Env = append(cmd.Env, "RAILGRID_EXEC_SESSION="+execMarker)
+	if req.Stdin != "" {
+		cmd.Stdin = strings.NewReader(req.Stdin)
+	}
 	cmd.Stdout = stdout
 	cmd.Stderr = stderr
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
@@ -620,6 +641,18 @@ type execWorkerStartResult struct {
 	err     error
 }
 
+// dev-agent keeps imports strictly to stdlib + golang.org/x/sys
+// (TestAgentImportsOnlyTheStandardLibraryAndSys), so this helper stays local.
+func marshalJSONNoEscapeHTML(v any) ([]byte, error) {
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(v); err != nil {
+		return nil, err
+	}
+	return bytes.TrimSuffix(buf.Bytes(), []byte("\n")), nil
+}
+
 // startPersistentExecHelper starts one small subreaper process per command.
 // That gives each command an isolated process tree for cancellation and
 // cleanup while keeping all commands in the same shared workspace/runtime.
@@ -627,7 +660,7 @@ func startPersistentExecHelper(ctx context.Context, workspace string, execEnv ex
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	raw, err := json.Marshal(execWorkerInput{Workspace: workspace, Env: execEnv, Request: req})
+	raw, err := marshalJSONNoEscapeHTML(execWorkerInput{Workspace: workspace, Env: execEnv, Request: req})
 	if err != nil {
 		return nil, err
 	}
@@ -834,15 +867,20 @@ func validatePersistentExecRequest(req persistentExecRequest) error {
 			return fmt.Errorf("argv[%d] is too large", i)
 		}
 	}
-	if req.SourceRevision == 0 {
-		return errors.New("source revision is required")
+	if len(req.Stdin) > execMaxStdinBytes {
+		return fmt.Errorf("stdin exceeds %d bytes", execMaxStdinBytes)
 	}
-	digest := normalizeSourceDigest(req.SourceDigest)
-	if len(digest) != sha256.Size*2 {
-		return errors.New("source digest is required")
-	}
-	if _, err := hex.DecodeString(digest); err != nil {
-		return errors.New("source digest must be a SHA-256 hex digest")
+	if !req.AllowUnsynced || req.SourceRevision != 0 || req.SourceDigest != "" {
+		if req.SourceRevision == 0 {
+			return errors.New("source revision is required")
+		}
+		digest := normalizeSourceDigest(req.SourceDigest)
+		if len(digest) != sha256.Size*2 {
+			return errors.New("source digest is required")
+		}
+		if _, err := hex.DecodeString(digest); err != nil {
+			return errors.New("source digest must be a SHA-256 hex digest")
+		}
 	}
 	if req.TimeoutMS < 0 || (req.TimeoutMS > 0 && time.Duration(req.TimeoutMS)*time.Millisecond > execMaxTimeout) {
 		return fmt.Errorf("timeout must be between 1ms and %s", execMaxTimeout)

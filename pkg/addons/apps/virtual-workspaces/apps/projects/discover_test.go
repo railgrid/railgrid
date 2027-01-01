@@ -120,8 +120,8 @@ func TestDiscoverUVAndCargoMonorepos(t *testing.T) {
 		"packages/common/pyproject.toml",
 	}
 	uvContents := map[string]string{
-		"pyproject.toml":               "[tool.uv.workspace]\nmembers = [\"apps/*\", \"packages/*\"]\n",
-		"apps/ml-api/pyproject.toml":   "[project]\nname = \"ml-api\"\n[tool.uv.sources]\ncommon_lib = { workspace = true }\n",
+		"pyproject.toml":                 "[tool.uv.workspace]\nmembers = [\"apps/*\", \"packages/*\"]\n",
+		"apps/ml-api/pyproject.toml":     "[project]\nname = \"ml-api\"\n[tool.uv.sources]\ncommon_lib = { workspace = true }\n",
 		"packages/common/pyproject.toml": "[project]\nname = \"common-lib\"\n",
 	}
 	uvResp := discoverMonorepoTree(uvPaths, uvContents, "ml-repo", "main", nil)

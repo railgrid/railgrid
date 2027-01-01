@@ -233,11 +233,11 @@ type PublishResult struct {
 
 // SearchOptions configures repo-wide or closure-scoped text search.
 type SearchOptions struct {
-	Query        string
-	PathPrefix   string // "." or "" searches full workspace
-	Closure      *ClosureSpec
-	MaxResults   int
-	CaseFold     bool
+	Query      string
+	PathPrefix string // "." or "" searches full workspace
+	Closure    *ClosureSpec
+	MaxResults int
+	CaseFold   bool
 }
 
 // SearchMatch is one matching line returned by SearchFiles.

@@ -70,13 +70,13 @@ func (c fakeCluster) GetClient() client.Client { return c.f.client }
 func (c fakeCluster) GetConfig() *rest.Config  { return c.f.config }
 
 type fakeCodeClient struct {
-	creds         appsworkspace.CloneCredentials
-	staged        []SnapshotPayload
-	published     []string
-	publishErr    error
-	branchHeads   map[string]string
-	prCreated     int
-	prInfo        PullRequestInfo
+	creds       appsworkspace.CloneCredentials
+	staged      []SnapshotPayload
+	published   []string
+	publishErr  error
+	branchHeads map[string]string
+	prCreated   int
+	prInfo      PullRequestInfo
 }
 
 func (f *fakeCodeClient) MintCloneToken(_ context.Context, _ RepoIdentity) (appsworkspace.CloneCredentials, error) {

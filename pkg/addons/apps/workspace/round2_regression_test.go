@@ -205,9 +205,9 @@ func TestRecoverRepoStateRestoresRailgridSyncStash(t *testing.T) {
 // P1 #10: RestoreSubpath handles file<->dir transitions, 0o755 mode, and skips temp/snapshots.
 func TestRestoreSubpathTransitionsModeAndSkipsTemp(t *testing.T) {
 	remoteURL, _ := initBareRemote(t, map[string]string{
-		"apps/web/item":      "was-file\n",
-		"apps/web/run.sh":    "#!/bin/sh\necho hi\n",
-		"apps/web/keep.txt":  "keep\n",
+		"apps/web/item":     "was-file\n",
+		"apps/web/run.sh":   "#!/bin/sh\necho hi\n",
+		"apps/web/keep.txt": "keep\n",
 	})
 	store := NewGitFileStore(t.TempDir())
 	store.AllowFileProtocol = true

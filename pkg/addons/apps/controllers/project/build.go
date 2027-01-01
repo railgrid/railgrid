@@ -84,12 +84,6 @@ func (b buildResult) apply(status *appsv1alpha1.ProjectStatus) {
 	}
 }
 
-// reconcileBuild converges the request of the current commit's run, and
-// what status.build says of it.
-func (r *Reconciler) reconcileBuild(ctx context.Context, c client.Client, p *appsv1alpha1.Project) (buildResult, error) {
-	return r.reconcileBuildInCluster(ctx, c, "", p)
-}
-
 func (r *Reconciler) reconcileBuildInCluster(ctx context.Context, c client.Client, cluster string, p *appsv1alpha1.Project) (buildResult, error) {
 	repository := ""
 	if p.Spec.Repository != nil {

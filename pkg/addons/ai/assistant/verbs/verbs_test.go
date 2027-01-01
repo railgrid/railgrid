@@ -420,6 +420,63 @@ func TestContinueVerbRemoved(t *testing.T) {
 	}
 }
 
+func TestSteerWaitingInputReturns409(t *testing.T) {
+	s := &script{steps: []func() llm.Response{
+		func() llm.Response {
+			return llm.Response{ToolCalls: []runtime.ToolCall{{ID: "ask-1", Name: tools.AskUserName, Arguments: `{"question":"Which env?"}`}}}
+		},
+		func() llm.Response { return llm.Response{Content: "ok"} },
+	}}
+	e, err := engine.New(engine.Config{
+		Store:    memory.New(),
+		Runtimes: map[string]runtime.Runtime{modelruntime.Name: modelruntime.New(modelruntime.Options{NewClient: func([]resolve.Settings) (modelruntime.Client, error) { return s, nil }})},
+		Hooks: engine.Hooks{PrepareTurn: func(context.Context, engine.TurnContext) (engine.Plan, error) {
+			return engine.Plan{
+				Model:   "m",
+				Resolve: func(context.Context, string) (resolve.Settings, error) { return resolve.Settings{Model: "m"}, nil },
+				Sources: []tools.Source{tools.AskUser()},
+			}, nil
+		}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(e.Close)
+	handler := verbs.New(verbs.Options{
+		Engine: e, AddOn: "agents", Group: group, Version: version, Resource: resource, Kind: "Agent",
+		Scope: func(_ context.Context, req virtualworkspace.Request) (assistant.Scope, error) {
+			return scope, nil
+		},
+		Stream: streamOptions,
+	})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		parts := strings.Split(strings.TrimPrefix(r.URL.Path, "/"), "/")
+		ctx := virtualworkspace.WithRequest(r.Context(), virtualworkspace.Request{
+			Cluster: parts[1], Group: parts[3], Version: parts[4], Resource: parts[5], Name: parts[6], Verb: parts[7],
+		})
+		ctx = genericapirequest.WithUser(ctx, &user.DefaultInfo{Name: r.Header.Get("X-Test-User")})
+		handler.ServeHTTP(w, r.WithContext(ctx))
+	}))
+	t.Cleanup(srv.Close)
+
+	var session assistant.Session
+	invoke(t, srv, "alice", verbs.CreateSession, nil, &session)
+	var started struct {
+		Turn assistant.Turn `json:"turn"`
+	}
+	invoke(t, srv, "alice", verbs.Turn, map[string]any{"sessionID": session.ID, "content": "deploy"}, &started)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if got, err := e.Wait(ctx, scope.Cluster, started.Turn.ID); err != nil || got.Status != assistant.TurnWaiting {
+		t.Fatalf("Wait = %+v (err=%v), want TurnWaiting", got, err)
+	}
+
+	status, code := invoke(t, srv, "alice", verbs.Steer, map[string]any{"sessionID": session.ID, "content": "staging"}, nil)
+	if status != http.StatusConflict || code != "turn_waiting_input" {
+		t.Fatalf("steer while waiting input = %d %s, want 409 turn_waiting_input", status, code)
+	}
+}
+
 func TestItemsVerbSnapshotAndCursorPagination(t *testing.T) {
 	var deploys atomic.Int32
 	s := &script{steps: []func() llm.Response{
@@ -823,5 +880,98 @@ func TestItemsCapsSnapshotUnderVerbOutputLimitAndPagesEarlier(t *testing.T) {
 	}
 	if len(earlier.Items) == 0 || earlier.Items[len(earlier.Items)-1].Seq != tail.Items[0].Seq-1 {
 		t.Fatalf("expected contiguous earlier page ending at %d, got %+v", tail.Items[0].Seq-1, len(earlier.Items))
+	}
+}
+
+type failingParkedCancelRuntime struct {
+	err error
+}
+
+func (f failingParkedCancelRuntime) Name() string            { return "fake-harness" }
+func (f failingParkedCancelRuntime) NeedsRemoteCancel() bool { return true }
+func (f failingParkedCancelRuntime) Start(_ context.Context, _ runtime.Turn, _ runtime.Input, _ runtime.Sink) (runtime.Outcome, error) {
+	return runtime.Outcome{
+		Status: runtime.StatusParked,
+		Parked: &runtime.Parked{
+			Kind:   assistant.RequestInput,
+			CallID: "ask-1",
+			Prompt: "Which env?",
+			State:  json.RawMessage(`{"epoch":1}`),
+		},
+	}, nil
+}
+func (f failingParkedCancelRuntime) Resume(_ context.Context, _ runtime.Turn, _ runtime.Resumption, _ runtime.Sink) (runtime.Outcome, error) {
+	return runtime.Outcome{}, errors.New("unexpected resume")
+}
+func (f failingParkedCancelRuntime) Stop(_ context.Context, _ runtime.Turn) error { return nil }
+func (f failingParkedCancelRuntime) CancelParked(_ context.Context, _ runtime.Turn, _ json.RawMessage, _ runtime.Input) error {
+	return f.err
+}
+
+func TestClassifyCancelParkedReturns503(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		err  error
+	}{
+		{name: "edge offline", err: errors.New("edge offline")},
+		{name: "cancel deadline exceeded", err: context.DeadlineExceeded},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			st := memory.New()
+			e, err := engine.New(engine.Config{
+				Store:    st,
+				Runtimes: map[string]runtime.Runtime{"fake-harness": failingParkedCancelRuntime{err: tc.err}},
+				Hooks: engine.Hooks{PrepareTurn: func(context.Context, engine.TurnContext) (engine.Plan, error) {
+					return engine.Plan{
+						Runtime: "fake-harness",
+						Model:   "m",
+						Resolve: func(context.Context, string) (resolve.Settings, error) { return resolve.Settings{Model: "m"}, nil },
+					}, nil
+				}},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(e.Close)
+			handler := verbs.New(verbs.Options{
+				Engine: e, AddOn: "agents", Group: group, Version: version, Resource: resource, Kind: "Agent",
+				Scope: func(_ context.Context, req virtualworkspace.Request) (assistant.Scope, error) {
+					if req.Name != scope.Owner {
+						return assistant.Scope{}, store.ErrNotFound
+					}
+					return scope, nil
+				},
+				Stream: streamOptions,
+			})
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				parts := strings.Split(strings.TrimPrefix(r.URL.Path, "/"), "/")
+				ctx := virtualworkspace.WithRequest(r.Context(), virtualworkspace.Request{
+					Cluster: parts[1], Group: parts[3], Version: parts[4], Resource: parts[5], Name: parts[6], Verb: parts[7],
+				})
+				ctx = genericapirequest.WithUser(ctx, &user.DefaultInfo{Name: r.Header.Get("X-Test-User")})
+				handler.ServeHTTP(w, r.WithContext(ctx))
+			}))
+			t.Cleanup(srv.Close)
+
+			var session assistant.Session
+			if status, code := invoke(t, srv, "alice", verbs.CreateSession, map[string]any{"title": "cancel-parked", "runtime": "fake-harness"}, &session); status != http.StatusOK || code != "" {
+				t.Fatalf("create-session: %d %s", status, code)
+			}
+			var started struct {
+				Turn assistant.Turn `json:"turn"`
+			}
+			if status, code := invoke(t, srv, "alice", verbs.Turn, map[string]any{"sessionID": session.ID, "content": "deploy", "clientRequestID": "r1"}, &started); status != http.StatusOK || code != "" {
+				t.Fatalf("turn 1: %d %s", status, code)
+			}
+			waitCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			if waited, err := e.Wait(waitCtx, scope.Cluster, started.Turn.ID); err != nil || waited.Status != assistant.TurnWaiting {
+				t.Fatalf("wait t1: status=%s err=%v", waited.Status, err)
+			}
+			status, code := invoke(t, srv, "alice", verbs.Turn, map[string]any{"sessionID": session.ID, "content": "prod", "clientRequestID": "r2"}, nil)
+			if status != http.StatusServiceUnavailable || code != "cancel_parked_failed" {
+				t.Fatalf("supersede turn status=%d code=%q, want 503 cancel_parked_failed", status, code)
+			}
+		})
 	}
 }

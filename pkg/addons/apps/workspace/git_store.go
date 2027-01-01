@@ -2103,7 +2103,7 @@ func redactToken(s, username, token string) string {
 	if username == "" {
 		username = "x-access-token"
 	}
-	basic := base64.StdEncoding.EncodeToString([]byte(username+":"+token))
+	basic := base64.StdEncoding.EncodeToString([]byte(username + ":" + token))
 	return strings.ReplaceAll(s, basic, "[REDACTED]")
 }
 

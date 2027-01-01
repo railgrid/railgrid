@@ -50,25 +50,25 @@ type projectView struct {
 	UID string `json:"uid"`
 	// Deleting is set from the deletion timestamp, not a phase the
 	// reconciler writes later.
-	Deleting              bool                            `json:"deleting"`
-	DisplayName           string                          `json:"displayName"`
-	Description           string                          `json:"description,omitempty"`
-	Phase                 string                          `json:"phase,omitempty"`
+	Deleting              bool                                 `json:"deleting"`
+	DisplayName           string                               `json:"displayName"`
+	Description           string                               `json:"description,omitempty"`
+	Phase                 string                               `json:"phase,omitempty"`
 	Template              string                               `json:"template,omitempty"`
 	Repository            *repositoryView                      `json:"repository,omitempty"`
 	SourceWorkspaceRef    string                               `json:"sourceWorkspaceRef,omitempty"`
 	SourceWorkspace       *sourceWorkspaceView                 `json:"sourceWorkspace,omitempty"`
 	Development           *appsv1alpha1.ProjectDevelopmentSpec `json:"development,omitempty"`
 	Memory                appsv1alpha1.ProjectMemory           `json:"memory,omitempty"`
-	Sharing               appsv1alpha1.ProjectSharingSpec `json:"sharing,omitempty"`
-	Environments          []environmentView               `json:"environments,omitempty"`
-	CreatedAt             time.Time                       `json:"createdAt"`
-	UpdatedAt             *time.Time                      `json:"updatedAt,omitempty"`
-	LastSourceChange      *workspace.SourceChange         `json:"lastSourceChange,omitempty"`
-	LastPreviewCheckpoint *workspace.SourceChange         `json:"lastPreviewCheckpoint,omitempty"`
-	SourceRevision        uint64                          `json:"sourceRevision,omitempty"`
-	Thumbnail             *thumbnail.View                 `json:"thumbnail,omitempty"`
-	DevelopmentAddon      *developmentAddonView           `json:"developmentAddon,omitempty"`
+	Sharing               appsv1alpha1.ProjectSharingSpec      `json:"sharing,omitempty"`
+	Environments          []environmentView                    `json:"environments,omitempty"`
+	CreatedAt             time.Time                            `json:"createdAt"`
+	UpdatedAt             *time.Time                           `json:"updatedAt,omitempty"`
+	LastSourceChange      *workspace.SourceChange              `json:"lastSourceChange,omitempty"`
+	LastPreviewCheckpoint *workspace.SourceChange              `json:"lastPreviewCheckpoint,omitempty"`
+	SourceRevision        uint64                               `json:"sourceRevision,omitempty"`
+	Thumbnail             *thumbnail.View                      `json:"thumbnail,omitempty"`
+	DevelopmentAddon      *developmentAddonView                `json:"developmentAddon,omitempty"`
 	// Setup is where the project's source and sandbox stand, from its
 	// conditions: ok, waiting (a step under way) or failed (one a person has
 	// to look at), with a line that says which.

@@ -436,9 +436,10 @@ func (a *Adapter) SteerSubagent(ctx context.Context, req SteerSubagentRequest) (
 		return false, assistant.Item{}, nil
 	}
 	item, err := a.engine.Steer(ctx, scope, assistant.Viewer{System: true, User: owner}, sess.ID, assistantengine.SteerRequest{
-		TurnID:          req.TurnID,
-		ClientRequestID: req.ClientRequestID,
-		Content:         req.Content,
+		TurnID:            req.TurnID,
+		ClientRequestID:   req.ClientRequestID,
+		Content:           req.Content,
+		AllowWaitingInput: true,
 	})
 	return true, item, err
 }

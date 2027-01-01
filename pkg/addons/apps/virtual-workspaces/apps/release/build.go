@@ -312,14 +312,10 @@ func listPackages(ctx context.Context, reader client.Reader, repository string) 
 	return list.Items, nil
 }
 
-// imagesFromPackages maps each component to its image tagged for commit.
+// imagesFromPackagesWithPrefix maps each component to its image tagged for commit.
 // When packagePrefix is non-empty and strict is true (subpath or explicit
 // prefix), only packages matching "<packagePrefix>/<component>" match so
 // sibling monorepo projects never collide on shared component names like "web".
-func imagesFromPackages(items []unstructured.Unstructured, repository string, components []buildComponent, commit string) map[string]imageRef {
-	return imagesFromPackagesWithPrefix(items, repository, "", false, components, commit)
-}
-
 func imagesFromPackagesWithPrefix(items []unstructured.Unstructured, repository, packagePrefix string, strict bool, components []buildComponent, commit string) map[string]imageRef {
 	repository, commit = strings.TrimSpace(repository), strings.TrimSpace(commit)
 	out := make(map[string]imageRef, len(components))

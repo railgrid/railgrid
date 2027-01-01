@@ -22,6 +22,8 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -366,6 +368,32 @@ func TestStatelessExecutorClassifiesSourceFencesAcrossHelperProtocol(t *testing.
 			request:    persistentExecRequest{Argv: []string{"/bin/true"}, SourceRevision: 1, SourceDigest: "sha256:bad"},
 			wantStatus: http.StatusBadRequest,
 		},
+		{
+			name:       "allowUnsynced skips missing manifest when source omitted",
+			request:    persistentExecRequest{Argv: []string{"/bin/true"}, AllowUnsynced: true},
+			wantStatus: http.StatusOK,
+		},
+		{
+			name:       "allowUnsynced still fails closed on pending reload commands",
+			manifest:   &workspaceManifest{SourceRevision: 1, SourceDigest: validDigest, PendingReloadCommands: []string{"npm install"}},
+			request:    persistentExecRequest{Argv: []string{"/bin/true"}, AllowUnsynced: true},
+			wantStatus: http.StatusConflict,
+		},
+		{
+			name:       "allowUnsynced still enforces manifest fence when explicit revision passed",
+			request:    persistentExecRequest{Argv: []string{"/bin/true"}, AllowUnsynced: true, SourceRevision: 1, SourceDigest: validDigest},
+			wantStatus: http.StatusConflict,
+		},
+		{
+			name:       "allowUnsynced false rejects zero source",
+			request:    persistentExecRequest{Argv: []string{"/bin/true"}, AllowUnsynced: false},
+			wantStatus: http.StatusBadRequest,
+		},
+		{
+			name:       "allowUnsynced still rejects workdir escape",
+			request:    persistentExecRequest{Argv: []string{"/bin/true"}, AllowUnsynced: true, WorkDir: "../escape"},
+			wantStatus: http.StatusBadRequest,
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -418,6 +446,210 @@ func waitForReviewPIDGone(t *testing.T, pid int) {
 		time.Sleep(10 * time.Millisecond)
 	}
 	t.Fatalf("escaped descendant pid %d remains alive", pid)
+}
+
+func TestPersistentExecStdinDeliveredAndNeverPersistedOrEchoed(t *testing.T) {
+	workspace := t.TempDir()
+	stateDir := t.TempDir()
+	secret := "ephemeral-stdin-secret-payload-xyz789"
+
+	// 1. Direct execution delivers stdin to cmd.Stdin without adding a stdin field to execResponse.
+	resp, err := runPersistentExec(context.Background(), workspace, persistentExecRequest{
+		Argv:          []string{"/bin/sh", "-c", "wc -c | tr -d ' '"},
+		AllowUnsynced: true,
+		Stdin:         secret,
+	})
+	if err != nil {
+		t.Fatalf("runPersistentExec with stdin failed: %v", err)
+	}
+	if resp.ExitCode != 0 || strings.TrimSpace(resp.Stdout) != fmt.Sprintf("%d", len(secret)) {
+		t.Fatalf("unexpected stdin command output: exit=%d stdout=%q stderr=%q", resp.ExitCode, resp.Stdout, resp.Stderr)
+	}
+	respJSON, err := json.Marshal(resp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(respJSON), secret) || strings.Contains(string(respJSON), `"stdin"`) {
+		t.Fatalf("execResponse JSON leaked stdin: %s", respJSON)
+	}
+
+	// 2. Oversized stdin is rejected without leaking stdin bytes.
+	oversized := secret + strings.Repeat("a", execMaxStdinBytes)
+	if err := validatePersistentExecRequest(persistentExecRequest{
+		Argv:          []string{"/bin/true"},
+		AllowUnsynced: true,
+		Stdin:         oversized,
+	}); err == nil {
+		t.Fatal("oversized stdin was accepted")
+	} else if strings.Contains(err.Error(), secret) {
+		t.Fatalf("validation error leaked stdin: %v", err)
+	}
+
+	// 3. Coordinator execSessionRecord persisted to disk must never contain raw stdin.
+	var persistedBytes []byte
+	dispatcher := &recordingExecDispatcher{
+		startFn: func(ctx context.Context, req persistentExecRequest) (execExecution, error) {
+			if req.Stdin != secret {
+				return nil, fmt.Errorf("dispatcher did not receive stdin")
+			}
+			return completedExecExecution{response: execResponse{Phase: "completed", ExitCode: 0, Stdout: "ok"}}, nil
+		},
+	}
+	coord, err := newExecCoordinator(workspace, stateDir, "test-token", dispatcher, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := workerExecRequest{
+		Action:      "start",
+		SessionID:   strings.Repeat("a", 32),
+		RequestID:   "req-stdin-1",
+		CallerKey:   "caller-1",
+		Fingerprint: strings.Repeat("b", 64),
+		persistentExecRequest: persistentExecRequest{
+			Argv:          []string{"/bin/true"},
+			AllowUnsynced: true,
+			Stdin:         secret,
+		},
+	}
+	if _, err := coord.start(req); err != nil {
+		t.Fatalf("coordinator start failed: %v", err)
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		rec, found, err := coord.readRecord(req.SessionID)
+		if err == nil && found && workerTerminal(rec.Result.State) {
+			persistedBytes, err = os.ReadFile(coord.recordPath(req.SessionID))
+			if err != nil {
+				t.Fatal(err)
+			}
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if len(persistedBytes) == 0 {
+		t.Fatal("timed out waiting for terminal session record")
+	}
+	if strings.Contains(string(persistedBytes), secret) || strings.Contains(string(persistedBytes), `"stdin"`) {
+		t.Fatalf("persisted execSessionRecord leaked stdin: %s", persistedBytes)
+	}
+}
+
+func TestExecCoordinatorToRunExecWorkerHandles64KiBHTMLEscapedStdinAndArgv(t *testing.T) {
+	workspace := t.TempDir()
+	stateDir := t.TempDir()
+	digest, err := digestSyncFiles(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeExecTestManifest(t, workspace, workspaceManifest{SourceRevision: 1, SourceDigest: digest})
+
+	// Build exact 64 KiB HTML-escapable stdin and 4 KiB HTML-escapable argv.
+	// With default json.Marshal HTML escaping, 64 KiB of "<>&" alone expands
+	// 6x to 384 KiB and blows past 512 KiB once combined with argv/metadata.
+	stdinPayload := strings.Repeat("<>&", execMaxStdinBytes/3)
+	stdinPayload += strings.Repeat("<", execMaxStdinBytes-len(stdinPayload))
+	argPayload := strings.Repeat("<>&", 4096/3)
+	argPayload += strings.Repeat(">", 4096-len(argPayload))
+	wantStdinSum := sha256.Sum256([]byte(stdinPayload))
+	wantArgSum := sha256.Sum256([]byte(argPayload))
+
+	executor := httptest.NewServer(&statelessExecutor{workspace: workspace, startExec: startPersistentExecHelper})
+	t.Cleanup(executor.Close)
+	dispatcher := &httpExecDispatcher{url: executor.URL + "/internal/exec", client: executor.Client()}
+	defer dispatcher.client.CloseIdleConnections()
+
+	coord, err := newExecCoordinator(workspace, stateDir, "test-token", dispatcher, &sync.Mutex{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	coordSrv := httptest.NewServer(coord)
+	t.Cleanup(coordSrv.Close)
+
+	req := workerExecRequest{
+		Action:      "start",
+		SessionID:   strings.Repeat("a", 32),
+		RequestID:   "req-html-escape-64k",
+		CallerKey:   "caller-1",
+		Fingerprint: strings.Repeat("b", 64),
+		persistentExecRequest: persistentExecRequest{
+			Argv: []string{
+				"/bin/sh", "-c",
+				`set -e; printf '%s\n' "$(sha256sum | cut -d' ' -f1)"; printf '%s' "$1" | sha256sum | cut -d' ' -f1`,
+				"_", argPayload,
+			},
+			WorkDir:        ".",
+			TimeoutMS:      10_000,
+			SourceRevision: 1,
+			SourceDigest:   digest,
+			Stdin:          stdinPayload,
+		},
+	}
+	// Encode with SetEscapeHTML(false), matching PersistentExecutor.execute.
+	var body bytes.Buffer
+	enc := json.NewEncoder(&body)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(req); err != nil {
+		t.Fatal(err)
+	}
+	httpReq, err := http.NewRequest(http.MethodPost, coordSrv.URL+"/exec", &body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	httpReq.Header.Set("Content-Type", "application/json")
+	httpReq.Header.Set(controlTokenHeader, "test-token")
+	httpResp, err := coordSrv.Client().Do(httpReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	respBody, _ := io.ReadAll(httpResp.Body)
+	_ = httpResp.Body.Close()
+	if httpResp.StatusCode != http.StatusOK {
+		t.Fatalf("coordinator /exec status = %d body %q, want 200", httpResp.StatusCode, string(respBody))
+	}
+
+	poll := workerExecRequest{Action: "poll", SessionID: req.SessionID, RequestID: req.RequestID, CallerKey: req.CallerKey}
+	result := waitForExecTestState(t, coord, poll, "succeeded")
+	waitForExecCoordinatorInactive(t, coord, req.SessionID)
+
+	lines := strings.Split(strings.TrimSpace(result.Stdout), "\n")
+	if len(lines) != 2 {
+		t.Fatalf("stdout lines = %q, want 2 SHA-256 lines (stderr=%q)", result.Stdout, result.Stderr)
+	}
+	if lines[0] != hex.EncodeToString(wantStdinSum[:]) {
+		t.Fatalf("stdin sha256 = %q, want %q", lines[0], hex.EncodeToString(wantStdinSum[:]))
+	}
+	if lines[1] != hex.EncodeToString(wantArgSum[:]) {
+		t.Fatalf("argv sha256 = %q, want %q", lines[1], hex.EncodeToString(wantArgSum[:]))
+	}
+
+	// Verify raw stdin never leaked to any file under stateDir or workspace.
+	needle := stdinPayload[:64]
+	for _, dir := range []string{stateDir, workspace} {
+		err := filepath.WalkDir(dir, func(p string, d os.DirEntry, walkErr error) error {
+			if walkErr != nil || d.IsDir() {
+				return walkErr
+			}
+			data, err := os.ReadFile(p)
+			if err != nil {
+				return err
+			}
+			if bytes.Contains(data, []byte(needle)) {
+				t.Fatalf("file %s leaked stdin bytes", p)
+			}
+			return nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+type recordingExecDispatcher struct {
+	startFn func(context.Context, persistentExecRequest) (execExecution, error)
+}
+
+func (d *recordingExecDispatcher) Start(ctx context.Context, req persistentExecRequest) (execExecution, error) {
+	return d.startFn(ctx, req)
 }
 
 func workerPollRequest(req workerExecRequest) workerExecRequest {

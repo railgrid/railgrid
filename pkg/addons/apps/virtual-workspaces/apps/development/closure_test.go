@@ -21,6 +21,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -331,7 +332,7 @@ type filteredClosureTree struct {
 
 func (f *filteredClosureTree) ReadFiltered(ctx context.Context, scope Scope, maxTextBytes int64, filter func(relPath string) bool) (Tree, error) {
 	f.lastFilter = filter
-	tr, err := f.tree.Read(ctx, scope, maxTextBytes)
+	tr, err := f.Read(ctx, scope, maxTextBytes)
 	if err != nil || filter == nil {
 		return tr, err
 	}
@@ -654,6 +655,7 @@ func TestClosurePreservesWhitespaceFilenames(t *testing.T) {
 	for _, f := range snap.Files {
 		snapPaths = append(snapPaths, f.Path)
 	}
+	slices.Sort(snapPaths)
 	if !reflect.DeepEqual(snapPaths, []string{"apps/web/package.json", "apps/web/public/My Logo.png"}) {
 		t.Fatalf("readSnapshotOnce dropped whitespace filename: got %v", snapPaths)
 	}

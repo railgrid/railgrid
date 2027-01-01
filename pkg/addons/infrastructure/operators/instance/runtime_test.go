@@ -137,15 +137,15 @@ func TestInstanceRequeueAfterIsZeroWithoutLifecycleDeadline(t *testing.T) {
 	now := time.Now()
 	created := metav1.NewTime(now.Add(-30 * time.Second))
 
-	if got := instanceRequeueAfter(now, created, tmpl,
+	if got := instanceRequeueAfter(now, created, tmpl, nil,
 		runtimeForNetwork(3, 2, infrav1alpha1.RailgridNetworkPhaseRuntime, "True")); got != 0 {
 		t.Fatalf("stale runtime requeue = %s, want no requeue", got)
 	}
-	if got := instanceRequeueAfter(now, created, tmpl,
+	if got := instanceRequeueAfter(now, created, tmpl, nil,
 		runtimeForNetwork(3, 3, infrav1alpha1.RailgridNetworkPhaseRuntime, "True")); got != 0 {
 		t.Fatalf("current runtime requeue = %s, want no requeue", got)
 	}
-	if got := instanceRequeueAfter(now, created, nil, nil); got != 0 {
+	if got := instanceRequeueAfter(now, created, nil, nil, nil); got != 0 {
 		t.Fatalf("no-template requeue = %s, want no requeue", got)
 	}
 }
@@ -158,7 +158,7 @@ func TestInstanceRequeueAfterHonorsLifecycleDeadline(t *testing.T) {
 	tmpl.Spec.Development.MaxLifetimeSeconds = 90
 	created := metav1.NewTime(now.Add(-30 * time.Second))
 
-	got := instanceRequeueAfter(now, created, tmpl, nil)
+	got := instanceRequeueAfter(now, created, tmpl, nil, nil)
 	if got <= 0 || got > 60*time.Second {
 		t.Fatalf("lifecycle requeue = %s, want about 60s (the remaining lifetime)", got)
 	}

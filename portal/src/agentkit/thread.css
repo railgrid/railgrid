@@ -1483,3 +1483,40 @@ ul.k-ai-session-picker__list {
     min-height: 44px;
   }
 }
+
+/* ── Superseded question record ──────────────────────────────────────────── */
+
+.k-ai-superseded-question {
+  display: grid;
+  gap: 4px;
+  max-width: min(100%, 72ch);
+  margin-top: 6px;
+  padding: 8px 10px;
+  border: 1px solid var(--color-border-subtle, #e7e6f1);
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--color-text-muted, #60637b) 6%, transparent);
+  color: var(--color-text-muted, #60637b);
+  font-size: 12px;
+  line-height: 1.45;
+}
+
+.k-ai-superseded-question__label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-weight: 500;
+}
+
+.k-ai-superseded-question__prompt {
+  margin: 0;
+  padding-left: 19px;
+  overflow-wrap: anywhere;
+}
+
+.k-ai-superseded-question__list {
+  margin: 0;
+  padding-left: 34px;
+  display: grid;
+  gap: 2px;
+  overflow-wrap: anywhere;
+}

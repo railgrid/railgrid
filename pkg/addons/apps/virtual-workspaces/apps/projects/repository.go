@@ -393,12 +393,8 @@ type repositoryCommitView struct {
 	CompletedAt *time.Time `json:"completedAt,omitempty"`
 }
 
-// projectRepository reads a project's Repository, its Connection and its
-// commit history (scoped to the Project's closure when available).
-func projectRepository(ctx context.Context, c client.Reader, p *appsv1alpha1.Project) *repositoryView {
-	return projectRepositoryWithHistory(ctx, c, "", nil, p)
-}
-
+// projectRepositoryWithHistory reads a project's Repository, its Connection and
+// its commit history (scoped to the Project's closure when available).
 func projectRepositoryWithHistory(ctx context.Context, c client.Reader, cluster string, history workspace.HistoryReader, p *appsv1alpha1.Project) *repositoryView {
 	binding := p.Spec.Repository
 	if binding == nil || strings.TrimSpace(binding.RepositoryRef) == "" {

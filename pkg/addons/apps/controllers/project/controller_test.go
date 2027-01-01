@@ -87,9 +87,9 @@ type engaged struct {
 	w *workspace
 }
 
-func (e engaged) GetClient() client.Client     { return e.w.client }
-func (e engaged) GetAPIReader() client.Reader  { return e.w.client }
-func (e engaged) GetConfig() *rest.Config      { return e.w.config }
+func (e engaged) GetClient() client.Client    { return e.w.client }
+func (e engaged) GetAPIReader() client.Reader { return e.w.client }
+func (e engaged) GetConfig() *rest.Config     { return e.w.config }
 
 func (w *workspace) reconcile(t *testing.T, name string) error {
 	t.Helper()

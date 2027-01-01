@@ -436,7 +436,7 @@ func writeSubagentError(w http.ResponseWriter, err error) {
 		writeStatus(w, http.StatusTooManyRequests, "TooManyRequests", err.Error())
 	case errors.Is(err, engine.ErrSubagentForbidden), errors.Is(err, assistantengine.ErrForbidden):
 		writeStatus(w, http.StatusForbidden, "Forbidden", err.Error())
-	case errors.Is(err, assistantstore.ErrTurnActive), errors.Is(err, assistantengine.ErrNoActiveTurn):
+	case errors.Is(err, assistantstore.ErrTurnActive), errors.Is(err, assistantengine.ErrNoActiveTurn), errors.Is(err, assistantengine.ErrTurnWaitingInput):
 		writeStatus(w, http.StatusConflict, "Conflict", err.Error())
 	case errors.Is(err, assistantstore.ErrNotFound):
 		writeStatus(w, http.StatusNotFound, "NotFound", err.Error())

@@ -526,3 +526,237 @@ func TestUnderTheEnginePlainTextNoDuplicationOnCompleteAndPark(t *testing.T) {
 		}
 	})
 }
+
+func waitParked(t *testing.T, e *engine.Engine, st store.Store, turn assistant.Turn) {
+	t.Helper()
+	if got := wait(t, e, turn); got.Status != assistant.TurnWaiting {
+		t.Fatalf("turn = %s: %s", got.Status, got.Error)
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		got, err := st.GetTurn(context.Background(), turn.Cluster, turn.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got.Status == assistant.TurnWaiting && got.LeaseOwner == "" {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("turn %s never released lease: %+v", turn.ID, got)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}
+
+func startAfterPark(ctx context.Context, e *engine.Engine, sessID string, req engine.TurnRequest) (assistant.Turn, error) {
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		turn, err := e.StartTurn(ctx, scope, assistant.Viewer{User: "alice"}, sessID, req)
+		if !errors.Is(err, store.ErrTurnActive) || time.Now().After(deadline) {
+			return turn, err
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}
+
+func TestStartTurnSupersedesParkedHarnessQuestion(t *testing.T) {
+	f := &fakeRunner{}
+	f.onStart = func(req runner.StartRequest) (runner.Receipt, []runner.Event) {
+		if req.AttemptEpoch == 1 {
+			return runner.Receipt{
+					AttemptEpoch: 1, Phase: runner.PhaseNeedsInput, SessionID: "sess-1",
+					Clarification: &runner.Clarification{ID: "q-1", Text: "Which suite?"},
+				}, []runner.Event{
+					event(1, runner.EventNeedsInput, "question", ""),
+				}
+		}
+		return runner.Receipt{
+				AttemptEpoch: req.AttemptEpoch, Phase: runner.PhaseCompleted, SessionID: req.SessionID,
+			}, []runner.Event{
+				event(1, runner.EventProgress, "", `{"type":"result","result":"ran unit+int"}`),
+				event(2, runner.EventCompleted, "", ""),
+			}
+	}
+	e, st := newEngine(t, f)
+	ctx := context.Background()
+	alice := assistant.Viewer{User: "alice"}
+	sess, err := e.CreateSession(ctx, scope, alice, engine.SessionSpec{Runtime: Name})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t1, err := e.StartTurn(ctx, scope, alice, sess.ID, engine.TurnRequest{Content: "fix test", ClientRequestID: "req-1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitParked(t, e, st, t1)
+
+	t2, err := startAfterPark(ctx, e, sess.ID, engine.TurnRequest{Content: "run unit+int", ClientRequestID: "req-2"})
+	if err != nil {
+		t.Fatalf("superseding StartTurn failed: %v", err)
+	}
+	done2 := wait(t, e, t2)
+	if done2.Status != assistant.TurnCompleted || !strings.Contains(string(done2.Result), "ran unit+int") {
+		t.Fatalf("t2 = %+v", done2)
+	}
+	got1, err := st.GetTurn(ctx, scope.Cluster, t1.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got1.Status != assistant.TurnCompleted || !strings.Contains(string(got1.Result), `"superseded":true`) {
+		t.Fatalf("t1 = %+v, want completed with superseded:true", got1)
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if len(f.cancels) != 1 || f.cancels[0].AttemptEpoch != 1 {
+		t.Fatalf("cancels = %+v, want 1 cancel for epoch 1", f.cancels)
+	}
+	if len(f.starts) != 2 || f.starts[1].AttemptEpoch != 2 || f.starts[1].SessionID != "sess-1" {
+		t.Fatalf("starts = %+v, want second start at epoch 2 continuing sess-1", f.starts)
+	}
+}
+
+func TestStartTurnSupersedeHarnessCancelFailsClosed(t *testing.T) {
+	f := &fakeRunner{
+		receipt: runner.Receipt{
+			AttemptEpoch: 1, Phase: runner.PhaseNeedsInput, SessionID: "sess-1",
+			Clarification: &runner.Clarification{ID: "q-1", Text: "Which suite?"},
+		},
+		events: []runner.Event{
+			event(1, runner.EventNeedsInput, "question", ""),
+		},
+		cancelErr: errors.New("edge offline"),
+	}
+	e, st := newEngine(t, f)
+	ctx := context.Background()
+	alice := assistant.Viewer{User: "alice"}
+	sess, err := e.CreateSession(ctx, scope, alice, engine.SessionSpec{Runtime: Name})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t1, err := e.StartTurn(ctx, scope, alice, sess.ID, engine.TurnRequest{Content: "fix test", ClientRequestID: "req-1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitParked(t, e, st, t1)
+
+	if _, err := startAfterPark(ctx, e, sess.ID, engine.TurnRequest{Content: "reply", ClientRequestID: "req-2"}); err == nil {
+		t.Fatal("expected StartTurn to fail when edge CancelParked fails")
+	} else if !errors.Is(err, engine.ErrCancelParked) {
+		t.Fatalf("expected errors.Is(err, engine.ErrCancelParked), got: %v", err)
+	}
+	// Turn 1 remains TurnWaiting with lease released and request still pending.
+	got1, err := st.GetTurn(ctx, scope.Cluster, t1.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got1.Status != assistant.TurnWaiting || got1.LeaseOwner != "" {
+		t.Fatalf("t1 = %+v, want TurnWaiting with released lease", got1)
+	}
+	pending, err := e.Requests(ctx, scope, alice, sess.ID, assistant.RequestPending)
+	if err != nil || len(pending) != 1 {
+		t.Fatalf("pending = %+v (err=%v), want 1 still pending", pending, err)
+	}
+}
+
+func TestRespondAndStartTurnRaceDuringHarnessCancelParked(t *testing.T) {
+	cancelEntered := make(chan struct{})
+	releaseCancel := make(chan struct{})
+	f := &fakeRunner{}
+	f.onStart = func(req runner.StartRequest) (runner.Receipt, []runner.Event) {
+		if req.AttemptEpoch == 1 {
+			return runner.Receipt{
+					AttemptEpoch: 1, Phase: runner.PhaseNeedsInput, SessionID: "sess-1",
+					Clarification: &runner.Clarification{ID: "q-1", Text: "Which suite?"},
+				}, []runner.Event{
+					event(1, runner.EventNeedsInput, "question", ""),
+				}
+		}
+		return runner.Receipt{
+				AttemptEpoch: req.AttemptEpoch, Phase: runner.PhaseCompleted, SessionID: req.SessionID,
+			}, []runner.Event{
+				event(1, runner.EventProgress, "", `{"type":"result","result":"superseded-done"}`),
+				event(2, runner.EventCompleted, "", ""),
+			}
+	}
+	f.onCancel = func(_ context.Context, _ runner.CancelRequest) (runner.Receipt, error) {
+		close(cancelEntered)
+		<-releaseCancel
+		f.mu.Lock()
+		f.receipt.Phase, f.phases = runner.PhaseCancelled, nil
+		cur := f.current()
+		f.mu.Unlock()
+		return cur, nil
+	}
+
+	e, st := newEngine(t, f)
+	ctx := context.Background()
+	alice := assistant.Viewer{User: "alice"}
+	sess, err := e.CreateSession(ctx, scope, alice, engine.SessionSpec{Runtime: Name})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t1, err := e.StartTurn(ctx, scope, alice, sess.ID, engine.TurnRequest{Content: "fix test", ClientRequestID: "req-1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitParked(t, e, st, t1)
+	pending, err := e.Requests(ctx, scope, alice, sess.ID, assistant.RequestPending)
+	if err != nil || len(pending) != 1 {
+		t.Fatalf("pending = %+v (err=%v)", pending, err)
+	}
+
+	startDone := make(chan struct{})
+	var t2 assistant.Turn
+	var startErr error
+	go func() {
+		defer close(startDone)
+		t2, startErr = startAfterPark(ctx, e, sess.ID, engine.TurnRequest{Content: "run all", ClientRequestID: "req-2"})
+	}()
+
+	select {
+	case <-cancelEntered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("CancelParked was not entered")
+	}
+
+	respondDone := make(chan error, 1)
+	go func() {
+		_, rerr := e.Respond(ctx, scope, alice, sess.ID, pending[0].ID, engine.Response{Answer: "unit"})
+		respondDone <- rerr
+	}()
+
+	// Give Respond a chance to contend on the lease while CancelParked is blocked.
+	select {
+	case rerr := <-respondDone:
+		close(releaseCancel)
+		t.Fatalf("Respond returned early while CancelParked held the lease: %v", rerr)
+	case <-time.After(60 * time.Millisecond):
+	}
+
+	close(releaseCancel)
+	<-startDone
+	if startErr != nil {
+		t.Fatalf("superseding StartTurn failed: %v", startErr)
+	}
+	if rerr := <-respondDone; !errors.Is(rerr, store.ErrAlreadyResolved) {
+		t.Fatalf("Respond err = %v, want store.ErrAlreadyResolved", rerr)
+	}
+	if got := wait(t, e, t2); got.Status != assistant.TurnCompleted {
+		t.Fatalf("t2 = %+v", got)
+	}
+	got1, err := st.GetTurn(ctx, scope.Cluster, t1.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got1.Status != assistant.TurnCompleted || !strings.Contains(string(got1.Result), `"superseded":true`) {
+		t.Fatalf("t1 = %+v, want completed with superseded:true", got1)
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if len(f.resumes) != 0 {
+		t.Fatalf("expected 0 resumes for cancelled Turn 1, got %+v", f.resumes)
+	}
+	if len(f.starts) != 2 || f.starts[1].AttemptEpoch != 2 {
+		t.Fatalf("expected Turn 2 at epoch 2, got starts=%+v", f.starts)
+	}
+}

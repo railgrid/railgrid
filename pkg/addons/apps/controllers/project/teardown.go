@@ -46,11 +46,6 @@ import (
 	appsworkspace "github.com/railgrid/railgrid/pkg/addons/apps/workspace"
 )
 
-// finalize runs the teardown of a deleted Project and releases its finalizer.
-func (r *Reconciler) finalize(ctx context.Context, c client.Client, scope appsworkspace.Scope, p *appsv1alpha1.Project) error {
-	return r.finalizeWithReader(ctx, c, r.APIReader, scope, p)
-}
-
 func (r *Reconciler) finalizeWithReader(ctx context.Context, c client.Client, apiReader client.Reader, scope appsworkspace.Scope, p *appsv1alpha1.Project) error {
 	if !controllerutil.ContainsFinalizer(p, appsv1alpha1.ProjectFinalizer) {
 		return nil

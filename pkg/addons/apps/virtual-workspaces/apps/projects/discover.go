@@ -602,10 +602,7 @@ func isDiscoveryManifestPath(filePath string) bool {
 		"Dockerfile":
 		return true
 	}
-	if strings.HasPrefix(base, "Dockerfile.") {
-		return true
-	}
-	return false
+	return strings.HasPrefix(base, "Dockerfile.")
 }
 
 func isRootWorkspaceFile(filePath string) bool {

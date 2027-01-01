@@ -17,6 +17,7 @@ limitations under the License.
 package verbcall
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"io"
@@ -25,6 +26,7 @@ import (
 	"net/url"
 	"strings"
 	"testing"
+	"time"
 
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/rest"
@@ -128,5 +130,161 @@ func TestCallDoesNotEchoTheAnswer(t *testing.T) {
 	err := Call(t.Context(), &rest.Config{Host: server.URL}, instances, "web", "log", nil, nil)
 	if err == nil || strings.Contains(err.Error(), "secret-token") {
 		t.Fatalf("got %v, want an error that does not carry the body", err)
+	}
+	var statusErr *HTTPStatusError
+	if !errors.As(err, &statusErr) || statusErr.Status != http.StatusBadGateway || statusErr.Verb != "log" || !statusErr.NonEnvelope {
+		t.Fatalf("got %T (%v), want *HTTPStatusError{Verb:log, Status:502, NonEnvelope:true}", err, err)
+	}
+}
+
+func TestCallNon2xxEnvelopeWithoutErrorReturnsHTTPStatusError(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusUnauthorized)
+		_, _ = w.Write([]byte(`{"kind":"Status","code":401}`))
+	}))
+	defer server.Close()
+
+	err := Call(t.Context(), &rest.Config{Host: server.URL}, instances, "web", "mint", nil, nil)
+	var statusErr *HTTPStatusError
+	if !errors.As(err, &statusErr) || statusErr.Status != http.StatusUnauthorized || statusErr.Verb != "mint" || statusErr.NonEnvelope {
+		t.Fatalf("got %T (%v), want *HTTPStatusError{Verb:mint, Status:401, NonEnvelope:false}", err, err)
+	}
+	if statusErr.Error() != "mint: HTTP 401" {
+		t.Fatalf("unexpected error string %q", statusErr.Error())
+	}
+}
+
+func TestAddressRejectsInvalidNamesAndVerbs(t *testing.T) {
+	cfg := &rest.Config{Host: "http://example.invalid"}
+	for _, badName := range []string{"", ".", "..", "a/b", `a\b`, "a?x=1", "a#frag", "a\nb", "a\x00b"} {
+		if _, _, err := address(cfg, instances, badName, "log"); err == nil {
+			t.Errorf("address accepted bad name %q", badName)
+		}
+	}
+	for _, badVerb := range []string{"", "/", "/log", "log/", "a//b", ".", "..", "../secret", "a/../b", "log me", "log\t", "log?x=1", "log#f", `a\b`, "a\x00b"} {
+		if _, _, err := address(cfg, instances, "web", badVerb); err == nil {
+			t.Errorf("address accepted bad verb %q", badVerb)
+		}
+	}
+	// Multi-segment verbs used by infrastructure (e.g. workspace/list) remain valid.
+	if _, endpoint, err := address(cfg, instances, "web", "workspace/list"); err != nil {
+		t.Errorf("address rejected workspace/list: %v", err)
+	} else if !strings.HasSuffix(endpoint, "/instances/web/workspace/list") {
+		t.Errorf("unexpected endpoint %q", endpoint)
+	}
+}
+
+func TestCallWithOptionsTimeout(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case <-time.After(250 * time.Millisecond):
+			_, _ = w.Write([]byte(`{"result":{"ok":true}}`))
+		case <-r.Context().Done():
+		}
+	}))
+	defer server.Close()
+
+	cfg := &rest.Config{Host: server.URL}
+	err := CallWithOptions(t.Context(), cfg, instances, "web", "slow", map[string]any{}, nil, WithTimeout(40*time.Millisecond))
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("got %v, want context.DeadlineExceeded", err)
+	}
+
+	// Non-positive timeout relies solely on ctx deadline.
+	ctx, cancel := context.WithTimeout(t.Context(), 40*time.Millisecond)
+	defer cancel()
+	err = CallWithOptions(ctx, cfg, instances, "web", "slow", map[string]any{}, nil, WithTimeout(0))
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("WithTimeout(0) got %v, want caller context deadline", err)
+	}
+
+	ctxLong, cancelLong := context.WithTimeout(t.Context(), time.Second)
+	defer cancelLong()
+	var out struct {
+		OK bool `json:"ok"`
+	}
+	if err := CallWithOptions(ctxLong, cfg, instances, "web", "slow", map[string]any{}, &out, WithTimeout(-1*time.Second)); err != nil {
+		t.Fatalf("WithTimeout(-1s) failed: %v", err)
+	}
+	if !out.OK {
+		t.Fatalf("expected ok=true, got %+v", out)
+	}
+}
+
+func TestCallWithOptionsMaxResponseBytes(t *testing.T) {
+	large := strings.Repeat("a", MaxResponseBytes+128)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/apis/infrastructure.railgrid.ai/v1alpha1/instances/web/small":
+			_, _ = w.Write([]byte(`{"result":{"data":"0123456789abcdef"}}`))
+		default:
+			_, _ = w.Write([]byte(`{"result":{"data":"` + large + `"}}`))
+		}
+	}))
+	defer server.Close()
+
+	cfg := &rest.Config{Host: server.URL}
+
+	// Smaller cap rejects.
+	if err := CallWithOptions(t.Context(), cfg, instances, "web", "small", nil, nil, WithMaxResponseBytes(16)); err == nil || !strings.Contains(err.Error(), "exceeds 16 bytes") {
+		t.Fatalf("got %v, want exceeds 16 bytes error", err)
+	}
+
+	// Default 1 MiB cap rejects oversized response.
+	if err := CallWithOptions(t.Context(), cfg, instances, "web", "big", nil, nil); err == nil || !strings.Contains(err.Error(), "exceeds") {
+		t.Fatalf("got %v, want exceeds default cap error", err)
+	}
+
+	// Non-positive cap falls back to default MaxResponseBytes.
+	if err := CallWithOptions(t.Context(), cfg, instances, "web", "big", nil, nil, WithMaxResponseBytes(0)); err == nil || !strings.Contains(err.Error(), "exceeds") {
+		t.Fatalf("got %v, want exceeds default cap error", err)
+	}
+
+	// Higher cap succeeds.
+	var out struct {
+		Data string `json:"data"`
+	}
+	if err := CallWithOptions(t.Context(), cfg, instances, "web", "big", nil, &out, WithMaxResponseBytes(int64(len(large)+1024))); err != nil {
+		t.Fatalf("big call failed: %v", err)
+	}
+	if len(out.Data) != len(large) {
+		t.Fatalf("got len %d, want %d", len(out.Data), len(large))
+	}
+}
+
+func TestCallWithOptionsHeader(t *testing.T) {
+	var gotAuth, gotIdem, gotCustom, gotContentType string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotAuth = r.Header.Get("Authorization")
+		gotIdem = r.Header.Get("Idempotency-Key")
+		gotCustom = r.Header.Get("X-Trace-Id")
+		gotContentType = r.Header.Get("Content-Type")
+		_, _ = w.Write([]byte(`{"result":{}}`))
+	}))
+	defer server.Close()
+
+	cfg := &rest.Config{Host: server.URL, BearerToken: "config-token"}
+	err := CallWithOptions(
+		t.Context(), cfg, instances, "web", "act", map[string]any{}, nil,
+		WithHeader("Authorization", "Bearer spoofed"),
+		WithHeader("authorization", "Bearer spoofed-lower"),
+		WithHeader("Idempotency-Key", "req-123"),
+		WithHeader("x-trace-id", "trace-abc"),
+		WithHeader("", "ignored"),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gotAuth != "Bearer config-token" {
+		t.Errorf("Authorization = %q, want config bearer", gotAuth)
+	}
+	if gotIdem != "req-123" {
+		t.Errorf("Idempotency-Key = %q, want req-123", gotIdem)
+	}
+	if gotCustom != "trace-abc" {
+		t.Errorf("X-Trace-Id = %q, want trace-abc", gotCustom)
+	}
+	if gotContentType != "application/json" {
+		t.Errorf("Content-Type = %q, want application/json", gotContentType)
 	}
 }

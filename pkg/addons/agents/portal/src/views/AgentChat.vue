@@ -2538,7 +2538,7 @@ const composerCommands = computed<AgentKitSlashCommand[]>(() => {
 })
 async function handleComposerInvokeCommand(detail: { id: string; argument: string }): Promise<boolean> {
   if (detail.id === 'plan' && !props.sideQuestion && (!harnessBacked.value || acpPlanBinding.value)) {
-    if (composerHasActiveRun.value) {
+    if (composerSteerMode.value || (harnessBacked.value && composerHasActiveRun.value)) {
       toast('info', 'Wait for the current turn to finish before changing plan mode.')
       return false
     }
@@ -2605,14 +2605,26 @@ watch([() => props.name, skillCatalogAgent, skillCatalog, skillsAvailable, conte
 
 const sessionInputReady = computed(() => !sessionID.value || (messagesHasSnapshot.value && !selectingSessionID.value && chat.value?.sessionID === sessionID.value))
 const composerHasActiveRun = computed(() => !!turn.value)
+const waitingOnQuestion = computed(() => isWaitingOnQuestion(turn.value?.status, activeRequestKind.value))
+const waitingOnInteractiveQuestion = computed(() => waitingOnQuestion.value && !turn.value?.trigger)
+const waitingOnRunQuestion = computed(() => waitingOnQuestion.value && Boolean(turn.value?.trigger))
+const waitingOnApproval = computed(() => turn.value?.status === 'waiting' && activeRequestKind.value === 'approval')
+// Interactive waiting questions start a new superseding turn rather than steering.
+const composerSteerMode = computed(() => composerHasActiveRun.value && !waitingOnInteractiveQuestion.value)
 const composerStopping = computed(() => stopping.value || !!turn.value?.cancelRequested)
 const primaryActionState = computed<AIPrimaryActionState>(() => {
   if (!composerHasActiveRun.value) return 'send'
   return composerStopping.value ? 'stopping' : 'stop'
 })
-const composerHelp = computed(() => composerHasActiveRun.value
-  ? (steerUnsupported.value ? 'Stop the current turn or wait for it to finish.' : 'Send to steer the agent while it works.')
-  : 'Enter to send · Shift+Enter for a new line')
+const composerHelp = computed(() => {
+  if (waitingOnInteractiveQuestion.value) return 'Enter to send · replaces the open question above'
+  if (waitingOnRunQuestion.value) return 'Enter to send · answers the question and resumes this run'
+  if (waitingOnApproval.value) return 'Approve or deny above first — messages sent here apply once resumed.'
+  if (composerHasActiveRun.value) {
+    return effectiveSteerUnsupported.value ? 'Stop the current turn or wait for it to finish.' : 'Send to steer the agent while it works.'
+  }
+  return 'Enter to send · Shift+Enter for a new line'
+})
 const draftAttachments = computed(() => draftReceipts(contentParts.value))
 const draftSkills = computed(() => draftSkillIDs(contentParts.value))
 const draftCommands = computed(() => draftCommandIDs(contentParts.value))
@@ -2634,7 +2646,7 @@ const composerHasContent = computed(() =>
   || draftSkills.value.length > 0
   || draftCommands.value.length > 0
   || draftQuotes.value.length > 0
-  || (!composerHasActiveRun.value && pendingAnnotations.value.drafts.length > 0),
+  || (!composerSteerMode.value && pendingAnnotations.value.drafts.length > 0),
 )
 const harnessProviderType = computed(() => {
   if (!harnessBacked.value) return ''
@@ -2649,12 +2661,19 @@ const steerSupported = computed(() => {
 })
 // Unsupported harness turns (unknown provider or missing steer capability) cannot be steered mid-turn.
 const steerUnsupported = computed(() => composerHasActiveRun.value && !steerSupported.value)
+const effectiveSteerUnsupported = computed(() => steerUnsupported.value && composerSteerMode.value && !waitingOnRunQuestion.value)
 const placeholder = computed(() => !agentReady.value
   ? readiness.value.state === 'blocked'
     ? (showBlockedCard.value ? 'Composer unlocks once resolved…' : `${agent.value?.spec.displayName?.trim() || props.name} cannot answer yet`)
     : `${agent.value?.spec.displayName?.trim() || props.name} is getting ready…`
+  : waitingOnInteractiveQuestion.value
+  ? `Reply to ${props.name} or answer above…`
+  : waitingOnRunQuestion.value
+  ? 'Answer above or reply here to resume this run…'
+  : waitingOnApproval.value
+  ? `Message ${props.name} after approval…`
   : composerHasActiveRun.value
-  ? (steerUnsupported.value ? `${props.name} is working…` : `Steer ${props.name}…`)
+  ? (effectiveSteerUnsupported.value ? `${props.name} is working…` : `Steer ${props.name}…`)
   : props.sideQuestion
   ? 'Ask a side question…'
   : props.compact ? `Ask ${props.name}…` : `Message ${props.name}…`)
@@ -2665,7 +2684,7 @@ function focusComposer(atEnd = false): void {
 
 function handleQuoteSelection(quoteText: string): void {
   const clean = Array.from(quoteText.trim()).slice(0, MAX_AGENTKIT_QUOTE_CHARS).join('').trim()
-  if (!clean || !sessionInputReady.value || !agentReady.value || sending.value || steerUnsupported.value) return
+  if (!clean || !sessionInputReady.value || !agentReady.value || sending.value || effectiveSteerUnsupported.value) return
   if (composer.value) {
     composer.value.insertQuote(clean)
     return
@@ -2790,7 +2809,7 @@ async function submitMessage(handoff?: PendingHandoff, options?: { directText?: 
   const content = rawContent || (hasAnnotations ? ANNOTATION_FALLBACK_PROMPT : '')
   if (hasPlanCommandChip) {
     if (sending.value || (!isDirect && attachmentsPending.value) || !sessionInputReady.value || !agentReady.value) return false
-    if (composerHasActiveRun.value) {
+    if (composerSteerMode.value || (harnessBacked.value && composerHasActiveRun.value)) {
       toast('info', 'Wait for the current turn to finish before changing plan mode.')
       return false
     }
@@ -2860,19 +2879,25 @@ async function submitMessage(handoff?: PendingHandoff, options?: { directText?: 
       return true
     }
   }
-  if (composerHasActiveRun.value) {
+  if (composerSteerMode.value) {
     if (isDirect) return false
     if (hasAnnotations) {
-      toast('info', 'Comments are sent with a new message. Wait for the agent to finish, or stop it, then send.')
+      toast('info', waitingOnRunQuestion.value
+        ? 'Comments cannot be included when answering a run question. Send text only, or answer above.'
+        : 'Comments are sent with a new message. Wait for the agent to finish, or stop it, then send.')
       return false
     }
-    // A steer is text only: files and pinned skills wait for the next message.
+    // A steer or run-question reply is text only: files and pinned skills wait for the next message.
     if (files.length) {
-      toast('info', 'Files are sent with a new message. Wait for the agent to finish, or stop it, then send.')
+      toast('info', waitingOnRunQuestion.value
+        ? 'Files cannot be attached when answering a run question. Send text only, or answer above.'
+        : 'Files are sent with a new message. Wait for the agent to finish, or stop it, then send.')
       return false
     }
     if (skills.length) {
-      toast('info', 'Skills cannot be added while steering an active turn. Wait for the agent to finish, or stop it, then send.')
+      toast('info', waitingOnRunQuestion.value
+        ? 'Skills cannot be added when answering a run question. Send text only, or answer above.'
+        : 'Skills cannot be added while steering an active turn. Wait for the agent to finish, or stop it, then send.')
       return false
     }
     const hasHarnessCommandChip = promptParts.some(
@@ -2887,10 +2912,42 @@ async function submitMessage(handoff?: PendingHandoff, options?: { directText?: 
       ),
     )
     if (hasHarnessCommandChip || hasTypedHarnessCommand) {
-      toast('info', 'Commands cannot be run while steering an active turn. Wait for the agent to finish, or stop it, then send.')
+      toast('info', waitingOnRunQuestion.value
+        ? 'Commands cannot be run when answering a run question. Send text only, or answer above.'
+        : 'Commands cannot be run while steering an active turn. Wait for the agent to finish, or stop it, then send.')
       return false
     }
-    if (steerUnsupported.value) return false
+    if (waitingOnRunQuestion.value && dockedQuestion.value) {
+      const authority = captureAuthority()
+      const name = props.name
+      const session = sessionID.value
+      const draftAtSend = currentDraftKey.value
+      const prevDraft = draft.value
+      const prevParts = contentParts.value
+      draft.value = ''
+      contentParts.value = []
+      const ok = await resolveApproval(dockedQuestion.value.inboxID, 'answer', content)
+      if (ok) {
+        if (currentDraftKey.value !== draftAtSend || (!draft.value && !contentParts.value.length)) {
+          writeChatDraft(draftAtSend, { content: '', contentParts: [] })
+        }
+        return true
+      }
+      if (
+        authorityIsCurrent(authority)
+        && props.name === name
+        && sessionID.value === session
+        && currentDraftKey.value === draftAtSend
+        && !draft.value
+        && !contentParts.value.length
+      ) {
+        draft.value = prevDraft
+        contentParts.value = prevParts
+        writeChatDraft(draftAtSend, { content: prevDraft, contentParts: prevParts })
+      }
+      return false
+    }
+    if (effectiveSteerUnsupported.value) return false
     await steer(content)
     return true
   }
@@ -3087,6 +3144,7 @@ async function submitMessage(handoff?: PendingHandoff, options?: { directText?: 
           ...sessions.value[idx],
           activeTurnID: started.id,
           activeTurnStatus: started.status,
+          activeRequestKind: undefined,
         })
       }
     }
@@ -3168,7 +3226,7 @@ async function send(): Promise<void> {
 }
 
 async function steer(content: string): Promise<void> {
-  if (steerUnsupported.value) return
+  if (effectiveSteerUnsupported.value) return
   typingController.clearNow()
   const authority = captureAuthority()
   const name = props.name
@@ -3178,6 +3236,7 @@ async function steer(content: string): Promise<void> {
   const prevDraft = draft.value
   const prevParts = contentParts.value
   let fallbackMode: 'none' | 'draft' | 'direct' = 'none'
+  let respondFallback: { requestID: string; answer: string } | null = null
   sendingDraftKey = draftAtSend
   sending.value = true
   draft.value = ''
@@ -3196,12 +3255,14 @@ async function steer(content: string): Promise<void> {
     scrollToBottom()
   } catch (error) {
     if (!authorityIsCurrent(authority) || props.name !== name || sessionID.value !== session) return
-    if (error instanceof ApiError && error.code === 'no_active_turn') {
+    if (error instanceof ApiError && (error.code === 'no_active_turn' || error.code === 'turn_waiting_input')) {
+      const waitingInputRace = error.code === 'turn_waiting_input'
       if (sentTurnID && chat.value && typeof authority.api.turnStatus === 'function') {
         try {
           const status = await authority.api.turnStatus(name, { sessionID: session, turnID: sentTurnID })
-          if (authorityIsCurrent(authority) && props.name === name && sessionID.value === session && chat.value && status?.turn) {
-            applyTurn(chat.value, status.turn)
+          if (authorityIsCurrent(authority) && props.name === name && sessionID.value === session && chat.value) {
+            if (status?.turn) applyTurn(chat.value, status.turn)
+            if (status?.requests?.length) applyRequests(chat.value, status.requests)
             chatVersion.value++
           }
         } catch {
@@ -3209,7 +3270,16 @@ async function steer(content: string): Promise<void> {
         }
       }
       if (!authorityIsCurrent(authority) || props.name !== name || sessionID.value !== session) return
-      if (!turn.value) {
+      if (waitingInputRace && waitingOnRunQuestion.value) {
+        const pendingReq = chat.value
+          ? pendingRequests(chat.value).find(req => req.kind === 'input' && req.turnID === turn.value?.id)
+          : undefined
+        if (pendingReq?.id) {
+          respondFallback = { requestID: pendingReq.id, answer: content }
+          return
+        }
+      }
+      if (!turn.value || (waitingInputRace && waitingOnInteractiveQuestion.value)) {
         if (
           !draft.value
           && !contentParts.value.length
@@ -3229,7 +3299,9 @@ async function steer(content: string): Promise<void> {
         draft.value = prevDraft
         contentParts.value = prevParts
       }
-      toast('info', 'That turn already finished. Send again to continue.')
+      toast('info', waitingInputRace
+        ? 'The agent is waiting for your answer above.'
+        : 'That turn already finished. Send again to continue.')
       return
     }
     if (!draft.value && !contentParts.value.length) {
@@ -3244,8 +3316,32 @@ async function steer(content: string): Promise<void> {
   } finally {
     sendingDraftKey = ''
     sending.value = false
-    if (fallbackMode !== 'none') {
-      if (authorityIsCurrent(authority) && props.name === name && sessionID.value === session && !turn.value) {
+    if (respondFallback) {
+      if (authorityIsCurrent(authority) && props.name === name && sessionID.value === session) {
+        const target = respondFallback
+        void resolveApproval(target.requestID, 'answer', target.answer).then((ok) => {
+          if (ok) {
+            if (currentDraftKey.value !== draftAtSend || (!draft.value && !contentParts.value.length)) {
+              writeChatDraft(draftAtSend, { content: '', contentParts: [] })
+            }
+            return
+          }
+          if (
+            authorityIsCurrent(authority)
+            && props.name === name
+            && sessionID.value === session
+            && currentDraftKey.value === draftAtSend
+            && !draft.value
+            && !contentParts.value.length
+          ) {
+            draft.value = prevDraft
+            contentParts.value = prevParts
+            writeChatDraft(draftAtSend, { content: prevDraft, contentParts: prevParts })
+          }
+        })
+      }
+    } else if (fallbackMode !== 'none') {
+      if (authorityIsCurrent(authority) && props.name === name && sessionID.value === session && (!turn.value || waitingOnInteractiveQuestion.value)) {
         if (fallbackMode === 'draft') {
           void submitMessage()
         } else {
@@ -3282,9 +3378,10 @@ async function stopActiveRun(): Promise<void> {
 // ---- approvals and questions -------------------------------------------------------
 
 const dockedInterrupt = computed(() => {
+  const activeTurnID = turn.value?.id
   for (let i = messages.value.length - 1; i >= 0; i--) {
     const pending = messages.value[i].approval
-    if (pending && !pending.resolved) return pending
+    if (pending && !pending.resolved && (!activeTurnID || pending.turnID === activeTurnID)) return pending
   }
   return undefined
 })
@@ -3325,9 +3422,9 @@ function handleMobileBlockedFix(): void {
   openConfig()
 }
 
-async function resolveApproval(inboxID: string, decision: 'approve' | 'deny' | 'answer', response?: QuestionReply, optionID?: string): Promise<void> {
+async function resolveApproval(inboxID: string, decision: 'approve' | 'deny' | 'answer', response?: QuestionReply, optionID?: string): Promise<boolean> {
   const sid = chat.value?.sessionID
-  if (approvalBusy.value[inboxID] || !sid || sid !== sessionID.value || selectingSessionID.value) return
+  if (approvalBusy.value[inboxID] || !sid || sid !== sessionID.value || selectingSessionID.value) return false
   const authority = captureAuthority()
   approvalBusy.value = { ...approvalBusy.value, [inboxID]: optionID || decision }
   try {
@@ -3336,16 +3433,18 @@ async function resolveApproval(inboxID: string, decision: 'approve' | 'deny' | '
       : { sessionID: sid, requestID: inboxID, approved: decision === 'approve', ...(optionID ? { optionID } : {}) }
     const request = await authority.api.respond(props.name, input)
     trackAddon(authority.api.ctx, 'approval_resolved', { decision, surface: props.compact ? 'overlay' : 'chat' })
-    if (!authorityIsCurrent(authority) || sessionID.value !== sid) return
+    if (!authorityIsCurrent(authority) || sessionID.value !== sid) return true
     if (chat.value?.sessionID === sid && request) {
       applyRequests(chat.value, [request])
       chatVersion.value++
     }
+    return true
   } catch (error) {
-    if (!authorityIsCurrent(authority)) return
+    if (!authorityIsCurrent(authority)) return false
     toast('error', error instanceof ApiError && error.code === 'already_resolved'
       ? 'This request was already answered.'
       : inboxResolutionFailureMessage(decision, (error as { status?: number }).status))
+    return false
   } finally {
     const next = { ...approvalBusy.value }
     delete next[inboxID]
@@ -4263,7 +4362,7 @@ function appendDraftQuotes(rawQuotes: readonly AgentKitQuoteInput[], text?: stri
     return
   }
 
-  const composerReady = Boolean(composer.value && sessionInputReady.value && agentReady.value && !sending.value && !steerUnsupported.value)
+  const composerReady = Boolean(composer.value && sessionInputReady.value && agentReady.value && !sending.value && !effectiveSteerUnsupported.value)
   if (composerReady && composer.value && !text?.trim()) {
     let insertedAny = false
     for (const quote of sanitized) {
@@ -4777,7 +4876,7 @@ onBeforeUnmount(() => {
               </AITranscript>
               <AITextSelectionMenu
                 :container="log"
-                :can-quote="sessionInputReady && agentReady && !sending && !steerUnsupported"
+                :can-quote="sessionInputReady && agentReady && !sending && !effectiveSteerUnsupported"
                 :can-side-question="Boolean(allowBtw && !sideQuestion && sessionID)"
                 @quote="handleQuoteSelection"
                 @side-question="handleSideQuestionSelection"
@@ -4963,7 +5062,7 @@ onBeforeUnmount(() => {
                 <a v-if="readiness.fix === 'models'" class="k-btn k-btn--text k-btn--sm" :href="modelsHref" @click="openAI('models', $event)">{{ readiness.fixLabel }}</a>
                 <button v-else-if="readiness.fix === 'config'" type="button" class="k-btn k-btn--text k-btn--sm" @click="openConfig">{{ readiness.fixLabel }}</button>
               </p>
-              <p v-if="steerUnsupported" class="agents-composer-warning" role="status">
+              <p v-if="effectiveSteerUnsupported" class="agents-composer-warning" role="status">
                 <TriangleAlert :size="14" :stroke-width="1.75" aria-hidden="true" />
                 <span>This harness turn cannot be steered. Stop it, or wait for it to finish.</span>
               </p>
@@ -5026,10 +5125,10 @@ onBeforeUnmount(() => {
                     :commands="composerCommands"
                     :manage-skills-label="skillsAvailable && !compact ? 'Manage skills' : undefined"
                     :can-open-skill="true"
-                    :active-run="composerHasActiveRun"
+                    :active-run="composerSteerMode"
                     :submitting="sending && !handoffSending"
                     :placeholder="placeholder"
-                    :disabled="!sessionInputReady || !agentReady || steerUnsupported"
+                    :disabled="!sessionInputReady || !agentReady || effectiveSteerUnsupported"
                     @update:model-value="onComposerDraftUpdate"
                     @update:content-parts="contentParts = $event"
                     @update:attachments-pending="attachmentsPending = $event"
@@ -5080,8 +5179,8 @@ onBeforeUnmount(() => {
                         :selected-model-i-d="selectedModelID"
                         :harness-label="harnessBacked ? harnessDisplayLabel : ''"
                         :configure-label="!compact ? 'Configure agent' : ''"
-                        :selection-disabled="sending || composerHasActiveRun"
-                        :selection-disabled-reason="composerHasActiveRun ? 'Locked while turn is running' : sending ? 'Sending message…' : ''"
+                        :selection-disabled="sending || composerSteerMode"
+                        :selection-disabled-reason="composerSteerMode ? 'Locked while turn is running' : sending ? 'Sending message…' : ''"
                         :models-disabled="!sessionInputReady || !agentReady"
                         :saving="modelSaving"
                         :save-error="modelSaveError"
@@ -5116,9 +5215,9 @@ onBeforeUnmount(() => {
                     class="agents-composer-primary"
                     state="send"
                     type="submit"
-                    :aria-label="composerHasActiveRun ? 'Steer' : 'Send'"
-                    :title="composerHasActiveRun ? 'Send to the running turn' : 'Send'"
-                    :disabled="!sessionInputReady || !agentReady || !composerHasContent || attachmentsPending || sending || steerUnsupported"
+                    :aria-label="waitingOnInteractiveQuestion ? 'Send' : waitingOnRunQuestion ? 'Answer' : composerSteerMode ? 'Steer' : 'Send'"
+                    :title="waitingOnInteractiveQuestion ? 'Send (replaces open question)' : waitingOnRunQuestion ? 'Answer the question and resume run' : composerSteerMode ? 'Send to the running turn' : 'Send'"
+                    :disabled="!sessionInputReady || !agentReady || !composerHasContent || attachmentsPending || sending || effectiveSteerUnsupported"
                   />
                 </template>
                 <template v-if="showBlockedCard && composerHasContent" #footer>

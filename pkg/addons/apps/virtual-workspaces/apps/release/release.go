@@ -652,12 +652,8 @@ func (s *server) releases(w http.ResponseWriter, r *http.Request, call verbs.Cal
 	verbs.WriteResult(w, r, call, resp)
 }
 
-// projectReleases is read from the project's RepositoryCommits and the
-// Package mirror; nothing a caller sent takes part.
-func projectReleases(ctx context.Context, reader client.Reader, p *appsv1alpha1.Project) (ReleasesResponse, error) {
-	return projectReleasesWithHistory(ctx, reader, "", nil, p)
-}
-
+// projectReleasesWithHistory is read from the project's RepositoryCommits (or
+// local git history) and the Package mirror; nothing a caller sent takes part.
 func projectReleasesWithHistory(ctx context.Context, reader client.Reader, cluster string, history workspace.HistoryReader, p *appsv1alpha1.Project) (ReleasesResponse, error) {
 	resp := ReleasesResponse{Items: []Release{}}
 	repository := repositoryRef(p)

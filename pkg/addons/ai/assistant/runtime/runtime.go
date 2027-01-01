@@ -417,3 +417,10 @@ type Runtime interface {
 type RemoteCanceler interface {
 	NeedsRemoteCancel() bool
 }
+
+// ParkedCanceler is an optional interface implemented by a RemoteCanceler
+// runtime that can synchronously cancel a parked remote attempt (such as a
+// harness attempt in PhaseNeedsInput) before a superseding turn takes over.
+type ParkedCanceler interface {
+	CancelParked(ctx context.Context, turn Turn, state json.RawMessage, in Input) error
+}

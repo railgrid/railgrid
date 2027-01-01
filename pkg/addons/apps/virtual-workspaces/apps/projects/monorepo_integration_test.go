@@ -802,7 +802,7 @@ func TestProjectCommitsNoFallbackOnEmptyHistoryAndRetryableNTo1(t *testing.T) {
 		t.Fatal("expected N:1 create-only repo without legacy label/UID to be retryable")
 	}
 	repo.SetAnnotations(map[string]string{
-		bindings.RepositoryCreateOnlyAnnotation:   "true",
+		bindings.RepositoryCreateOnlyAnnotation: "true",
 		bindings.RepositoryProjectUIDAnnotation: "other-uid",
 	})
 	if repositoryCreationRetryable(p, repo) {

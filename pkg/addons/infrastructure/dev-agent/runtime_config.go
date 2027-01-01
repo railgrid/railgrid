@@ -329,10 +329,6 @@ func workspaceRootManifestEcosystems(root *os.Root) map[manifestEcosystem]bool {
 	return out
 }
 
-func isLockfileOrManifest(p string) bool {
-	return manifestEcosystemOf(p) != ecosystemUnknown
-}
-
 // matchGlob matches pattern against target (both slash-separated,
 // workspace-relative). It supports "**" spanning zero or more path segments
 // and treats bare directory paths (without glob metacharacters) as matching

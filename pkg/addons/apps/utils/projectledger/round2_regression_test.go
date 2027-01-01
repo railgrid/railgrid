@@ -32,10 +32,10 @@ import (
 )
 
 // P1 #4 & P1 #13:
-// - Reservation (new SourceMutationID) never leaks paths into sw.Status.UncommittedPaths.
-// - Mirroring never bumps sw.Status.SourceRevision past next.SourceRevision.
-// - Sibling SourceDeletions are mirrored onto SourceWorkspace.status.sourceDeletions
-//   and surfaced to sibling Read calls.
+//   - Reservation (new SourceMutationID) never leaks paths into sw.Status.UncommittedPaths.
+//   - Mirroring never bumps sw.Status.SourceRevision past next.SourceRevision.
+//   - Sibling SourceDeletions are mirrored onto SourceWorkspace.status.sourceDeletions
+//     and surfaced to sibling Read calls.
 func TestLedgerMirrorReservationIsolationNoPlusOneAndSharedDeletions(t *testing.T) {
 	scheme := runtime.NewScheme()
 	if err := appsv1alpha1.AddToScheme(scheme); err != nil {

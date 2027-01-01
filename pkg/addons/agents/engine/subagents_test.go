@@ -1516,3 +1516,70 @@ func TestSubagentChildrenIncludeHiddenSessions(t *testing.T) {
 		t.Fatalf("group update: %+v, %v; want the hidden child updated", res, err)
 	}
 }
+
+func TestSteerSubagentWhileWaitingOnInput(t *testing.T) {
+	ctx := context.Background()
+	adapter, st, own, coord, _ := testSubagentAdapter(t, []byte("k"))
+	scope := assistant.Scope{Cluster: "c1", OwnerKind: OwnerKind, Owner: coord.Name, OwnerUID: string(coord.UID)}
+	parent, err := st.CreateSession(ctx, assistant.Session{
+		ID: "s-parent", Scope: scope, CreatedBy: "alice", Visibility: assistant.VisibilityPrivate, Title: "Parent",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := own.PutDelegationGrant(ctx, "c1", "sa-orchestrator", coord.Name, parent.ID, "alice"); err != nil {
+		t.Fatal(err)
+	}
+	settings, _ := json.Marshal(map[string]any{
+		"kind": "subagent", "parentSessionId": parent.ID, "parentAgentRef": coord.Name, "owner": "alice",
+		"subagent": map[string]any{
+			"groupId": "g-1", "kindLabel": "Orchestrator", "addon": "orchestrator",
+			"role": "Implementer", "roleKind": "worker", "contextMode": "none",
+		},
+	})
+	subSess, err := st.CreateSession(ctx, assistant.Session{
+		ID: "s-sub", Scope: scope, CreatedBy: "alice", Visibility: assistant.VisibilityPrivate, Settings: settings, Title: "Subagent",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	turn, _, err := st.CreateTurn(ctx, assistant.Turn{
+		Cluster: "c1", SessionID: subSess.ID, ID: "t-wait", Actor: "alice", Status: assistant.TurnWaiting,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	turn.Status = assistant.TurnWaiting
+	turn.Checkpoint, err = json.Marshal(map[string]any{"scope": scope, "requestID": "req-q1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if turn, err = st.UpdateTurn(ctx, turn); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.CreateRequest(ctx, assistant.Request{
+		Scope: scope, ID: "req-q1", SessionID: subSess.ID, TurnID: turn.ID,
+		Kind: assistant.RequestInput, CallID: "call-1", Prompt: "Which branch?",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Direct interactive Steer without AllowWaitingInput is still rejected.
+	if _, err := adapter.Engine().Steer(ctx, scope, assistant.Viewer{User: "alice"}, subSess.ID, assistantengine.SteerRequest{
+		TurnID: turn.ID, Content: "use main",
+	}); !errors.Is(err, assistantengine.ErrTurnWaitingInput) {
+		t.Fatalf("expected ErrTurnWaitingInput for interactive Steer, got %v", err)
+	}
+
+	// Programmatic SteerSubagent queues the steer even while parked on RequestInput.
+	handled, item, err := adapter.SteerSubagent(ctx, SteerSubagentRequest{
+		Cluster: "c1", Agent: coord, SessionID: subSess.ID, TurnID: turn.ID,
+		ClientRequestID: "steer-1", Content: "use main", Caller: "sa-orchestrator",
+	})
+	if !handled || err != nil {
+		t.Fatalf("SteerSubagent handled=%v err=%v, want (true, nil)", handled, err)
+	}
+	if item.Type != assistant.ItemUserMessage || item.Content != "use main" {
+		t.Fatalf("unexpected steer item: %+v", item)
+	}
+}

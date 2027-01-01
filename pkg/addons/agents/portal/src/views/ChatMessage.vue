@@ -9,7 +9,7 @@
 // references listed under the message. v1's page context, inline MCP apps
 // and charts are gone: the v2 engine records none of them.
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { ChevronRight, FileText, Info, Lock, MapPin, Terminal } from 'lucide-vue-next'
+import { ChevronRight, CircleHelp, FileText, Info, Lock, MapPin, Terminal } from 'lucide-vue-next'
 import AIAttachmentReceipts from '@portal/agentkit/AIAttachmentReceipts.vue'
 import AITextAttachmentReader from '@portal/agentkit/AITextAttachmentReader.vue'
 import { attachmentDisplayLabel } from '@portal/agentkit/textAttachment'
@@ -1295,6 +1295,21 @@ onBeforeUnmount(() => {
       <div v-else-if="message.role === 'user' && userHasBubbleContent" class="agents-user-content">
         <div v-if="userInlineParts.length" class="agents-body"><template v-for="(part, index) in userInlineParts" :key="index"><span v-if="part.type === 'skill'" class="agents-inline-skill" :class="{ 'is-clickable': canOpenSkill }" :role="canOpenSkill ? 'button' : undefined" :aria-label="canOpenSkill ? `Skill ${resolveSkillLabel(part.skillID)} — open details` : `Skill ${resolveSkillLabel(part.skillID)}`" tabindex="0" data-testid="message-inline-skill" :data-skill-id="part.skillID" @click="triggerInlineSkillClick(part.skillID)" @keydown="handleInlineSkillKeydown(part.skillID, $event)" @mouseenter="inlineHover.scheduleOpen({ kind: 'skill', skillID: part.skillID }, $event.currentTarget)" @mouseleave="inlineHover.scheduleClose()" @focus="inlineHover.openNow({ kind: 'skill', skillID: part.skillID }, $event.currentTarget)" @blur="inlineHover.scheduleClose()"><AISkillIcon :skill="resolveSkillMeta(part.skillID)" :size="14" class="agents-inline-skill__icon" /><span class="agents-inline-skill__label">{{ resolveSkillLabel(part.skillID) }}</span></span><span v-else-if="part.type === 'command'" class="agents-inline-command" data-testid="message-inline-command" :data-command-id="part.commandID" :aria-label="`Command ${resolveCommandLabel(part)}`"><Terminal :size="13" :stroke-width="1.85" class="agents-inline-command__icon" aria-hidden="true" /><span class="agents-inline-command__label">{{ resolveCommandLabel(part) }}</span></span><span v-else-if="part.type === 'quote'" class="agents-inline-quote" tabindex="0" data-testid="message-inline-quote" :aria-label="`Quoted text: ${formatAgentKitQuoteLabel(part.label || part.text, 60)}`" @mouseenter="inlineHover.scheduleOpen({ kind: 'quote', text: part.text, ...(part.label ? { label: part.label } : {}), ...(part.source ? { source: part.source } : {}) }, $event.currentTarget)" @mouseleave="inlineHover.scheduleClose()" @focus="inlineHover.openNow({ kind: 'quote', text: part.text, ...(part.label ? { label: part.label } : {}), ...(part.source ? { source: part.source } : {}) }, $event.currentTarget)" @blur="inlineHover.scheduleClose()" @keydown.esc="inlineHover.close()"><svg class="agents-inline-quote__icon" viewBox="0 0 16 16" width="12" height="12" fill="currentColor" aria-hidden="true"><path d="M6.6 3.5C4.5 4.4 3.2 6.2 3.2 8.7c0 2 1.2 3.3 2.8 3.3 1.4 0 2.4-1 2.4-2.3 0-1.3-.9-2.2-2.2-2.2-.3 0-.6.1-.9.2.2-1.3 1-2.4 2.1-3l-.8-1.2zm6.4 0c-2.1.9-3.4 2.7-3.4 5.2 0 2 1.2 3.3 2.8 3.3 1.4 0 2.4-1 2.4-2.3 0-1.3-.9-2.2-2.2-2.2-.3 0-.6.1-.9.2.2-1.3 1-2.4 2.1-3L13 3.5z" /></svg><span class="agents-inline-quote__label">{{ formatAgentKitQuoteLabel(part.label || part.text, 72) }}</span></span><template v-else>{{ part.text }}</template></template></div>
         <div v-else class="agents-body">{{ userText }}</div>
+      </div>
+
+      <div
+        v-if="message.role === 'assistant' && message.supersededQuestions?.length"
+        class="agents-superseded-question"
+        data-testid="superseded-question"
+      >
+        <div class="agents-superseded-question__label">
+          <CircleHelp :size="13" :stroke-width="1.75" aria-hidden="true" />
+          <span>Asked earlier · replied in chat</span>
+        </div>
+        <ul v-if="message.supersededQuestions.length > 1" class="agents-superseded-question__list">
+          <li v-for="(q, idx) in message.supersededQuestions" :key="idx">{{ q }}</li>
+        </ul>
+        <p v-else class="agents-superseded-question__prompt">{{ message.supersededQuestions[0] }}</p>
       </div>
 
       <div v-if="message.role === 'assistant' && toolImages.length && loadAttachment" class="agents-assistant-images">
