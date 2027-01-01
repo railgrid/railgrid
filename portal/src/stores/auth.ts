@@ -153,7 +153,8 @@ export const useAuthStore = defineStore('auth', () => {
           if (valid) token.value = valid
           else logout()
         } catch {
-          /* superseded by a newer login or logout, which owns the state */
+          // Both TokenRefreshTransientError (temporary outage) and AbortError
+          // (superseded by a newer login or logout) leave the stored session intact.
         }
       }
 
@@ -228,9 +229,10 @@ export const useAuthStore = defineStore('auth', () => {
   async function getValidToken(): Promise<string> {
     const revision = authSessionRevision()
     // Shared load/refresh core (also used by REST authFetch). It fires
-    // SESSION_EXPIRED_EVENT itself when an expired token can't be
-    // refreshed, so the shell already redirects; we still clear local
-    // state and throw so in-flight callers stop.
+    // SESSION_EXPIRED_EVENT itself when an expired token is permanently
+    // rejected, so the shell already redirects; we still clear local state
+    // and throw so in-flight callers stop. TokenRefreshTransientError
+    // propagates without firing SESSION_EXPIRED_EVENT or logging out.
     const valid = await getBearerToken()
     assertAuthSession(revision)
     if (valid) {

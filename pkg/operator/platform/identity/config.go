@@ -25,6 +25,7 @@ import (
 	"net"
 	"net/url"
 	"strconv"
+	"strings"
 
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -162,9 +163,35 @@ type dexConfig struct {
 	issuer      string
 	clientID    string
 	externalURL string
+	consoleURL  string
 	connectors  []any
 	// static is the local user, set when there is no connector.
 	static *staticUser
+}
+
+// originOf returns raw's origin (scheme://host[:port]) with scheme and host
+// lowercased and default ports removed, or "" if raw is not an HTTP(S) URL.
+func originOf(raw string) string {
+	u, err := url.Parse(raw)
+	if err != nil || u.Scheme == "" || u.Hostname() == "" {
+		return ""
+	}
+	scheme := strings.ToLower(u.Scheme)
+	if scheme != "http" && scheme != "https" {
+		return ""
+	}
+	host := strings.ToLower(u.Hostname())
+	if strings.Contains(host, ":") {
+		host = "[" + host + "]"
+	}
+	port := u.Port()
+	if (scheme == "https" && port == "443") || (scheme == "http" && port == "80") {
+		port = ""
+	}
+	if port != "" {
+		host += ":" + port
+	}
+	return scheme + "://" + host
 }
 
 // render returns the Dex configuration file. The same input gives the same
@@ -173,6 +200,10 @@ func (c dexConfig) render() ([]byte, error) {
 	redirectURIs := []any{c.externalURL + callbackPath}
 	for _, uri := range kubectlRedirectURIs {
 		redirectURIs = append(redirectURIs, uri)
+	}
+	web := map[string]any{"http": net.JoinHostPort("0.0.0.0", strconv.Itoa(dexPort))}
+	if origin := originOf(c.consoleURL); origin != "" {
+		web["allowedOrigins"] = []any{origin}
 	}
 	config := map[string]any{
 		"issuer": c.issuer,
@@ -184,7 +215,14 @@ func (c dexConfig) render() ([]byte, error) {
 		},
 		// Plain HTTP: the Gateway terminates TLS. Dex does not tie the
 		// issuer's scheme to its listener's.
-		"web": map[string]any{"http": net.JoinHostPort("0.0.0.0", strconv.Itoa(dexPort))},
+		"web": web,
+		// Allow concurrent refreshes (e.g. multiple browser tabs) within a
+		// short window without triggering refresh-token reuse revocation.
+		"expiry": map[string]any{
+			"refreshTokens": map[string]any{
+				"reuseInterval": "30s",
+			},
+		},
 		// The one client is the platform itself; asking the user to
 		// approve it tells them nothing.
 		"oauth2": map[string]any{"skipApprovalScreen": true},

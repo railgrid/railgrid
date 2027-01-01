@@ -42,10 +42,12 @@ export function resetSessionExpired(): void {
 
 // getBearerToken returns a usable bearer, refreshing an expired one
 // in-place. Returns null when there is no session, or when an expired
-// token can't be refreshed — in the latter case it also fires
+// token is permanently rejected — in the latter case it also fires
 // notifySessionExpired(), so callers don't have to detect dead sessions
-// themselves. This is the store-free core; useAuthStore.getValidToken()
-// wraps it to also sync the reactive token ref.
+// themselves. Transient refresh failures (TokenRefreshTransientError) and
+// session-change aborts propagate without firing notifySessionExpired() so
+// the stored session stays intact for retry. This is the store-free core;
+// useAuthStore.getValidToken() wraps it to also sync the reactive token ref.
 export async function getBearerToken(): Promise<string | null> {
   const revision = authSessionRevision()
   const stored = loadAuth()

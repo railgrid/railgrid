@@ -53,6 +53,7 @@ const (
 	PathConfig       = PathPrefix + "/config"
 	PathAuthorize    = PathPrefix + "/oidc/authorize"
 	PathCallback     = PathPrefix + "/oidc/callback"
+	PathRefresh      = PathPrefix + "/oidc/refresh"
 	PathTokenLogin   = PathPrefix + "/token-login"
 	PathInviteLookup = PathPrefix + "/invites/lookup"
 
@@ -172,9 +173,9 @@ func (vw *VirtualWorkspace) NamedVirtualWorkspace() rootapiserver.NamedVirtualWo
 }
 
 // Config is what a client needs to know before anyone has signed in: which
-// login methods exist, where the identity provider is so the client can
-// refresh its ID token against it directly, and kcp's public address, the
-// one this is served on.
+// login methods exist, where the identity provider is for CLI / oidc-login
+// clients (browser clients refresh via PathRefresh), and kcp's public
+// address, the one this is served on.
 type Config struct {
 	OIDC                bool   `json:"oidc"`
 	DeviceLogin         bool   `json:"deviceLogin,omitempty"`

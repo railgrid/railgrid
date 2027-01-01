@@ -282,8 +282,20 @@ func TestDefaultInstall(t *testing.T) {
 	if !reflect.DeepEqual(cfg["storage"], map[string]any{"type": "kubernetes", "config": map[string]any{"inCluster": true}}) {
 		t.Errorf("storage = %v", cfg["storage"])
 	}
-	if !reflect.DeepEqual(cfg["web"], map[string]any{"http": "0.0.0.0:5556"}) {
-		t.Errorf("web = %v", cfg["web"])
+	wantWeb := map[string]any{
+		"http":           "0.0.0.0:5556",
+		"allowedOrigins": []any{"https://console.example.com"},
+	}
+	if !reflect.DeepEqual(cfg["web"], wantWeb) {
+		t.Errorf("web = %v, want %v", cfg["web"], wantWeb)
+	}
+	wantExpiry := map[string]any{
+		"refreshTokens": map[string]any{
+			"reuseInterval": "30s",
+		},
+	}
+	if !reflect.DeepEqual(cfg["expiry"], wantExpiry) {
+		t.Errorf("expiry = %v, want %v", cfg["expiry"], wantExpiry)
 	}
 	wantClient := map[string]any{
 		"id": "railgrid", "name": "Railgrid", "public": true,
@@ -535,6 +547,13 @@ func TestHostname(t *testing.T) {
 	}
 	if config(t, c)["issuer"] != "https://login.example.com:8443/dex" {
 		t.Errorf("configured issuer = %v", config(t, c)["issuer"])
+	}
+	wantWeb := map[string]any{
+		"http":           "0.0.0.0:5556",
+		"allowedOrigins": []any{"https://console.example.com"},
+	}
+	if !reflect.DeepEqual(config(t, c)["web"], wantWeb) {
+		t.Errorf("web = %v, want %v", config(t, c)["web"], wantWeb)
 	}
 	// A route matches a host, never a port.
 	hostnames, _, _ := unstructured.NestedStringSlice(get(t, c, route(), dexName).Object, "spec", "hostnames")
@@ -1005,5 +1024,28 @@ func TestDexNamesComeFromResources(t *testing.T) {
 	}
 	if resources.DexLocalUserSecretName(p) != staticSecretName || resources.DexServiceAccountName(p) != dexName {
 		t.Errorf("names changed: %s, %s", resources.DexLocalUserSecretName(p), resources.DexServiceAccountName(p))
+	}
+}
+
+func TestOriginOf(t *testing.T) {
+	cases := []struct {
+		raw  string
+		want string
+	}{
+		{"https://console.example.com", "https://console.example.com"},
+		{"https://Console.Example.COM:443/some/path?x=1", "https://console.example.com"},
+		{"http://localhost:80/callback", "http://localhost"},
+		{"https://console.example.com:8443/app", "https://console.example.com:8443"},
+		{"https://[::1]:443/app", "https://[::1]"},
+		{"https://[2001:DB8::1]:8443/app", "https://[2001:db8::1]:8443"},
+		{"ftp://console.example.com", ""},
+		{"javascript:alert(1)", ""},
+		{"not-a-url", ""},
+		{"", ""},
+	}
+	for _, tc := range cases {
+		if got := originOf(tc.raw); got != tc.want {
+			t.Errorf("originOf(%q) = %q, want %q", tc.raw, got, tc.want)
+		}
 	}
 }

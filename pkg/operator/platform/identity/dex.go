@@ -141,6 +141,7 @@ func (r *reconciler) reconcileDex(ctx context.Context, p *operatorv1alpha1.Platf
 		issuer:      issuer,
 		clientID:    clientID,
 		externalURL: p.Spec.APIURL,
+		consoleURL:  p.Spec.ExternalURL,
 		connectors:  connectors,
 		static:      static,
 	}.render()

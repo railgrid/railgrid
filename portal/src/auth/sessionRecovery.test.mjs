@@ -41,7 +41,7 @@ const { installContextGuard } = await vite.ssrLoadModule('/src/router/contextGua
 const { routes } = await vite.ssrLoadModule('/src/router/routes.ts')
 const { useAuthStore } = await vite.ssrLoadModule('/src/stores/auth.ts')
 const { useRouteContextStore } = await vite.ssrLoadModule('/src/stores/routeContext.ts')
-const { saveAuth, refreshToken } = await vite.ssrLoadModule('/src/auth/token.ts')
+const { saveAuth, refreshToken, TokenRefreshTransientError } = await vite.ssrLoadModule('/src/auth/token.ts')
 const { rememberPortalNext } = await vite.ssrLoadModule('/src/auth/portalNext.ts')
 const { SESSION_EXPIRED_EVENT, getBearerToken, resetSessionExpired } = await vite.ssrLoadModule('/src/auth/session.ts')
 
@@ -68,8 +68,7 @@ function setupPortal({ failLoginChunk = false, recoverNavigation = () => true } 
     const target = String(url)
     if (target === '/config.json') return json({})
     if (target.endsWith('/services/authentication/config')) return json({ oidc: true, tokenLogin: false })
-    if (target.includes('.well-known/openid-configuration')) return json({ token_endpoint: 'https://idp.test/token' })
-    if (target === 'https://idp.test/token') return new Response('invalid_grant', { status: 400 })
+    if (target.endsWith('/services/authentication/oidc/refresh')) return json({ error: 'invalid_grant', message: 'expired' }, 401)
     if (target.endsWith('/users/me')) return expired ? new Response('', { status: 401 }) : json({ metadata: { name: 'u1' }, spec: { email: 'a@b.c', rbacIdentity: 'u1' } })
     if (target.endsWith(`/organizations/${ORG}`)) return expired ? new Response('', { status: 401 }) : json({ metadata: { name: ORG }, spec: { displayName: 'Org' } })
     if (target.endsWith(`/workspaces/${WS1}`)) return expired ? new Response('', { status: 401 }) : json({ metadata: { name: WS1 }, spec: { displayName: 'WS1', type: 'Team' }, status: { clusterName: 'c1' } })
@@ -240,7 +239,7 @@ test('cross-tab storage clear followed by getValidToken dispatches SESSION_EXPIR
   assert.equal(portal.router.currentRoute.value.name, 'login')
 })
 
-test('refreshToken returns null and preserves localStorage when IdP response omits id_token', async () => {
+test('refreshToken returns null and preserves localStorage when refresh response omits idToken', async () => {
   values.clear()
   const initial = {
     idToken: 'tok-old',
@@ -255,8 +254,7 @@ test('refreshToken returns null and preserves localStorage when IdP response omi
   saveAuth(initial)
   globalThis.fetch = async (url) => {
     const target = String(url)
-    if (target.includes('.well-known/openid-configuration')) return json({ token_endpoint: 'https://idp.test/token' })
-    if (target === 'https://idp.test/token') return json({ expires_in: 3600 })
+    if (target.endsWith('/services/authentication/oidc/refresh')) return json({ expiresAt: Math.floor(Date.now() / 1000) + 3600 })
     return new Response('', { status: 404 })
   }
 
@@ -265,8 +263,7 @@ test('refreshToken returns null and preserves localStorage when IdP response omi
   assert.deepEqual(JSON.parse(values.get('railgrid-auth')), initial)
 })
 
-test('refreshToken validates discovery token_endpoint, falls back to JWT exp, preserves clusterName, and does not resurrect cleared session', async () => {
-  // 1. Missing token_endpoint returns null.
+test('refreshToken calls /services/authentication/oidc/refresh, falls back to JWT exp, preserves clusterName, and does not resurrect cleared session', async () => {
   values.clear()
   const initial = {
     idToken: 'tok-old',
@@ -279,43 +276,122 @@ test('refreshToken validates discovery token_endpoint, falls back to JWT exp, pr
     clusterName: 'c1',
   }
   saveAuth(initial)
-  globalThis.fetch = async (url) => {
-    if (String(url).includes('.well-known/openid-configuration')) return json({})
-    throw new Error(`unexpected fetch: ${url}`)
-  }
-  assert.equal(await refreshToken(initial), null)
 
-  // 2. Omitted expires_in decodes JWT exp and preserves mid-flight clusterName update.
+  // 1. Omitted expiresAt decodes JWT exp, updates rotated refreshToken, and preserves mid-flight clusterName update.
   const futureExp = Math.floor(Date.now() / 1000) + 7200
   const b64url = (obj) => btoa(JSON.stringify(obj)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')
   const jwt = `${b64url({ alg: 'RS256' })}.${b64url({ exp: futureExp })}.sig`
-  globalThis.fetch = async (url) => {
+  let seenBody = null
+  let seenMethod = null
+  globalThis.fetch = async (url, init) => {
     const target = String(url)
-    if (target.includes('.well-known/openid-configuration')) return json({ token_endpoint: 'https://idp.test/token' })
-    if (target === 'https://idp.test/token') {
+    if (target.endsWith('/services/authentication/oidc/refresh')) {
+      seenMethod = init?.method
+      seenBody = JSON.parse(String(init?.body))
       values.set('railgrid-auth', JSON.stringify({ ...initial, clusterName: 'c-updated' }))
-      return json({ id_token: jwt })
+      return json({ idToken: jwt, refreshToken: 'ref-rotated' })
     }
     return new Response('', { status: 404 })
   }
   const refreshed = await refreshToken(initial)
+  assert.equal(seenMethod, 'POST')
+  assert.deepEqual(seenBody, { refreshToken: 'ref-old' })
   assert.equal(refreshed?.idToken, jwt)
+  assert.equal(refreshed?.refreshToken, 'ref-rotated')
   assert.equal(refreshed?.expiresAt, futureExp)
   assert.equal(refreshed?.clusterName, 'c-updated')
   assert.equal(JSON.parse(values.get('railgrid-auth')).clusterName, 'c-updated')
 
-  // 3. Clearing localStorage mid-refresh does not resurrect the session.
+  // 2. Reuses fresh token written by another tab without making a network call.
+  let called = false
+  globalThis.fetch = async () => {
+    called = true
+    throw new Error('fetch should not be called when localStorage already has a fresh token')
+  }
+  const reused = await refreshToken(initial)
+  assert.equal(called, false)
+  assert.equal(reused?.idToken, jwt)
+
+  // 2b. After a cross-tab reuse, inFlightRefresh must be cleared so a later expiry refreshes over the network.
+  values.set('railgrid-auth', JSON.stringify(initial))
+  let postReuseCalls = 0
   globalThis.fetch = async (url) => {
-    const target = String(url)
-    if (target.includes('.well-known/openid-configuration')) return json({ token_endpoint: 'https://idp.test/token' })
-    if (target === 'https://idp.test/token') {
-      values.delete('railgrid-auth')
-      return json({ id_token: jwt, expires_in: 3600 })
+    if (String(url).endsWith('/services/authentication/oidc/refresh')) {
+      postReuseCalls++
+      return json({ idToken: jwt, expiresAt: futureExp })
     }
     return new Response('', { status: 404 })
   }
-  assert.equal(await refreshToken({ ...initial, refreshToken: 'ref-2' }), null)
+  const afterReuse = await refreshToken(initial)
+  assert.equal(postReuseCalls, 1)
+  assert.equal(afterReuse?.idToken, jwt)
+
+  // 3. Clearing localStorage mid-refresh does not resurrect the session.
+  saveAuth(initial)
+  globalThis.fetch = async (url) => {
+    const target = String(url)
+    if (target.endsWith('/services/authentication/oidc/refresh')) {
+      values.delete('railgrid-auth')
+      return json({ idToken: jwt, expiresAt: futureExp })
+    }
+    return new Response('', { status: 404 })
+  }
+  assert.equal(await refreshToken(initial), null)
   assert.equal(values.get('railgrid-auth'), undefined)
+})
+
+test('refreshToken preserves session on transient errors without firing SESSION_EXPIRED_EVENT and recovers once reachable', async () => {
+  const initial = {
+    idToken: 'tok-old',
+    refreshToken: 'ref-old',
+    expiresAt: Math.floor(Date.now() / 1000) - 60,
+    issuerUrl: 'https://idp.test',
+    clientId: 'cid',
+    email: 'a@b.c',
+    userId: 'u1',
+    clusterName: 'c1',
+  }
+
+  for (const mode of ['502', '503', '429', 'network']) {
+    values.clear()
+    listeners.clear()
+    resetSessionExpired()
+    let expiredEvents = 0
+    window.addEventListener(SESSION_EXPIRED_EVENT, () => { expiredEvents++ })
+    saveAuth(initial)
+    setActivePinia(createPinia())
+    const auth = useAuthStore()
+
+    globalThis.fetch = async (url) => {
+      const target = String(url)
+      if (target === '/config.json') return json({})
+      if (target.endsWith('/services/authentication/config')) return json({ oidc: true, tokenLogin: false })
+      if (target.endsWith('/services/authentication/oidc/refresh')) {
+        if (mode === 'network') throw new TypeError('Failed to fetch')
+        return json({ error: 'upstream_unavailable' }, Number(mode))
+      }
+      return new Response('', { status: 404 })
+    }
+
+    await assert.rejects(() => getBearerToken(), (err) => err instanceof TokenRefreshTransientError)
+    await assert.rejects(() => auth.getValidToken(), (err) => err instanceof TokenRefreshTransientError)
+    await auth.detectAuthMode()
+
+    assert.equal(expiredEvents, 0, mode)
+    assert.equal(auth.token, 'tok-old', mode)
+    assert.deepEqual(JSON.parse(values.get('railgrid-auth')), initial, mode)
+
+    // Recovery succeeds once the refresh endpoint responds again.
+    const futureExp = Math.floor(Date.now() / 1000) + 3600
+    globalThis.fetch = async (url) => {
+      if (String(url).endsWith('/services/authentication/oidc/refresh')) {
+        return json({ idToken: 'tok-recovered', refreshToken: 'ref-new', expiresAt: futureExp })
+      }
+      return new Response('', { status: 404 })
+    }
+    assert.equal(await auth.getValidToken(), 'tok-recovered', mode)
+    assert.equal(expiredEvents, 0, mode)
+  }
 })
 
 test('mid-flight account switch in another tab causes refreshToken and getBearerToken to abort without expiring or overwriting the new account', async () => {
@@ -348,11 +424,10 @@ test('mid-flight account switch in another tab causes refreshToken and getBearer
   saveAuth(alice)
   globalThis.fetch = async (url) => {
     const target = String(url)
-    if (target.includes('.well-known/openid-configuration')) return json({ token_endpoint: 'https://idp.test/token' })
-    if (target === 'https://idp.test/token') {
+    if (target.endsWith('/services/authentication/oidc/refresh')) {
       // Simulate another tab signing in as Bob while Alice's refresh is in flight.
       values.set('railgrid-auth', JSON.stringify(bob))
-      return json({ id_token: 'tok-alice-new', expires_in: 3600 })
+      return json({ idToken: 'tok-alice-new', expiresAt: Math.floor(Date.now() / 1000) + 3600 })
     }
     return new Response('', { status: 404 })
   }
@@ -412,5 +487,70 @@ test('anonymous initial load of a public share link from START_LOCATION never re
     assert.equal(values.get('railgrid.portal-next'), undefined, mode)
     assert.equal(recovered.some(item => item.href.startsWith('/login')), false, mode)
     assert.equal(context.state, 'idle', mode)
+  }
+})
+
+test('concurrent in-tab refreshToken calls coalesce into one POST and acquire Web Locks when available', async () => {
+  values.clear()
+  const initial = {
+    idToken: 'tok-old',
+    refreshToken: 'ref-old',
+    expiresAt: Math.floor(Date.now() / 1000) - 60,
+    issuerUrl: 'https://idp.test',
+    clientId: 'cid',
+    email: 'a@b.c',
+    userId: 'u1',
+    clusterName: 'c1',
+  }
+  saveAuth(initial)
+
+  const lockNames = []
+  const prevNavigator = Object.getOwnPropertyDescriptor(globalThis, 'navigator')
+  Object.defineProperty(globalThis, 'navigator', {
+    configurable: true,
+    value: {
+      locks: {
+        request: async (name, fn) => {
+          lockNames.push(name)
+          return await fn()
+        },
+      },
+    },
+  })
+
+  try {
+    let posts = 0
+    let releaseFetch
+    const fetchStarted = new Promise((resolve) => { releaseFetch = resolve })
+    let resolveResponse
+    const responseGate = new Promise((resolve) => { resolveResponse = resolve })
+    const futureExp = Math.floor(Date.now() / 1000) + 3600
+
+    globalThis.fetch = async (url) => {
+      if (String(url).endsWith('/services/authentication/oidc/refresh')) {
+        posts++
+        releaseFetch()
+        await responseGate
+        return json({ idToken: 'tok-coalesced', refreshToken: 'ref-new', expiresAt: futureExp })
+      }
+      return new Response('', { status: 404 })
+    }
+
+    const p1 = refreshToken(initial)
+    const p2 = refreshToken(initial)
+    await fetchStarted
+    resolveResponse()
+    const [r1, r2] = await Promise.all([p1, p2])
+
+    assert.equal(posts, 1)
+    assert.deepEqual(lockNames, ['railgrid-oidc-refresh'])
+    assert.equal(r1?.idToken, 'tok-coalesced')
+    assert.equal(r2?.idToken, 'tok-coalesced')
+  } finally {
+    if (prevNavigator) {
+      Object.defineProperty(globalThis, 'navigator', prevNavigator)
+    } else {
+      delete globalThis.navigator
+    }
   }
 })

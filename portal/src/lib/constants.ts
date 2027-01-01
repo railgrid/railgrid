@@ -15,6 +15,7 @@ export const API_PATHS = {
   authConfig: `${AUTHENTICATION_API}/config`,
   tokenLogin: `${AUTHENTICATION_API}/token-login`,
   authorize: `${AUTHENTICATION_API}/oidc/authorize`,
+  oidcRefresh: `${AUTHENTICATION_API}/oidc/refresh`,
   inviteLookup: `${AUTHENTICATION_API}/invites/lookup`,
   telemetryEvents: `${TELEMETRY_API}/events`,
   telemetryPublic: `${TELEMETRY_API}/public`,
