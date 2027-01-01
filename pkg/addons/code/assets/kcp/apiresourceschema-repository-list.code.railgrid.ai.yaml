@@ -1,7 +1,7 @@
 apiVersion: apis.kcp.io/v1alpha1
 kind: APIResourceSchema
 metadata:
-  name: v270101-02730b027.repository-list.code.railgrid.ai
+  name: v270101-604845763.repository-list.code.railgrid.ai
 spec:
   group: code.railgrid.ai
   names:
@@ -13,8 +13,8 @@ spec:
   versions:
   - name: v1alpha1
     schema:
-      description: RepositoryListRequest is the payload of the "repository-list"
-        custom subresource on connections.
+      description: RepositoryListRequest is the payload of the "repository-list" custom
+        subresource on connections.
       properties:
         apiVersion:
           description: |-

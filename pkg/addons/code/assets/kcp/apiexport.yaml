@@ -236,7 +236,7 @@ spec:
           name: code
   - group: code.railgrid.ai
     name: connections/repository-list
-    schema: v270101-02730b027.repository-list.code.railgrid.ai
+    schema: v270101-604845763.repository-list.code.railgrid.ai
     storage:
       virtual:
         reference:
