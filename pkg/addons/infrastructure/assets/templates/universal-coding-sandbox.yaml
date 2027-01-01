@@ -134,6 +134,7 @@ spec:
         exec:
           maxTimeoutSeconds: 120
           maxOutputBytes: 262144
+          allowUnsynced: true
   backendConfig:
     resources:
       # Production mode is retained as a safe fallback for the ordinary

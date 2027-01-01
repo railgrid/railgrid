@@ -458,3 +458,35 @@ func TestValidateProvides(t *testing.T) {
 		})
 	}
 }
+
+func TestValidateUniversalVerbsRequiresAllowUnsynced(t *testing.T) {
+	verbs := func(allowUnsynced bool) *TemplateVerbs {
+		return &TemplateVerbs{
+			RuntimeNamespacePath: universalRuntimeNamespace,
+			TokenSecretPath:      universalControlSecret,
+			Endpoints:            map[string]TemplateVerbsEndpoint{"runtime-status": {FromStatus: true}},
+			Components: map[string]TemplateVerbsComponent{
+				"workspace": {
+					Endpoints: map[string]TemplateVerbsEndpoint{
+						"workspace": {ServicePath: universalControlService, Port: "control", UpstreamPath: "/workspace", Methods: []string{"GET", "POST"}},
+						"sync":      {ServicePath: universalControlService, Port: "control", UpstreamPath: "/sync", Methods: []string{"POST"}},
+						"restart":   {ServicePath: universalControlService, Port: "control", UpstreamPath: "/restart", Methods: []string{"POST"}},
+						"log":       {ServicePath: universalControlService, Port: "control", UpstreamPath: "/logs", Methods: []string{"GET"}, Stream: true},
+						"process":   {ServicePath: universalControlService, Port: "control", UpstreamPath: "/status", Methods: []string{"GET"}},
+					},
+					Exec: &TemplateVerbsExec{
+						MaxTimeoutSeconds: 120,
+						MaxOutputBytes:    262144,
+						AllowUnsynced:     allowUnsynced,
+					},
+				},
+			},
+		}
+	}
+	if err := validateUniversalVerbs(verbs(true)); err != nil {
+		t.Fatalf("validateUniversalVerbs(allowUnsynced=true) = %v, want nil", err)
+	}
+	if err := validateUniversalVerbs(verbs(false)); err == nil || !strings.Contains(err.Error(), "allowUnsynced=true") {
+		t.Fatalf("validateUniversalVerbs(allowUnsynced=false) = %v, want allowUnsynced=true error", err)
+	}
+}

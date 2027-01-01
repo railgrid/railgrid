@@ -425,7 +425,14 @@ func (r *reconciler) Reconcile(ctx context.Context, req mcreconcile.Request) (ct
 		return c.failValidation(ctx, tenantClient, inst, infrav1alpha1.ReasonCodingSandboxDisabled,
 			"the universal coding sandbox is disabled by provider configuration")
 	}
-	if reason, due := lifecycleDue(time.Now(), inst.GetCreationTimestamp(), tmpl.Spec.Development, nil); due {
+	lifecycle, err := parseInstanceLifecycle(inst)
+	if err != nil {
+		return c.failValidationWithLifecycle(ctx, tenantClient, tenant, tmpl, inst, nil, infrav1alpha1.ReasonInvalidValues, err.Error())
+	}
+	if err := validateInstanceLifecycle(lifecycle, tmpl.Spec.Development); err != nil {
+		return c.failValidationWithLifecycle(ctx, tenantClient, tenant, tmpl, inst, nil, infrav1alpha1.ReasonInvalidValues, err.Error())
+	}
+	if reason, due := maxLifetimeDue(time.Now(), inst.GetCreationTimestamp(), tmpl.Spec.Development, lifecycle); due {
 		if err := tenantClient.Delete(ctx, inst); err != nil && !apierrors.IsNotFound(err) {
 			return ctrl.Result{}, fmt.Errorf("delete expired sandbox: %w", err)
 		}
@@ -435,7 +442,7 @@ func (r *reconciler) Reconcile(ctx context.Context, req mcreconcile.Request) (ct
 
 	values, _, _ := unstructured.NestedMap(inst.Object, "spec", "values")
 	if _, errs := contract.ValidateAndDefault(ctx, values); len(errs) != 0 {
-		return c.failValidation(ctx, tenantClient, inst, infrav1alpha1.ReasonInvalidValues, errs.ToAggregate().Error())
+		return c.failValidationWithLifecycle(ctx, tenantClient, tenant, tmpl, inst, lifecycle, infrav1alpha1.ReasonInvalidValues, errs.ToAggregate().Error())
 	}
 
 	traits, err := traitsFor(tmpl)
@@ -509,7 +516,7 @@ func (r *reconciler) Reconcile(ctx context.Context, req mcreconcile.Request) (ct
 	if err != nil {
 		return ctrl.Result{}, fmt.Errorf("syncing runtime instance: %w", err)
 	}
-	if reason, due := lifecycleDue(time.Now(), inst.GetCreationTimestamp(), tmpl.Spec.Development, runtimeObj); due {
+	if reason, due := lifecycleDue(time.Now(), inst.GetCreationTimestamp(), tmpl.Spec.Development, lifecycle, runtimeObj); due {
 		if err := tenantClient.Delete(ctx, inst); err != nil && !apierrors.IsNotFound(err) {
 			return ctrl.Result{}, fmt.Errorf("delete idle sandbox: %w", err)
 		}
@@ -524,7 +531,7 @@ func (r *reconciler) Reconcile(ctx context.Context, req mcreconcile.Request) (ct
 	}
 
 	log.V(2).Info("instance reconciled", "template", templateName, "ready", ready)
-	requeue := instanceRequeueAfter(time.Now(), inst.GetCreationTimestamp(), tmpl, runtimeObj)
+	requeue := instanceRequeueAfter(time.Now(), inst.GetCreationTimestamp(), tmpl, lifecycle, runtimeObj)
 	// The serving certificate's renewal is the other computed deadline: the
 	// certificate is issued again before it ends, and nothing else would
 	// wake the Instance for it.
@@ -583,12 +590,12 @@ func desiredNetworkPhase(runtimeObj *unstructured.Unstructured) string {
 // resync. An Instance with no deadline gets 0: nothing to wake up for, because
 // everything else it depends on is watched (the runtime CR through the
 // runtime-cluster watch, its Template and bridged Secrets through watch.go).
-func instanceRequeueAfter(now time.Time, created metav1.Time, tmpl *infrav1alpha1.Template, runtimeObj *unstructured.Unstructured) time.Duration {
+func instanceRequeueAfter(now time.Time, created metav1.Time, tmpl *infrav1alpha1.Template, lifecycle *infrav1alpha1.InstanceLifecycle, runtimeObj *unstructured.Unstructured) time.Duration {
 	var development *infrav1alpha1.TemplateDevelopment
 	if tmpl != nil {
 		development = tmpl.Spec.Development
 	}
-	return lifecycleRequeueAfter(now, created, development, runtimeObj)
+	return lifecycleRequeueAfter(now, created, development, lifecycle, runtimeObj)
 }
 
 // failValidation reports a terminal validation outcome on the Instance.
@@ -602,6 +609,34 @@ func (c *Controller) failValidation(ctx context.Context, tenantClient client.Cli
 		return ctrl.Result{}, err
 	}
 	return ctrl.Result{}, nil
+}
+
+// failValidationWithLifecycle keeps lifecycle reaping active even when a
+// tenant applies an invalid spec.lifecycle or spec.values edit to a live
+// development Instance. When spec.lifecycle itself is invalid, callers pass
+// lifecycle == nil so the template baseline governs reaping.
+func (c *Controller) failValidationWithLifecycle(ctx context.Context, tenantClient client.Client, tenant string, tmpl *infrav1alpha1.Template, inst *unstructured.Unstructured, lifecycle *infrav1alpha1.InstanceLifecycle, reason, message string) (ctrl.Result, error) {
+	if tmpl == nil || tmpl.Spec.Development == nil {
+		return c.failValidation(ctx, tenantClient, inst, reason, message)
+	}
+	now := time.Now()
+	currentRuntime, err := c.currentRuntime(ctx, tenant, tmpl, inst)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	if dueReason, due := lifecycleDue(now, inst.GetCreationTimestamp(), tmpl.Spec.Development, lifecycle, currentRuntime); due {
+		if err := tenantClient.Delete(ctx, inst); err != nil && !apierrors.IsNotFound(err) {
+			return ctrl.Result{}, fmt.Errorf("delete expired sandbox: %w", err)
+		}
+		klog.FromContext(ctx).Info("sandbox lifecycle limit reached", "reason", dueReason)
+		return ctrl.Result{}, nil
+	}
+	res, err := c.failValidation(ctx, tenantClient, inst, reason, message)
+	if err != nil {
+		return res, err
+	}
+	res.RequeueAfter = instanceRequeueAfter(now, inst.GetCreationTimestamp(), tmpl, lifecycle, currentRuntime)
+	return res, nil
 }
 
 // templateDeletionBlocks reports whether inst must not get a runtime CR

@@ -1,7 +1,7 @@
 apiVersion: apis.kcp.io/v1alpha1
 kind: APIResourceSchema
 metadata:
-  name: v261231-13f9853f5.templates.infrastructure.railgrid.ai
+  name: v261231-4939d90ac.templates.infrastructure.railgrid.ai
 spec:
   group: infrastructure.railgrid.ai
   names:
@@ -664,6 +664,13 @@ spec:
                           Upgrade is an HTTP proxy feature and must never implicitly grant command
                           execution or Kubernetes SPDY exec access.
                         properties:
+                          allowUnsynced:
+                            description: |-
+                              AllowUnsynced allows callers that omit both sourceRevision and sourceDigest
+                              to run commands against the component workspace even before any /sync has
+                              applied a manifest. Callers that explicitly pass sourceRevision or
+                              sourceDigest still enforce the strict manifest fence.
+                            type: boolean
                           maxOutputBytes:
                             description: |-
                               MaxOutputBytes is the combined stdout/stderr response ceiling. Zero uses

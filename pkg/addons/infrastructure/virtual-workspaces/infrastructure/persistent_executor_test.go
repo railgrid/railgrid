@@ -233,3 +233,78 @@ func TestPersistentExecutorCancelRejectsMismatchedRequestIDKey(t *testing.T) {
 		t.Fatalf("coordinator calls = %d, want none", transport.calls)
 	}
 }
+
+func TestPersistentExecutorAllowUnsynced(t *testing.T) {
+	transport := &persistentRuntimeRoundTripper{}
+	executor, err := NewPersistentExecutor(&persistentTestRuntime{transport: transport})
+	if err != nil {
+		t.Fatal(err)
+	}
+	call := persistentTestCall()
+	call.Capability.AllowUnsynced = true
+	call.AllowUnsynced = true
+	call.Request.SourceRevision = 0
+	call.Request.SourceDigest = ""
+	if _, err := executor.Start(context.Background(), call); err != nil {
+		t.Fatalf("unsynced start failed: %v", err)
+	}
+	if !transport.lastRequest.AllowUnsynced || transport.lastRequest.SourceRevision != 0 || transport.lastRequest.SourceDigest != "" {
+		t.Fatalf("forwarded request = %+v, want allowUnsynced=true with zero source", transport.lastRequest)
+	}
+
+	// Disallowed when capability has AllowUnsynced=false.
+	call.Capability.AllowUnsynced = false
+	if _, err := executor.Start(context.Background(), call); err == nil {
+		t.Fatal("unsynced start succeeded without capability AllowUnsynced")
+	}
+}
+
+func TestPersistentExecutorStdinFingerprintAndBounds(t *testing.T) {
+	transport := &persistentRuntimeRoundTripper{}
+	executor, err := NewPersistentExecutor(&persistentTestRuntime{transport: transport})
+	if err != nil {
+		t.Fatal(err)
+	}
+	secretA := "secret-stdin-alpha-98765"
+	secretB := "secret-stdin-beta-54321"
+
+	callA := persistentTestCall()
+	callA.Request.Stdin = secretA
+	fpA, err := persistentExecCallFingerprint(callA)
+	if err != nil {
+		t.Fatal(err)
+	}
+	callB := persistentTestCall()
+	callB.Request.Stdin = secretB
+	fpB, err := persistentExecCallFingerprint(callB)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fpA == fpB {
+		t.Fatal("different stdin values produced identical fingerprints")
+	}
+	if strings.Contains(fpA, secretA) || strings.Contains(fpB, secretB) {
+		t.Fatal("fingerprint leaked raw stdin")
+	}
+
+	if _, err := executor.Start(context.Background(), callA); err != nil {
+		t.Fatalf("start with stdin A failed: %v", err)
+	}
+	if transport.lastRequest.Stdin != secretA {
+		t.Fatal("stdin was not forwarded to coordinator request")
+	}
+	if _, err := executor.Start(context.Background(), callB); err == nil {
+		t.Fatal("retry with different stdin under same requestID was accepted")
+	}
+
+	oversized := secretA + strings.Repeat("z", ExecMaxStdinBytes)
+	callBig := persistentTestCall()
+	callBig.Request.Stdin = oversized
+	_, err = executor.Start(context.Background(), callBig)
+	if err == nil {
+		t.Fatal("oversized stdin was accepted")
+	}
+	if strings.Contains(err.Error(), secretA) {
+		t.Fatalf("validation error leaked stdin: %v", err)
+	}
+}

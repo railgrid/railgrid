@@ -124,6 +124,35 @@ type InstanceSpec struct {
 	// rather than falling back to a well-known name.
 	// +optional
 	OIDCBridgeSecretRef *SecretReference `json:"oidcBridgeSecretRef,omitempty"`
+
+	// Lifecycle optionally tightens the development lifecycle timeouts declared
+	// by the Template. Values may only shorten (or match) the Template's own
+	// idleTimeoutSeconds / maxLifetimeSeconds; they can never lengthen them or
+	// apply when the Template has no development block.
+	// +optional
+	Lifecycle *InstanceLifecycle `json:"lifecycle,omitempty"`
+}
+
+// InstanceLifecycle declares optional tighten-only lifecycle timeout overrides
+// for an Instance. Non-zero values must be between MinIdleTimeoutSeconds (300)
+// and 604800 (7 days), and may only be less than or equal to the Template's
+// configured limit when the Template declares one.
+type InstanceLifecycle struct {
+	// IdleTimeoutSeconds shortens the Template's idle timeout for this
+	// Instance. Zero inherits the Template's value.
+	// +optional
+	// +kubebuilder:validation:Minimum=0
+	// +kubebuilder:validation:Maximum=604800
+	// +kubebuilder:validation:XValidation:rule="self == 0 || self >= 300",message="idleTimeoutSeconds is 0 or at least 300"
+	IdleTimeoutSeconds int64 `json:"idleTimeoutSeconds,omitempty"`
+
+	// MaxLifetimeSeconds shortens the Template's max lifetime for this
+	// Instance. Zero inherits the Template's value.
+	// +optional
+	// +kubebuilder:validation:Minimum=0
+	// +kubebuilder:validation:Maximum=604800
+	// +kubebuilder:validation:XValidation:rule="self == 0 || self >= 300",message="maxLifetimeSeconds is 0 or at least 300"
+	MaxLifetimeSeconds int64 `json:"maxLifetimeSeconds,omitempty"`
 }
 
 // SecretReference names a Secret in the tenant workspace's credentials

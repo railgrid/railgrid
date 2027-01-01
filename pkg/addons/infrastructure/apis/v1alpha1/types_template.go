@@ -893,6 +893,13 @@ type TemplateVerbsExec struct {
 	// +kubebuilder:validation:Minimum=0
 	// +kubebuilder:validation:Maximum=262144
 	MaxOutputBytes int32 `json:"maxOutputBytes,omitempty"`
+
+	// AllowUnsynced allows callers that omit both sourceRevision and sourceDigest
+	// to run commands against the component workspace even before any /sync has
+	// applied a manifest. Callers that explicitly pass sourceRevision or
+	// sourceDigest still enforce the strict manifest fence.
+	// +optional
+	AllowUnsynced bool `json:"allowUnsynced,omitempty"`
 }
 
 // TemplateVerbsEndpoint describes one data-plane verb: either a value served
