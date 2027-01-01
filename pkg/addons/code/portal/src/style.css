@@ -130,6 +130,30 @@ railgrid-addon-code .code-create-fields {
     grid-template-columns: minmax(0, 1fr);
   }
 }
+/* The repositories a connection reaches, offered for import. */
+railgrid-addon-code .code-import-list {
+  border: 1px solid var(--color-border-default, rgba(255, 255, 255, 0.11));
+  border-radius: 6px;
+  max-height: 24rem;
+  overflow-y: auto;
+}
+railgrid-addon-code .code-import-row {
+  align-items: center;
+  display: flex;
+  gap: 10px;
+  margin: 0;
+  padding: 8px 12px;
+}
+railgrid-addon-code .code-import-row + .code-import-row {
+  border-top: 1px solid var(--color-border-subtle, rgba(255, 255, 255, 0.07));
+}
+railgrid-addon-code .code-import-row > input { flex: none; }
+railgrid-addon-code .code-import-name {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
 railgrid-addon-code .code-row-actions {
   align-items: center;
   display: flex;

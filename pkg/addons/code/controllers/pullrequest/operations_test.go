@@ -484,3 +484,30 @@ func TestPullRequestDependencyFilter(t *testing.T) {
 		t.Fatalf("mapped %v, want %v", got, want)
 	}
 }
+
+// A review asked of a fork's pull request is written only when the
+// PullRequest names the fork, and the backend is told which one.
+func TestReviewOfAForkNeedsItsHeadRepositoryNamed(t *testing.T) {
+	for _, named := range []bool{true, false} {
+		pr := withReview(review())
+		if named {
+			pr.Spec.HeadRepository = "alice/product"
+			pr.Spec.Number = 17
+		}
+		f := newOpsFixture(t, pr, nil)
+		f.forge.pr.HeadRepository = "alice/product"
+		if _, err := f.pass(t); err != nil {
+			t.Fatal(err)
+		}
+		receipts := f.pr(t).Status.ReviewOperations
+		if !named {
+			if len(f.reviews.reviews) != 0 || len(receipts) != 1 || receipts[0].Phase != codev1alpha1.OperationFailed || receipts[0].Reason != codev1alpha1.OperationIdentityConflict {
+				t.Fatalf("a fork was reviewed without being named: writes=%d receipts=%+v", len(f.reviews.reviews), receipts)
+			}
+			continue
+		}
+		if len(f.reviews.reviews) != 1 || f.reviews.reviews[0].HeadRepository != "alice/product" || len(receipts) != 1 || receipts[0].Phase != codev1alpha1.OperationComplete {
+			t.Fatalf("the named fork was not reviewed: writes=%+v receipts=%+v", f.reviews.reviews, receipts)
+		}
+	}
+}

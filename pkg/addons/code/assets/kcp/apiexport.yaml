@@ -87,7 +87,7 @@ spec:
       crd: {}
   - group: code.railgrid.ai
     name: pullrequests
-    schema: v261225-c60090c2d.pullrequests.code.railgrid.ai
+    schema: v261231-02730b027.pullrequests.code.railgrid.ai
     storage:
       crd: {}
   - group: code.railgrid.ai
@@ -120,6 +120,15 @@ spec:
   - group: code.railgrid.ai
     name: repositories/pull-request
     schema: v261204-8b028a7ed.pull-request.code.railgrid.ai
+    storage:
+      virtual:
+        reference:
+          apiGroup: code.railgrid.ai
+          kind: EndpointSlice
+          name: code
+  - group: code.railgrid.ai
+    name: repositories/pull-request-list
+    schema: v270101-02730b027.pull-request-list.code.railgrid.ai
     storage:
       virtual:
         reference:
@@ -219,6 +228,15 @@ spec:
   - group: code.railgrid.ai
     name: connections/mint-registry-token
     schema: v261204-8b028a7ed.mint-registry-token.code.railgrid.ai
+    storage:
+      virtual:
+        reference:
+          apiGroup: code.railgrid.ai
+          kind: EndpointSlice
+          name: code
+  - group: code.railgrid.ai
+    name: connections/repository-list
+    schema: v270101-604845763.repository-list.code.railgrid.ai
     storage:
       virtual:
         reference:

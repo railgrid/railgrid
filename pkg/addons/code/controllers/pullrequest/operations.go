@@ -90,7 +90,7 @@ func (r *Reconciler) operations(ctx context.Context, c client.Client, pr *codev1
 	if err != nil {
 		return 0, fmt.Errorf("reading the pull request for reviews and comments: %w", err)
 	}
-	if observed == nil || observed.Number != pr.Status.Number || observed.Head != pr.Spec.Branch || observed.Base != pr.Spec.Base || !strings.EqualFold(observed.HeadRepository, observed.Repository) {
+	if observed == nil || observed.Number != pr.Status.Number || observed.Head != pr.Spec.Branch || observed.Base != pr.Spec.Base || !backend.HeadIn(observed, pr.Spec.HeadRepository) {
 		return 0, o.refuse(ctx, codev1alpha1.OperationIdentityConflict, "the pull request on the forge is not the one this resource describes")
 	}
 	o.ops, o.conn, o.cred, o.repo, o.observed = reviewOps, conn, writer, repo, observed

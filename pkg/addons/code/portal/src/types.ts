@@ -34,6 +34,18 @@ export interface KubernetesListPage<T> {
   resourceVersion?: string
 }
 
+/** A repository a connection reaches on GitHub, imported or not. */
+export interface AvailableRepository {
+  /** owner/name. */
+  fullName: string
+  owner: string
+  name: string
+  private: boolean
+  archived: boolean
+  fork: boolean
+  description: string
+}
+
 export interface Connection {
   name: string
   uid?: string
@@ -43,6 +55,8 @@ export interface Connection {
   provider: string
   type: string
   owner: string
+  /** The git host's API endpoint when it is not the provider's public one. */
+  baseURL?: string
   secretName: string
   login?: string
   scopes: string[]
@@ -66,7 +80,6 @@ export interface ConditionInfo {
 // points at, and observed-vs-current generation (a lag means the controller has
 // not reconciled the latest spec yet).
 export interface ConnectionDetail extends Connection {
-  baseURL?: string
   secretNamespace?: string
   secretKey?: string
   creationTimestamp?: string

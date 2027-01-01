@@ -193,6 +193,11 @@ func (r *Reconciler) Reconcile(ctx context.Context, req mcreconcile.Request) (re
 	next.Status.ObservedGeneration = pr.Generation
 	publication := pr.Spec.Publication
 	publicationActive := false
+	// The API refuses this at admission; a branch that is someone else's is
+	// not moved whatever let the object through.
+	if pr.Spec.HeadRepository != "" && (pr.Spec.DesiredHead != nil || publication != nil || pr.Spec.Number == 0) {
+		return ctrl.Result{}, r.fail(ctx, c, &pr, "spec.headRepository adopts an existing pull request by number; its branch is never written")
+	}
 	if publication == nil && pr.Status.Publication != nil {
 		return ctrl.Result{}, r.fail(ctx, c, &pr, "spec.publication cannot be removed after durable publication is enabled")
 	}
@@ -250,7 +255,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req mcreconcile.Request) (re
 			owner = conn.Spec.Owner
 		}
 		canonicalRepo := owner + "/" + repo.Spec.Name
-		if observedPR == nil || observedPR.Number != next.Status.Number || !validAdoption(observedPR, canonicalRepo, pr.Spec.Branch, pr.Spec.Base) {
+		if observedPR == nil || observedPR.Number != next.Status.Number || !validAdoption(observedPR, canonicalRepo, pr.Spec.HeadRepository, pr.Spec.Branch, pr.Spec.Base) {
 			return ctrl.Result{}, r.fail(ctx, c, &pr, "bound pull request changed repository, branch, base, or open state before publication")
 		}
 	}
@@ -270,8 +275,8 @@ func (r *Reconciler) Reconcile(ctx context.Context, req mcreconcile.Request) (re
 			owner = conn.Spec.Owner
 		}
 		canonicalRepo := owner + "/" + repo.Spec.Name
-		if !validAdoption(adopted, canonicalRepo, pr.Spec.Branch, pr.Spec.Base) || adopted.Number != pr.Spec.Number {
-			return ctrl.Result{}, r.fail(ctx, c, &pr, "pull request adoption does not match the configured repository, branch, base, and open state")
+		if !validAdoption(adopted, canonicalRepo, pr.Spec.HeadRepository, pr.Spec.Branch, pr.Spec.Base) || adopted.Number != pr.Spec.Number {
+			return ctrl.Result{}, r.fail(ctx, c, &pr, "pull request adoption does not match the configured repository, head repository, branch, base, and open state")
 		}
 		next.Status.Number = adopted.Number
 		next.Status.URL = adopted.URL
@@ -362,7 +367,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req mcreconcile.Request) (re
 		}
 		return ctrl.Result{RequeueAfter: observeInterval(&pr)}, nil
 	}
-	if observed.Head != pr.Spec.Branch || observed.Base != pr.Spec.Base || !strings.EqualFold(observed.HeadRepository, observed.Repository) {
+	if observed.Head != pr.Spec.Branch || observed.Base != pr.Spec.Base || !backend.HeadIn(observed, pr.Spec.HeadRepository) {
 		return ctrl.Result{}, r.fail(ctx, c, &pr, "the pull request on the forge is not the one this resource describes")
 	}
 	// The branch was just advanced and the forge does not report it yet: a
@@ -377,8 +382,11 @@ func (r *Reconciler) Reconcile(ctx context.Context, req mcreconcile.Request) (re
 		}
 		return ctrl.Result{RequeueAfter: pushSettleInterval}, nil
 	}
-	if textChanged && (observed.Merged || !strings.EqualFold(observed.State, "open")) {
+	// The text of a pull request whose branch is elsewhere is its author's:
+	// what the spec says about it is never written to the forge.
+	if textChanged && (observed.Merged || !strings.EqualFold(observed.State, "open") || pr.Spec.HeadRepository != "") {
 		next.Status.PublishedTextDigest = digest
+		textChanged = false
 	}
 	if textChanged && !observed.Merged && strings.EqualFold(observed.State, "open") {
 		resolved, attachmentErr := r.attachmentBody(ctx, c, host, conn, cred, repo, string(req.ClusterName), &pr)
@@ -485,8 +493,11 @@ func (r *Reconciler) Reconcile(ctx context.Context, req mcreconcile.Request) (re
 	return ctrl.Result{}, nil
 }
 
-func validAdoption(pr *backend.PullRequest, repository, branch, base string) bool {
-	return pr != nil && pr.Number > 0 && strings.EqualFold(pr.Repository, repository) && strings.EqualFold(pr.HeadRepository, repository) && pr.Head == branch && pr.Base == base && !pr.Merged && strings.EqualFold(pr.State, "open")
+// validAdoption reports whether pr is the open pull request the spec asks to
+// adopt: of this repository, its head branch in headRepository when the spec
+// names one and in the repository itself otherwise.
+func validAdoption(pr *backend.PullRequest, repository, headRepository, branch, base string) bool {
+	return pr != nil && pr.Number > 0 && strings.EqualFold(pr.Repository, repository) && backend.HeadIn(pr, headRepository) && pr.Head == branch && pr.Base == base && !pr.Merged && strings.EqualFold(pr.State, "open")
 }
 
 func validatePublication(p *codev1alpha1.PullRequestPublication) error {

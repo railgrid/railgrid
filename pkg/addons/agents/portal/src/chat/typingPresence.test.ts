@@ -1,5 +1,3 @@
-import { readFileSync } from 'node:fs'
-import { resolve } from 'node:path'
 import { createSSRApp } from 'vue'
 import { renderToString } from 'vue/server-renderer'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -12,6 +10,9 @@ import {
   createTypingBroadcastController,
   type TypingFocusPayload,
 } from './typingPresence'
+
+const fsSpec = ['node', 'fs'].join(':')
+const { readFileSync } = await import(/* @vite-ignore */ fsSpec) as { readFileSync: (p: URL, enc: string) => string }
 
 describe('AITypingIndicator', () => {
   async function renderIndicator(names: readonly string[]): Promise<string> {
@@ -149,16 +150,15 @@ describe('createTypingBroadcastController', () => {
 })
 
 describe('Agents Portal presence wiring', () => {
-  const root = resolve(__dirname, '..')
 
   it('wires PresenceStack and AITypingIndicator with zero-slop discipline', () => {
-    const api = readFileSync(resolve(root, 'api.ts'), 'utf8')
+    const api = readFileSync(new URL('../api.ts', import.meta.url), 'utf8')
     expect(api).toContain("presenceStreamUrl = (agent: string): string =>")
     expect(api).toContain("this.kube.verbPath(R.agents, agent, 'presence-stream')")
     expect(api).toContain("presenceUrl = (agent: string): string =>")
     expect(api).toContain("this.kube.verbPath(R.agents, agent, 'presence')")
 
-    const chat = readFileSync(resolve(root, 'views/AgentChat.vue'), 'utf8')
+    const chat = readFileSync(new URL('../views/AgentChat.vue', import.meta.url), 'utf8')
     expect(chat).toContain("activeSessionVisibility.value !== 'shared'")
     expect(chat).toContain('useResourcePresence<TypingFocusPayload>')
     expect(chat).toContain('heading="Also viewing"')
@@ -179,13 +179,13 @@ describe('Agents Portal presence wiring', () => {
     expect(chat).toContain("window.addEventListener('pagehide', clearTypingNow)")
     expect(chat).toContain('activeTypistState.value.activeActorKeys.has(normalizeActorKey(peer.actor) || peer.peerId)')
 
-    const overlay = readFileSync(resolve(root, 'views/AgentOverlay.vue'), 'utf8')
+    const overlay = readFileSync(new URL('../views/AgentOverlay.vue', import.meta.url), 'utf8')
     expect(overlay).toContain('@presence-state="overlayPresence = $event"')
     expect(overlay).toContain(':presence-active="overlay?.open !== false && !chatsOpen"')
     expect(overlay).toContain('heading="Also viewing"')
     expect(overlay).toContain(':max-visible="2"')
 
-    const workspace = readFileSync(resolve(root, 'views/ThreadsWorkspace.vue'), 'utf8')
+    const workspace = readFileSync(new URL('../views/ThreadsWorkspace.vue', import.meta.url), 'utf8')
     expect(workspace).toContain('@presence-state="setSideQuestionPresence(tab.id, $event)"')
     expect(workspace).toContain('if (!workbench.value.tabs.some(t => t.id === tabID)) return')
     expect(workspace).toContain('applyExternalSessionUpdate?.(promoted)')

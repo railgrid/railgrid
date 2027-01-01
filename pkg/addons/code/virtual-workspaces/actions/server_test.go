@@ -304,6 +304,78 @@ func TestConnectionActionMintsAPullCredential(t *testing.T) {
 	}
 }
 
+type listerFixture struct {
+	*backendFixture
+	err error
+}
+
+func (f *listerFixture) ListRepositories(_ context.Context, _ *api.Connection, cred backend.Credential, after string) (*backend.AvailableRepositoryList, error) {
+	if cred.Token != "provider-secret" {
+		f.t.Errorf("listed with credential %q", cred.Token)
+	}
+	if f.err != nil {
+		return nil, f.err
+	}
+	list := &backend.AvailableRepositoryList{Items: []backend.AvailableRepository{{Owner: "acme", Name: "page" + after, Private: true}}}
+	if after == "" {
+		list.Metadata.Continue = "2"
+	}
+	return list, nil
+}
+
+// repository-list answers what the Connection reaches, page by page, and never
+// the credential it asked with.
+func TestRepositoryListAnswersWhatTheConnectionReaches(t *testing.T) {
+	call := func(f *listerFixture, verb, body string) (int, string) {
+		registry := backend.NewRegistry()
+		if err := registry.Register(f); err != nil {
+			t.Fatal(err)
+		}
+		server := New(newWorkspaces(actionObject(t, testConnection()), testSecret()), registry)
+		recorder := httptest.NewRecorder()
+		server.ServeHTTP(recorder, actionRequest(http.MethodPost, kubePath(testCluster, "connections", "git", verb), strings.NewReader(body), testUser))
+		if strings.Contains(recorder.Body.String(), "provider-secret") {
+			t.Fatal("the answer holds the credential")
+		}
+		return recorder.Code, recorder.Body.String()
+	}
+	lister := &listerFixture{backendFixture: &backendFixture{t: t}}
+	for body, want := range map[string]string{
+		`{"input":{"connectionUID":"conn-uid"}}`:                `{"metadata":{"continue":"2"},"items":[{"owner":"acme","name":"page","private":true}]}`,
+		`{"input":{"connectionUID":"conn-uid","continue":"2"}}`: `{"metadata":{},"items":[{"owner":"acme","name":"page2","private":true}]}`,
+	} {
+		if status, got := call(lister, RepositoryList, body); status != http.StatusOK || !strings.Contains(got, want) {
+			t.Errorf("%s = %d %s", body, status, got)
+		}
+	}
+	for name, refused := range map[string]struct {
+		verb, body string
+		status     int
+	}{
+		"another connection's uid": {RepositoryList, `{"input":{"connectionUID":"old-uid"}}`, http.StatusForbidden},
+		"an unknown member":        {RepositoryList, `{"input":{"connectionUID":"conn-uid","owner":"acme"}}`, http.StatusBadRequest},
+		"a continue for a mint":    {MintRegistryToken, `{"input":{"connectionUID":"conn-uid","continue":"2"}}`, http.StatusBadRequest},
+	} {
+		if status, got := call(lister, refused.verb, refused.body); status != refused.status {
+			t.Errorf("%s = %d %s, want %d", name, status, got, refused.status)
+		}
+	}
+	limited := &listerFixture{backendFixture: lister.backendFixture, err: &backend.RateLimitError{Err: errors.New("slow down")}}
+	if status, got := call(limited, RepositoryList, `{"input":{"connectionUID":"conn-uid"}}`); status != http.StatusBadGateway || !strings.Contains(got, `"repositories_unavailable"`) || !strings.Contains(got, `"retryable":true`) {
+		t.Errorf("rate limited = %d %s", status, got)
+	}
+	// A backend that cannot list says so.
+	registry := backend.NewRegistry()
+	if err := registry.Register(&backendFixture{t: t}); err != nil {
+		t.Fatal(err)
+	}
+	recorder := httptest.NewRecorder()
+	New(newWorkspaces(actionObject(t, testConnection()), testSecret()), registry).ServeHTTP(recorder, actionRequest(http.MethodPost, kubePath(testCluster, "connections", "git", RepositoryList), strings.NewReader(`{"input":{"connectionUID":"conn-uid"}}`), testUser))
+	if recorder.Code != http.StatusUnprocessableEntity {
+		t.Errorf("a backend that cannot list = %d", recorder.Code)
+	}
+}
+
 type pushErrorPublisher struct {
 	*backendFixture
 	pushErr error

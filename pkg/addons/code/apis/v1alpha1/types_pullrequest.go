@@ -60,12 +60,25 @@ type PullRequestList struct {
 // PullRequestSpec is what the forge should show.
 // +kubebuilder:validation:XValidation:rule="!has(self.publication) || !has(self.desiredHead)",message="publication and desiredHead are mutually exclusive"
 // +kubebuilder:validation:XValidation:rule="!has(oldSelf.publication) || has(self.publication)",message="publication cannot be cleared after opting in"
+// +kubebuilder:validation:XValidation:rule="!has(self.headRepository) || (has(self.number) && !has(self.desiredHead) && !has(self.publication))",message="headRepository adopts an existing pull request by number and excludes desiredHead and publication"
+// +kubebuilder:validation:XValidation:rule="has(self.headRepository) == has(oldSelf.headRepository) && (!has(self.headRepository) || self.headRepository == oldSelf.headRepository)",message="headRepository is immutable"
 type PullRequestSpec struct {
 	// Number adopts an existing pull request after validating its repository,
 	// head branch and base. Once status.number is recorded it must remain equal.
 	// +optional
 	// +kubebuilder:validation:Minimum=1
 	Number int `json:"number,omitempty"`
+	// HeadRepository is the repository on the forge, as owner/name, that
+	// holds the head branch of an adopted pull request when that is not the
+	// Repository itself: a pull request from a fork. Code observes such a
+	// pull request and posts the reviews and comments asked for; it never
+	// moves the branch and never writes the title or body, which stay the
+	// author's. It needs number, excludes desiredHead and publication, and
+	// does not change.
+	// +optional
+	// +kubebuilder:validation:MaxLength=256
+	// +kubebuilder:validation:Pattern=`^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$`
+	HeadRepository string `json:"headRepository,omitempty"`
 	// Draft creates a new pull request as a draft. Unset preserves the historic
 	// ready-for-review creation behavior.
 	// +optional
@@ -77,7 +90,8 @@ type PullRequestSpec struct {
 	// +kubebuilder:validation:MaxLength=253
 	RepositoryRef string `json:"repositoryRef"`
 	// Branch is the head branch, owned by this pull request: Code moves it to
-	// DesiredHead and never anywhere else.
+	// DesiredHead and never anywhere else. With headRepository it is the
+	// branch's name in that repository, and Code only reads it.
 	// +required
 	// +kubebuilder:validation:MinLength=1
 	// +kubebuilder:validation:MaxLength=255

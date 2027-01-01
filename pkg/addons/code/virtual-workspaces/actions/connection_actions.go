@@ -17,16 +17,24 @@ import (
 	"k8s.io/client-go/dynamic"
 
 	api "github.com/railgrid/railgrid/pkg/addons/code/apis/v1alpha1"
+	"github.com/railgrid/railgrid/pkg/addons/code/backend"
 	"github.com/railgrid/railgrid/pkg/addons/code/utils/tenant"
 	"github.com/railgrid/railgrid/pkg/addons/sdk/virtualworkspace"
 )
 
-// ConnectionInput is the input of every connection-bound action. The UID pins
+// ConnectionInput is in the input of every connection-bound action. The UID pins
 // what the caller saw to what this provider reads with its own identity: a
 // Connection deleted and recreated under the same name between the two reads
 // is a different credential, and the action must fail rather than serve it.
 type ConnectionInput struct {
 	ConnectionUID string `json:"connectionUID"`
+}
+
+// RepositoryListInput is the input of repository-list. Continue is the
+// metadata.continue of the page before, empty for the first.
+type RepositoryListInput struct {
+	ConnectionInput
+	Continue string `json:"continue,omitempty"`
 }
 
 // RegistryTokenOutput is what mint-registry-token returns. It is a pull
@@ -52,15 +60,41 @@ type RegistryTokenOutput struct {
 // has passed and the body has been decoded. provider acts as this provider in
 // the request's cluster; visible is the provider's read of the Connection.
 func (s *Server) runConnection(ctx context.Context, provider dynamic.Interface, req virtualworkspace.Request, visible *unstructured.Unstructured, raw json.RawMessage) (any, *Error) {
-	var in ConnectionInput
-	if err := decodeStrict(raw, &in); err != nil {
+	// Only repository-list takes a continue: to another verb it is unknown.
+	var in RepositoryListInput
+	var err error
+	if req.Verb == RepositoryList {
+		err = decodeStrict(raw, &in)
+	} else {
+		err = decodeStrict(raw, &in.ConnectionInput)
+	}
+	if err != nil {
 		return nil, wireError("invalid_action_input")
 	}
-	conn, data, err := s.resolveConnection(ctx, provider, visible, in)
+	conn, data, err := s.resolveConnection(ctx, provider, visible, in.ConnectionInput)
 	if err != nil {
 		return nil, wireError("action_forbidden")
 	}
 	switch req.Verb {
+	case RepositoryList:
+		implementation, ok := s.Backends.Get(string(conn.Spec.Provider))
+		if !ok {
+			return nil, wireError("unsupported_provider")
+		}
+		lister, ok := implementation.(backend.RepositoryLister)
+		if !ok {
+			return nil, wireError("unsupported_action")
+		}
+		credential, err := s.Credentials.Resolve(ctx, conn, data)
+		if err != nil {
+			return nil, wireError("credential_unavailable")
+		}
+		list, err := lister.ListRepositories(ctx, conn, credential, in.Continue)
+		if err != nil {
+			var limited *backend.RateLimitError
+			return nil, wireErrorRetryable("repositories_unavailable", errors.As(err, &limited))
+		}
+		return list, nil
 	case MintRegistryToken:
 		token, err := s.Credentials.MintRegistryToken(ctx, conn, conn.Status.Login, data)
 		if err != nil {

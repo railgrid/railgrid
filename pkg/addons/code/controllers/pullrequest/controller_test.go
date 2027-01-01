@@ -370,8 +370,38 @@ func TestAdoptionRequiresMatchingOpenSameRepositoryPullRequest(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			got := *base
 			tc.mutate(&got)
-			if validAdoption(&got, "acme/product", "work/task-1", "main") != tc.want {
+			if validAdoption(&got, "acme/product", "", "work/task-1", "main") != tc.want {
 				t.Fatalf("validAdoption = %t, want %t", !tc.want, tc.want)
+			}
+		})
+	}
+}
+
+// A fork's pull request is adopted only by a spec that names the fork, and a
+// spec that names a fork adopts no other head repository: not another fork,
+// and not a branch of the repository itself under the same name.
+func TestAdoptionOfAForkNeedsItsHeadRepositoryNamed(t *testing.T) {
+	fork := &backend.PullRequest{Number: 12, Repository: "acme/product", HeadRepository: "alice/product", Head: "fix", Base: "main", State: "open"}
+	own := &backend.PullRequest{Number: 12, Repository: "acme/product", HeadRepository: "acme/product", Head: "fix", Base: "main", State: "open"}
+	gone := &backend.PullRequest{Number: 12, Repository: "acme/product", Head: "fix", Base: "main", State: "open"}
+	for _, tc := range []struct {
+		name string
+		pr   *backend.PullRequest
+		head string
+		want bool
+	}{
+		{"fork named", fork, "alice/product", true},
+		{"fork named in another case", fork, "Alice/Product", true},
+		{"fork not named", fork, "", false},
+		{"another fork named", fork, "mallory/product", false},
+		{"own branch under a fork's name", own, "alice/product", false},
+		{"own repository named", own, "acme/product", true},
+		{"deleted fork", gone, "alice/product", false},
+		{"deleted fork, none named", gone, "", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := validAdoption(tc.pr, "acme/product", tc.head, "fix", "main"); got != tc.want {
+				t.Fatalf("validAdoption = %t, want %t", got, tc.want)
 			}
 		})
 	}
