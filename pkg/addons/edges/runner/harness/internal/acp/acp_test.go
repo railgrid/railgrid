@@ -2024,18 +2024,20 @@ func TestRootStateUpdateWaitingOnSubagents(t *testing.T) {
 			t.Fatalf("HandleSessionUpdate(%s): %v", update, err)
 		}
 	}
-	focusEvents := func() []string {
-		var out []string
+	type focusRec struct {
+		Type  string `json:"type"`
+		Focus string `json:"focus"`
+		Clear bool   `json:"clear"`
+	}
+	focusEvents := func() []focusRec {
+		var out []focusRec
 		for _, ev := range events {
 			if ev.Type != "progress" {
 				continue
 			}
-			var rec struct {
-				Type  string `json:"type"`
-				Focus string `json:"focus"`
-			}
+			var rec focusRec
 			if json.Unmarshal(ev.Data, &rec) == nil && rec.Type == "railgrid.focus" {
-				out = append(out, rec.Focus)
+				out = append(out, rec)
 			}
 		}
 		return out
@@ -2044,7 +2046,7 @@ func TestRootStateUpdateWaitingOnSubagents(t *testing.T) {
 	// 1. No open subagents: idle emits nothing.
 	sendRoot(`{"sessionUpdate":"state_update","state":"idle"}`)
 	if got := focusEvents(); len(got) != 0 {
-		t.Fatalf("expected no focus with no open subagents, got %v", got)
+		t.Fatalf("expected no focus with no open subagents, got %+v", got)
 	}
 
 	// Register 1 logical subagent with an aliased entry.
@@ -2058,7 +2060,7 @@ func TestRootStateUpdateWaitingOnSubagents(t *testing.T) {
 	// 2. Terminal stopReason on idle emits nothing.
 	sendRoot(`{"sessionUpdate":"state_update","state":{"state":"idle","stopReason":"end_turn"}}`)
 	if got := focusEvents(); len(got) != 0 {
-		t.Fatalf("expected no focus for idle+end_turn, got %v", got)
+		t.Fatalf("expected no focus for idle+end_turn, got %+v", got)
 	}
 
 	// 3. Single open subagent (with alias deduped) clears ActiveReasoningID and emits focus.
@@ -2066,45 +2068,76 @@ func TestRootStateUpdateWaitingOnSubagents(t *testing.T) {
 	if rs.ActiveReasoningID != "" {
 		t.Fatalf("expected ActiveReasoningID cleared, got %q", rs.ActiveReasoningID)
 	}
-	if got := focusEvents(); len(got) != 1 || got[0] != "Waiting on Vue 3 Portal Engineer" {
-		t.Fatalf("focus events = %v, want [Waiting on Vue 3 Portal Engineer]", got)
+	if got := focusEvents(); len(got) != 1 || got[0].Focus != "Waiting on Vue 3 Portal Engineer" || got[0].Clear {
+		t.Fatalf("focus events = %+v, want [Waiting on Vue 3 Portal Engineer]", got)
 	}
 
-	// 5. Transitioning running -> idle resets lastFocus so waiting focus can emit again.
+	// 4. Transitioning running emits a clear event, and idle re-emits the waiting focus.
 	sendRoot(`{"sessionUpdate":"state_update","state":"running"}`)
+	if got := focusEvents(); len(got) != 2 || got[1].Focus != "" || !got[1].Clear {
+		t.Fatalf("expected clear focus event on running, got %+v", got)
+	}
 	sendRoot(`{"sessionUpdate":"state_update","state":"idle"}`)
-	if got := focusEvents(); len(got) != 2 || got[1] != "Waiting on Vue 3 Portal Engineer" {
-		t.Fatalf("expected re-emitted waiting focus after running->idle, got %v", got)
+	if got := focusEvents(); len(got) != 3 || got[2].Focus != "Waiting on Vue 3 Portal Engineer" || got[2].Clear {
+		t.Fatalf("expected re-emitted waiting focus after running->idle, got %+v", got)
 	}
 
-	// 4. Two open subagents emit plural focus listing both roles; grandchildren are ignored.
+	// 5. Two open subagents emit plural focus listing both roles; grandchildren are ignored.
 	sub2 := rs.EnsureSubagent("call-2")
 	sub2.Role = "DAG Engineer"
 	grandchild := rs.EnsureSubagent("gc-1")
 	grandchild.Role = "Nested Helper"
 	grandchild.ParentSubagentID = "call-2"
 	sendRoot(`{"sessionUpdate":"state_update","state":"waiting_for_subagents"}`)
-	if got := focusEvents(); len(got) != 3 || got[2] != "Waiting on 2 subagents · Vue 3 Portal Engineer, DAG Engineer" {
-		t.Fatalf("focus events = %v, want 3rd = Waiting on 2 subagents · Vue 3 Portal Engineer, DAG Engineer", got)
+	if got := focusEvents(); len(got) != 4 || got[3].Focus != "Waiting on 2 subagents · Vue 3 Portal Engineer, DAG Engineer" || got[3].Clear {
+		t.Fatalf("focus events = %+v, want 4th = Waiting on 2 subagents · Vue 3 Portal Engineer, DAG Engineer", got)
 	}
 
-	// 6. Explicit post-subagent update_focus suppresses synthetic waiting focus on idle.
+	// 6. Closing 1 of 2 open subagents refreshes synthetic focus; closing the last clears it.
+	if err := rs.CloseSubagentWithLinked(sub2, harness.SubagentActionCompleted, "", false); err != nil {
+		t.Fatalf("CloseSubagentWithLinked(sub2): %v", err)
+	}
+	if got := focusEvents(); len(got) != 5 || got[4].Focus != "Waiting on Vue 3 Portal Engineer" || got[4].Clear {
+		t.Fatalf("expected refreshed focus after closing sub2, got %+v", got)
+	}
+	if err := rs.CloseSubagentWithLinked(sub1, harness.SubagentActionCompleted, "", false); err != nil {
+		t.Fatalf("CloseSubagentWithLinked(sub1): %v", err)
+	}
+	if got := focusEvents(); len(got) != 6 || got[5].Focus != "" || !got[5].Clear {
+		t.Fatalf("expected clear focus after closing last subagent, got %+v", got)
+	}
+
+	// 7. Explicit post-subagent update_focus suppresses synthetic waiting focus and is NOT cleared on running/close.
+	sub3 := rs.EnsureSubagent("call-3")
+	sub3.Role = "Store Engineer"
+	sendRoot(`{"sessionUpdate":"state_update","state":"idle"}`)
+	if got := focusEvents(); len(got) != 7 || got[6].Focus != "Waiting on Store Engineer" || got[6].Clear {
+		t.Fatalf("expected waiting focus for sub3, got %+v", got)
+	}
 	sendRoot(`{"sessionUpdate":"tool_call","toolCallId":"uf-post","title":"MCP Tool update_focus","status":"in_progress","rawInput":{"ServerName":"platform","ToolName":"update_focus","Arguments":{"focus":"Monitoring Wave 1 build"}}}`)
 	sendRoot(`{"sessionUpdate":"state_update","state":"idle"}`)
-	if got := focusEvents(); len(got) != 3 {
-		t.Fatalf("expected explicit post-subagent update_focus to suppress synthetic waiting focus, got %v", got)
+	if got := focusEvents(); len(got) != 7 {
+		t.Fatalf("expected explicit post-subagent update_focus to suppress synthetic waiting focus, got %+v", got)
+	}
+	sendRoot(`{"sessionUpdate":"state_update","state":"running"}`)
+	if err := rs.CloseSubagentWithLinked(sub3, harness.SubagentActionCompleted, "", false); err != nil {
+		t.Fatalf("CloseSubagentWithLinked(sub3): %v", err)
+	}
+	if got := focusEvents(); len(got) != 7 {
+		t.Fatalf("expected explicit post-subagent update_focus not to be cleared, got %+v", got)
 	}
 
-	// 7. A new subagent lifecycle event clears explicitFocusSinceSubagent so waiting focus resumes.
+	// 8. A new subagent lifecycle event clears explicitFocusSinceSubagent so waiting focus resumes.
+	sub4 := rs.EnsureSubagent("call-4")
+	sub4.Role = "API Engineer"
 	if err := rs.EmitSubagentEvent(harness.SubagentEvent{
-		Action:     harness.SubagentActionCompleted,
-		SubagentID: "call-2",
+		Action:     harness.SubagentActionStarted,
+		SubagentID: "call-4",
 	}); err != nil {
 		t.Fatalf("EmitSubagentEvent: %v", err)
 	}
-	sub2.Closed = true
 	sendRoot(`{"sessionUpdate":"state_update","state":"idle"}`)
-	if got := focusEvents(); len(got) != 4 || got[3] != "Waiting on Vue 3 Portal Engineer" {
-		t.Fatalf("expected waiting focus after subagent completion cleared explicit flag, got %v", got)
+	if got := focusEvents(); len(got) != 8 || got[7].Focus != "Waiting on API Engineer" || got[7].Clear {
+		t.Fatalf("expected waiting focus after subagent lifecycle cleared explicit flag, got %+v", got)
 	}
 }

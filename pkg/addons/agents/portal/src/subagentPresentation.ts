@@ -1,8 +1,11 @@
+import { isMetaTurnTool } from '@portal/agentkit/thread/reducer'
+import { formatSubagentWaitingFocus, isSyntheticSubagentWaitFocus } from '@portal/agentkit/thread/subagentFocus'
 import { presentToolActivity } from './toolExecution'
 import type { SubagentCall, SubagentStatus, SubagentStep, ToolCall } from './types'
 
+export { isSyntheticSubagentWaitFocus }
+
 const MAX_ACTIVITY_CHARS = 80
-const MAX_WAITING_FOCUS_CHARS = 140
 
 function clampLine(raw: string, maxChars: number): string {
   const clean = raw.replace(/\s+/g, ' ').trim()
@@ -42,18 +45,7 @@ export function inferStepToolKind(name: string): string | undefined {
 }
 
 export function isMetaSubagentTool(name?: string): boolean {
-  if (!name) return false
-  const n = name.trim().replace(/^(?:run|mcp tool)\s+/i, '').trim().toLowerCase()
-  return n === 'update_focus'
-    || n === 'update_steps'
-    || n.endsWith(':update_focus')
-    || n.endsWith(': update_focus')
-    || n.endsWith('.update_focus')
-    || n.endsWith('__update_focus')
-    || n.endsWith(':update_steps')
-    || n.endsWith(': update_steps')
-    || n.endsWith('.update_steps')
-    || n.endsWith('__update_steps')
+  return Boolean(name && isMetaTurnTool(name))
 }
 
 export function isSubagentToolStepRunning(step: SubagentStep): boolean {
@@ -137,19 +129,5 @@ export function subagentLiveActivity(subagent: SubagentCall): string {
 }
 
 export function subagentWaitingFocus(subagents: readonly SubagentCall[]): string {
-  const byID = new Map<string, SubagentCall>()
-  for (const sub of subagents) {
-    if (sub.status === 'running') byID.set(sub.id, sub)
-  }
-  const running = [...byID.values()]
-  if (running.length === 0) return ''
-  if (running.length === 1) {
-    const role = running[0].role.trim() || 'subagent'
-    const activity = subagentLiveActivity(running[0])
-    return clampLine(activity ? `Waiting on ${role} · ${activity}` : `Waiting on ${role}`, MAX_WAITING_FOCUS_CHARS)
-  }
-  const limit = running.length <= 3 ? running.length : 2
-  const names = running.slice(0, limit).map(sub => sub.role.trim() || 'Subagent').join(', ')
-  const suffix = running.length > 3 ? `, +${running.length - 2} more` : ''
-  return clampLine(`Waiting on ${running.length} subagents · ${names}${suffix}`, MAX_WAITING_FOCUS_CHARS)
+  return formatSubagentWaitingFocus(subagents, { liveActivity: subagentLiveActivity })
 }

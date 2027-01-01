@@ -644,16 +644,14 @@ func (o *observer) SessionTitle(title string) {
 
 func (o *observer) Focus(focus string) {
 	focus = strings.TrimSpace(focus)
-	if focus == "" {
-		return
-	}
 	es, ok := o.t.sink.(runtime.EventSink)
 	if !ok {
 		return
 	}
 	data, err := json.Marshal(struct {
 		Focus string `json:"focus"`
-	}{Focus: focus})
+		Clear bool   `json:"clear,omitempty"`
+	}{Focus: focus, Clear: focus == ""})
 	if err != nil {
 		o.note(err)
 		return

@@ -423,15 +423,20 @@ function applyTurnMetaEvent(state: ChatState, event: SessionEvent): void {
     const mode = parseModeData(data)
     if (mode) state.modes.set(turnID, mode)
   } else if (event.type === 'x.agents.focus') {
-    const focus = parseFocusData(data)
-    if (focus) {
-      if (!state.focuses) state.focuses = new Map()
-      state.focuses.set(turnID, focus)
-      state.focusMeta ??= new Map()
-      state.focusMeta.set(turnID, {
-        ...(event.seq > 0 ? { eventSeq: event.seq } : {}),
-        ...(event.createdAt ? { updatedAt: event.createdAt } : {}),
-      })
+    if (data.clear === true) {
+      state.focuses?.delete(turnID)
+      state.focusMeta?.delete(turnID)
+    } else {
+      const focus = parseFocusData(data)
+      if (focus) {
+        if (!state.focuses) state.focuses = new Map()
+        state.focuses.set(turnID, focus)
+        state.focusMeta ??= new Map()
+        state.focusMeta.set(turnID, {
+          ...(event.seq > 0 ? { eventSeq: event.seq } : {}),
+          ...(event.createdAt ? { updatedAt: event.createdAt } : {}),
+        })
+      }
     }
   }
 }
@@ -1826,18 +1831,22 @@ function dedupeRenderUI(segment: Segment): void {
   segment.trace = segment.trace.filter(entry => entry.kind !== 'tool' || !drop.has(entry.tool))
 }
 
-function normalizeMetaToolName(name: string): string {
+export function normalizeMetaToolName(name: string): string {
   return name.trim().replace(/^(?:run|mcp tool)\s+/i, '').trim().toLowerCase()
 }
 
-function isMetaFocusTool(name: string): boolean {
+export function isMetaFocusTool(name: string): boolean {
   const n = normalizeMetaToolName(name)
   return n === 'update_focus' || n.endsWith(':update_focus') || n.endsWith(': update_focus') || n.endsWith('.update_focus') || n.endsWith('__update_focus')
 }
 
-function isMetaStepsTool(name: string): boolean {
+export function isMetaStepsTool(name: string): boolean {
   const n = normalizeMetaToolName(name)
   return n === 'update_steps' || n.endsWith(':update_steps') || n.endsWith(': update_steps') || n.endsWith('.update_steps') || n.endsWith('__update_steps')
+}
+
+export function isMetaTurnTool(name: string): boolean {
+  return isMetaFocusTool(name) || isMetaStepsTool(name)
 }
 
 function parseFocusArg(args?: string): string | undefined {

@@ -1951,4 +1951,75 @@ test('reducer marks focusBeforeSubagents across live events, child item.updated,
   })
   const snapMsg = reducer.project(snapState).find(m => m.role === 'assistant')
   assert.equal(snapMsg?.progress?.focusBeforeSubagents, true)
+
+  // 5. x.agents.focus with clear:true deletes focuses and focusMeta on both applyEvent and applySnapshot.
+  reducer.applyEvent(state, { sessionID: S, seq: 8, turnID: 't1', type: 'x.agents.focus', data: { focus: '', clear: true }, createdAt: at(8) })
+  assert.equal(state.focuses?.has('t1'), false)
+  assert.equal(state.focusMeta?.has('t1'), false)
+  assert.equal(reducer.project(state).find(m => m.role === 'assistant')?.progress?.focus, undefined)
+
+  const clearedSnap = reducer.emptyChatState(S)
+  reducer.applySnapshot(clearedSnap, {
+    eventSeq: 12,
+    turns: [{ id: 't1', sessionID: S, actor: 'alice', status: 'running', createdAt: at(0) }],
+    items: [{ sessionID: S, seq: 1, id: 'u1', turnID: 't1', type: 'user_message', role: 'user', status: 'completed', content: 'go', createdAt: at(0), updatedAt: at(0) }],
+    events: [
+      { sessionID: S, seq: 1, turnID: 't1', type: 'x.agents.focus', data: { focus: 'Waiting on Portal Engineer' }, createdAt: at(2) },
+      { sessionID: S, seq: 2, turnID: 't1', type: 'x.agents.focus', data: { focus: '', clear: true }, createdAt: at(3) },
+    ],
+    requests: [],
+  })
+  assert.equal(clearedSnap.focuses?.has('t1'), false)
+  assert.equal(clearedSnap.focusMeta?.has('t1'), false)
+  assert.equal(reducer.project(clearedSnap).find(m => m.role === 'assistant')?.progress?.focus, undefined)
+})
+
+test('shared subagentFocus and isMetaTurnTool helpers', async () => {
+  const [composer, conversation, pullRequests, sessionFreshness, question, subagentFocus] = await Promise.all([
+    load('composer.ts', {}),
+    load('conversation.ts', {}),
+    load('thread/pullRequests.ts', {}),
+    load('thread/sessionFreshness.ts', {}),
+    load('thread/question.ts', {}),
+    load('thread/subagentFocus.ts'),
+  ])
+  const reducer = await load('thread/reducer.ts', { '../composer': composer, '../conversation': conversation, './pullRequests': pullRequests, './sessionFreshness': sessionFreshness, './question': question })
+  assert.equal(reducer.isMetaTurnTool('update_focus'), true)
+  assert.equal(reducer.isMetaTurnTool('MCP Tool platform__update_steps'), true)
+  assert.equal(reducer.isMetaTurnTool('read_file'), false)
+
+  const sub = (id, role, status = 'running', agentType) => ({
+    itemID: id, seq: 1, id, role, status, steps: [], ...(agentType ? { agentType } : {}),
+  })
+  assert.equal(subagentFocus.formatSubagentWaitingFocus([]), '')
+  assert.equal(
+    subagentFocus.formatSubagentWaitingFocus([sub('1', 'Vue 3 Portal Engineer')]),
+    'Waiting on Vue 3 Portal Engineer',
+  )
+  assert.equal(
+    subagentFocus.formatSubagentWaitingFocus([
+      sub('1', 'DAG Engineer'),
+      sub('1', 'DAG Engineer'),
+      sub('2', 'Vue 3 Portal Engineer'),
+    ]),
+    'Waiting on 2 subagents · DAG Engineer, Vue 3 Portal Engineer',
+  )
+  assert.equal(
+    subagentFocus.formatSubagentWaitingFocus([
+      sub('1', 'Alpha'),
+      sub('2', 'Beta'),
+      sub('3', 'Gamma'),
+      sub('4', 'Delta'),
+    ]),
+    'Waiting on 4 subagents · Alpha, Beta, +2 more',
+  )
+
+  const finished = [sub('1', 'Vue 3 Portal Engineer', 'completed', 'frontend-worker')]
+  assert.equal(subagentFocus.isSyntheticSubagentWaitFocus('Waiting on Vue 3 Portal Engineer', finished), true)
+  assert.equal(subagentFocus.isSyntheticSubagentWaitFocus('Waiting on Vue 3 Portal Engineer · Editing App.vue', finished), true)
+  assert.equal(subagentFocus.isSyntheticSubagentWaitFocus('Waiting on frontend-worker', finished), true)
+  assert.equal(subagentFocus.isSyntheticSubagentWaitFocus('Waiting on 2 subagents · Alpha, Beta', finished), true)
+  assert.equal(subagentFocus.isSyntheticSubagentWaitFocus('Waiting on subagent', finished), true)
+  assert.equal(subagentFocus.isSyntheticSubagentWaitFocus('Waiting on CI approval', finished), false)
+  assert.equal(subagentFocus.isSyntheticSubagentWaitFocus('Waiting on Vue 3 Portal Engineer', []), false)
 })

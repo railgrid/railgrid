@@ -353,3 +353,15 @@ func TestFocusContextUsageAndToolUpdatePreserveOutput(t *testing.T) {
 		t.Fatalf("expected ToolEnd to preserve streamed output, got %+v", rec.toolEnds)
 	}
 }
+
+func TestFocusClearForwardedOnlyWhenExplicit(t *testing.T) {
+	rec := &focusUsageUpdateRecorder{}
+	s := newStream(rec, 0)
+	s.observe(event(1, runner.EventProgress, "", `{"type":"railgrid.focus","focus":"Waiting on Portal Engineer"}`))
+	s.observe(event(2, runner.EventProgress, "", `{"type":"railgrid.focus","focus":""}`))
+	s.observe(event(3, runner.EventProgress, "", `{"type":"railgrid.focus","focus":"","clear":true}`))
+
+	if len(rec.focuses) != 2 || rec.focuses[0] != "Waiting on Portal Engineer" || rec.focuses[1] != "" {
+		t.Fatalf("focuses = %#v, want [\"Waiting on Portal Engineer\", \"\"]", rec.focuses)
+	}
+}

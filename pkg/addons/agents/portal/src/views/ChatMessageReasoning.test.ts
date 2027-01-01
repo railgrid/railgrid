@@ -3,7 +3,7 @@ import { computed, effectScope, nextTick, reactive, ref, watch } from 'vue'
 import { describe, expect, it, vi } from 'vitest'
 import { aiTurnProgressLifecycleOverride, isAITurnProgressActive, isAITurnProgressFocusActive } from '@portal/agentkit/conversation'
 import { presentToolActivity } from '../toolExecution'
-import { subagentWaitingFocus } from '../subagentPresentation'
+import { isSyntheticSubagentWaitFocus, subagentWaitingFocus } from '../subagentPresentation'
 import chatMessageSource from './ChatMessage.vue?raw'
 import { pendingIsQuestion, type ChatMessage } from '../types'
 
@@ -74,7 +74,7 @@ function setupReasoningRuntime(initialMessage: ChatMessage, options: {
     'useShowThinking', 'inlineHover', 'sanitizedMarkdown',
     'stoppedTurn', 'stoppedLabel', 'runFailurePresentation',
     'sanitizeTechnicalDiagnostic', 'useTurnWorkDuration',
-    'formatAIWorkedDuration', 'aiTurnProgressLabel', 'aiTurnProgressLifecycleOverride', 'isAITurnProgressActive', 'isAITurnProgressFocusActive', 'presentToolActivity', 'subagentWaitingFocus', 'pendingIsQuestion', 'toolsByID', 'expanded', 'progressChoice',
+    'formatAIWorkedDuration', 'aiTurnProgressLabel', 'aiTurnProgressLifecycleOverride', 'isAITurnProgressActive', 'isAITurnProgressFocusActive', 'presentToolActivity', 'isSyntheticSubagentWaitFocus', 'subagentWaitingFocus', 'pendingIsQuestion', 'toolsByID', 'expanded', 'progressChoice',
     `${compiled}
     return {
       showThinking,
@@ -118,6 +118,7 @@ function setupReasoningRuntime(initialMessage: ChatMessage, options: {
     isAITurnProgressActive,
     isAITurnProgressFocusActive,
     presentToolActivity,
+    isSyntheticSubagentWaitFocus,
     subagentWaitingFocus,
     pendingIsQuestion,
     computed(() => {
@@ -992,6 +993,71 @@ describe('ChatMessage reasoning trace rendering', () => {
       expect(thinkingWithSub.progressFocus.value).toBe('Reviewing subagent output shape')
     } finally {
       thinkingWithSub.stop()
+    }
+
+    // After all subagents finish, leftover synthetic "Waiting on …" focus is suppressed.
+    const settledSingleSynthetic = setupReasoningRuntime({
+      id: 'm-sub-settled-single',
+      role: 'assistant',
+      content: 'All subagents completed; summarizing results.',
+      tools: [],
+      streaming: true,
+      progress: {
+        status: 'running',
+        focus: 'Waiting on Vue 3 Portal Engineer',
+        trace: [
+          { id: 'sa-1', kind: 'subagent', subagent: { itemID: 'sa-1', seq: 2, id: 'sub-1', role: 'Vue 3 Portal Engineer', status: 'completed', steps: [] } },
+        ],
+      },
+    })
+    try {
+      expect(settledSingleSynthetic.progressFocus.value).toBe('')
+      expect(settledSingleSynthetic.showTrailingFocus.value).toBe(false)
+    } finally {
+      settledSingleSynthetic.stop()
+    }
+
+    const settledPluralSyntheticWithTool = setupReasoningRuntime({
+      id: 'm-sub-settled-plural',
+      role: 'assistant',
+      content: 'All subagents completed; running final check.',
+      tools: [{ id: 'tc-final', name: 'read_file', kind: 'read', args: JSON.stringify({ path: 'pkg/final.go' }), pending: true }],
+      streaming: true,
+      progress: {
+        status: 'running',
+        focus: 'Waiting on 2 subagents · DAG Engineer, Portal Engineer',
+        trace: [
+          { id: 'sa-1', kind: 'subagent', subagent: { itemID: 'sa-1', seq: 2, id: 'sub-1', role: 'DAG Engineer', status: 'completed', steps: [] } },
+          { id: 'sa-2', kind: 'subagent', subagent: { itemID: 'sa-2', seq: 3, id: 'sub-2', role: 'Portal Engineer', status: 'completed', steps: [] } },
+          { id: 't-final', kind: 'tool', tool: { id: 'tc-final', name: 'read_file', kind: 'read', args: JSON.stringify({ path: 'pkg/final.go' }), pending: true } },
+        ],
+      },
+    })
+    try {
+      expect(settledPluralSyntheticWithTool.progressFocus.value).toBe('Reading final.go')
+    } finally {
+      settledPluralSyntheticWithTool.stop()
+    }
+
+    // Legitimate post-subagent explicit focus like "Waiting on CI approval" is preserved.
+    const settledLegitWait = setupReasoningRuntime({
+      id: 'm-sub-settled-legit',
+      role: 'assistant',
+      content: 'Subagents done; opened PR.',
+      tools: [],
+      streaming: true,
+      progress: {
+        status: 'running',
+        focus: 'Waiting on CI approval',
+        trace: [
+          { id: 'sa-1', kind: 'subagent', subagent: { itemID: 'sa-1', seq: 2, id: 'sub-1', role: 'Vue 3 Portal Engineer', status: 'completed', steps: [] } },
+        ],
+      },
+    })
+    try {
+      expect(settledLegitWait.progressFocus.value).toBe('Waiting on CI approval')
+    } finally {
+      settledLegitWait.stop()
     }
 
     expect(chatMessageSource).toContain('data-testid="trailing-turn-focus"')

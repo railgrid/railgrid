@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { subagentLiveActivity, subagentVerbLabel, subagentWaitingFocus } from './subagentPresentation'
+import { isSyntheticSubagentWaitFocus, subagentLiveActivity, subagentVerbLabel, subagentWaitingFocus } from './subagentPresentation'
 import type { SubagentCall } from './types'
 
 function makeSubagent(overrides: Partial<SubagentCall> = {}): SubagentCall {
@@ -108,5 +108,18 @@ describe('subagentPresentation', () => {
         steps: [{ id: 't1', kind: 'tool', name: 'edit_file', args: JSON.stringify({ path: 'src/App.vue' }), status: 'in_progress' }],
       }),
     ])).toBe('Waiting on Vue 3 Portal Engineer · Editing App.vue')
+  })
+
+  it('detects synthetic subagent waiting focus without matching unrelated explicit focus', () => {
+    const subs = [
+      makeSubagent({ role: 'Vue 3 Portal Engineer', agentType: 'portal-worker', status: 'completed' }),
+    ]
+    expect(isSyntheticSubagentWaitFocus('Waiting on Vue 3 Portal Engineer', subs)).toBe(true)
+    expect(isSyntheticSubagentWaitFocus('Waiting on Vue 3 Portal Engineer · Editing App.vue', subs)).toBe(true)
+    expect(isSyntheticSubagentWaitFocus('Waiting on portal-worker', subs)).toBe(true)
+    expect(isSyntheticSubagentWaitFocus('Waiting on 2 subagents · Alpha, Beta', subs)).toBe(true)
+    expect(isSyntheticSubagentWaitFocus('Waiting on subagent', subs)).toBe(true)
+    expect(isSyntheticSubagentWaitFocus('Waiting on CI approval', subs)).toBe(false)
+    expect(isSyntheticSubagentWaitFocus('Waiting on Vue 3 Portal Engineer', [])).toBe(false)
   })
 })

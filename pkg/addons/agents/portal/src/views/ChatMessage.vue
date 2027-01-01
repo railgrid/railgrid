@@ -54,7 +54,7 @@ import { ANNOTATION_FALLBACK_PROMPT, annotationSelectorLabel } from '../annotati
 import { runFailurePresentation, sanitizeTechnicalDiagnostic, type FailureRecoveryTarget, type RunFailurePhase } from '../failure-presentation'
 import { questionPresentation, skippedQuestionResponse } from '../question-presentation'
 import { presentToolActivity, toolOutcome, toolOutcomeLabel } from '../toolExecution'
-import { subagentWaitingFocus } from '../subagentPresentation'
+import { isSyntheticSubagentWaitFocus, subagentWaitingFocus } from '../subagentPresentation'
 import { fmtDuration, fmtTokens, fmtUSD, pendingIsQuestion, type ChatMessage, type ChatTraceBlock, type QuestionAnswers, type QuestionReply, type ToolCall } from '../types'
 import { attachCodeCopy, attachMarkdownImages, renderAssistantReply, stripFileLinks, type FileLinkIndex, type FileLinkTarget } from '../vue/chat'
 import { createAttachmentImageHydrator, createRichMarkdownHydrator, type AttachmentImageLoader } from '../vue/chat'
@@ -685,22 +685,29 @@ const progressLifecycle = computed(() =>
     waitingOn: effectiveWaitingOn.value,
   }),
 )
-const runningSubagents = computed(() =>
+const allSubagents = computed(() =>
   progressTrace.value
-    .filter((block): block is Extract<ChatTraceBlock, { kind: 'subagent' }> =>
-      block.kind === 'subagent' && block.subagent.status === 'running')
+    .filter((block): block is Extract<ChatTraceBlock, { kind: 'subagent' }> => block.kind === 'subagent')
     .map(block => block.subagent),
+)
+const runningSubagents = computed(() =>
+  allSubagents.value.filter(sub => sub.status === 'running'),
 )
 const progressFocus = computed(() => {
   if (!isAITurnProgressActive(progressStatus.value)) return ''
   if (progressLifecycle.value.focus !== undefined) return progressLifecycle.value.focus
   const explicit = props.message.progress?.focus?.trim()
-  const isStaleForSubagents = Boolean(
+  const isStaleWhileSubagentsRunning = Boolean(
     runningSubagents.value.length > 0
     && explicit
     && (props.message.progress?.focusBeforeSubagents || /^Waiting on\b/i.test(explicit)),
   )
-  const freshExplicit = isStaleForSubagents ? '' : explicit
+  const isStaleAfterSubagentsFinished = Boolean(
+    runningSubagents.value.length === 0
+    && allSubagents.value.length > 0
+    && isSyntheticSubagentWaitFocus(explicit, allSubagents.value),
+  )
+  const freshExplicit = (isStaleWhileSubagentsRunning || isStaleAfterSubagentsFinished) ? '' : explicit
   if (freshExplicit) return freshExplicit
   for (let i = progressTrace.value.length - 1; i >= 0; i--) {
     const block = progressTrace.value[i]
@@ -737,7 +744,7 @@ const progressFocus = computed(() => {
       if (presented.title) return presented.title
     }
   }
-  if (explicit) return explicit
+  if (explicit && !isStaleAfterSubagentsFinished) return explicit
   if (activeThinkingHidden.value) return 'Thinking…'
   if (!props.message.content.trim()) return 'Thinking…'
   return ''

@@ -1860,6 +1860,12 @@ describe('reducer', () => {
       eventSeq: 10,
     })
     expect(project(snapState).find(m => m.role === 'assistant')?.progress?.focusBeforeSubagents).toBe(true)
+
+    // x.agents.focus with clear:true removes focus and focusBeforeSubagents.
+    applyEvent(state, { sessionID: S, seq: 8, turnID: 't1', type: 'x.agents.focus', data: { focus: '', clear: true }, createdAt: at(8) })
+    msg = project(state).find(m => m.role === 'assistant')!
+    expect(msg.progress?.focus).toBeUndefined()
+    expect(msg.progress?.focusBeforeSubagents).toBeUndefined()
   })
 
   it('dedupes optionId in approvals and parses/clamps MCP-wrapped railgrid.plan_review results', () => {
