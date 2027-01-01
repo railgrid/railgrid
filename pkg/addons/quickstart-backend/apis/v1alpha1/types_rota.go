@@ -24,7 +24,7 @@ import (
 // its current spec.
 const ConditionReady = "Ready"
 
-// +kubebuilder:object:root=true
+// +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
 // +kubebuilder:subresource:status
 // +kubebuilder:resource:path=rotas,scope=Cluster
 // +kubebuilder:printcolumn:name="Members",type="integer",JSONPath=".status.members"
@@ -44,7 +44,7 @@ type Rota struct {
 	Status            RotaStatus `json:"status,omitempty"`
 }
 
-// +kubebuilder:object:root=true
+// +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
 
 // RotaList is a list of Rotas.
 type RotaList struct {

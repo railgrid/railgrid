@@ -1,21 +1,20 @@
 apiVersion: apis.kcp.io/v1alpha1
 kind: APIResourceSchema
 metadata:
-  name: v261205-7f985ee35.skills.apps.ai.railgrid.ai
+  name: v270101-604845763.session-list.agents.ai.railgrid.ai
 spec:
-  group: apps.ai.railgrid.ai
+  group: agents.ai.railgrid.ai
   names:
-    kind: SkillsRequest
-    listKind: SkillsRequestList
-    plural: skills
-    singular: skillsrequest
+    kind: SessionListRequest
+    listKind: SessionListRequestList
+    plural: session-list
+    singular: sessionlistrequest
   scope: Cluster
   versions:
   - name: v1alpha1
     schema:
-      description: |-
-        SkillsRequest is the payload of the "skills" custom subresource on projects: it
-        is the project's skill catalog.
+      description: 'SessionListRequest is the payload of the "session-list" verb:
+        list the agent''s sessions a caller can see.'
       properties:
         apiVersion:
           description: |-
@@ -25,7 +24,7 @@ spec:
             More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources
           type: string
         input:
-          description: Input is the request body's "input" member.
+          description: Input is the request body.
           type: object
           x-kubernetes-preserve-unknown-fields: true
         kind:
@@ -38,10 +37,6 @@ spec:
           type: string
         metadata:
           type: object
-        result:
-          description: Result is the response's "result" member.
-          type: object
-          x-kubernetes-preserve-unknown-fields: true
       type: object
     served: true
     storage: true

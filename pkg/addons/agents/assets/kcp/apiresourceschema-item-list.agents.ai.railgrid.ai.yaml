@@ -1,22 +1,20 @@
 apiVersion: apis.kcp.io/v1alpha1
 kind: APIResourceSchema
 metadata:
-  name: v261218-ba93a291b.embeddable-projects.apps.ai.railgrid.ai
+  name: v270101-604845763.item-list.agents.ai.railgrid.ai
 spec:
-  group: apps.ai.railgrid.ai
+  group: agents.ai.railgrid.ai
   names:
-    kind: EmbeddableProjectsRequest
-    listKind: EmbeddableProjectsRequestList
-    plural: embeddable-projects
-    singular: embeddableprojectsrequest
+    kind: ItemListRequest
+    listKind: ItemListRequestList
+    plural: item-list
+    singular: itemlistrequest
   scope: Cluster
   versions:
   - name: v1alpha1
     schema:
-      description: |-
-        EmbeddableProjectsRequest is the payload of the "embeddable-projects"
-        custom subresource on studios: it lists workspace projects available for
-        embedding in work-suite artifacts.
+      description: 'ItemListRequest is the payload of the "item-list" verb: page a
+        session''s transcript.'
       properties:
         apiVersion:
           description: |-
@@ -26,7 +24,7 @@ spec:
             More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources
           type: string
         input:
-          description: Input is the request body's "input" member.
+          description: Input is the request body.
           type: object
           x-kubernetes-preserve-unknown-fields: true
         kind:
@@ -39,10 +37,6 @@ spec:
           type: string
         metadata:
           type: object
-        result:
-          description: Result is the response's "result" member.
-          type: object
-          x-kubernetes-preserve-unknown-fields: true
       type: object
     served: true
     storage: true

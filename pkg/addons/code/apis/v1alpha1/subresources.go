@@ -27,9 +27,13 @@ package v1alpha1
 // These types are that schema, generated like every other kind: controller-gen
 // → apigen → assets/kcp, whose names `make codegen` writes into the APIExport.
 //
-// Nothing is stored under them. Input and Result are the two halves of the
-// envelope the verb speaks (virtual-workspaces/actions/wire.go); they start
-// untyped and are narrowed as each verb's contract is written down.
+// Nothing is stored under them. A verb has two types: <Verb>Request, the kind
+// the schema is generated from, carries the body's "input" member, and
+// <Verb>Response the envelope's "result" member
+// (virtual-workspaces/actions/wire.go). A verb that lists is named
+// "<kind>-list", which makes them <Kind>ListRequest and <Kind>ListResponse.
+// Both halves start untyped and are narrowed as each verb's contract is
+// written down.
 
 import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -41,7 +45,7 @@ import (
 // with the file; the console reads it through kcp from the add-on's own
 // workspace, which binds the export for that.
 //
-// +kubebuilder:object:root=true
+// +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
 // +kubebuilder:storageversion
 // +kubebuilder:resource:path=ui,scope=Cluster
 type UIRequest struct {
@@ -53,7 +57,7 @@ type UIRequest struct {
 // endpoint, with the tools of the code add-on. A resource of the workspace,
 // not a verb on one object, forwarded to the add-on like a verb.
 //
-// +kubebuilder:object:root=true
+// +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
 // +kubebuilder:storageversion
 // +kubebuilder:resource:path=mcp,scope=Cluster
 type McpRequest struct {
@@ -64,6 +68,10 @@ type McpRequest struct {
 	// +optional
 	// +kubebuilder:pruning:PreserveUnknownFields
 	Input runtime.RawExtension `json:"input,omitempty"`
+}
+
+// McpResponse is what the "mcp" verb answers with.
+type McpResponse struct {
 	// Result is the response's "result" member.
 	// +optional
 	// +kubebuilder:pruning:PreserveUnknownFields
@@ -72,7 +80,7 @@ type McpRequest struct {
 
 // BranchHeadRequest is the payload of the "branch-head" custom subresource on repositories.
 //
-// +kubebuilder:object:root=true
+// +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
 // +kubebuilder:storageversion
 // +kubebuilder:resource:path=branch-head,scope=Cluster
 type BranchHeadRequest struct {
@@ -83,18 +91,22 @@ type BranchHeadRequest struct {
 	// +optional
 	// +kubebuilder:pruning:PreserveUnknownFields
 	Input runtime.RawExtension `json:"input,omitempty"`
+}
+
+// BranchHeadResponse is what the "branch-head" verb answers with.
+type BranchHeadResponse struct {
 	// Result is the response's "result" member.
 	// +optional
 	// +kubebuilder:pruning:PreserveUnknownFields
 	Result runtime.RawExtension `json:"result,omitempty"`
 }
 
-// BranchesRequest is the payload of the "branches" custom subresource on repositories.
+// BranchListRequest is the payload of the "branch-list" custom subresource on repositories.
 //
-// +kubebuilder:object:root=true
+// +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
 // +kubebuilder:storageversion
-// +kubebuilder:resource:path=branches,scope=Cluster
-type BranchesRequest struct {
+// +kubebuilder:resource:path=branch-list,scope=Cluster
+type BranchListRequest struct {
 	metav1.TypeMeta   `json:",inline"`
 	metav1.ObjectMeta `json:"metadata,omitempty"`
 
@@ -102,6 +114,10 @@ type BranchesRequest struct {
 	// +optional
 	// +kubebuilder:pruning:PreserveUnknownFields
 	Input runtime.RawExtension `json:"input,omitempty"`
+}
+
+// BranchListResponse is what the "branch-list" verb answers with.
+type BranchListResponse struct {
 	// Result is the response's "result" member.
 	// +optional
 	// +kubebuilder:pruning:PreserveUnknownFields
@@ -110,7 +126,7 @@ type BranchesRequest struct {
 
 // CheckoutRequest is the payload of the "checkout" custom subresource on repositories.
 //
-// +kubebuilder:object:root=true
+// +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
 // +kubebuilder:storageversion
 // +kubebuilder:resource:path=checkout,scope=Cluster
 type CheckoutRequest struct {
@@ -121,18 +137,22 @@ type CheckoutRequest struct {
 	// +optional
 	// +kubebuilder:pruning:PreserveUnknownFields
 	Input runtime.RawExtension `json:"input,omitempty"`
+}
+
+// CheckoutResponse is what the "checkout" verb answers with.
+type CheckoutResponse struct {
 	// Result is the response's "result" member.
 	// +optional
 	// +kubebuilder:pruning:PreserveUnknownFields
 	Result runtime.RawExtension `json:"result,omitempty"`
 }
 
-// CommentsRequest is the payload of the "comments" custom subresource on repositories.
+// CommentListRequest is the payload of the "comment-list" custom subresource on repositories.
 //
-// +kubebuilder:object:root=true
+// +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
 // +kubebuilder:storageversion
-// +kubebuilder:resource:path=comments,scope=Cluster
-type CommentsRequest struct {
+// +kubebuilder:resource:path=comment-list,scope=Cluster
+type CommentListRequest struct {
 	metav1.TypeMeta   `json:",inline"`
 	metav1.ObjectMeta `json:"metadata,omitempty"`
 
@@ -140,6 +160,10 @@ type CommentsRequest struct {
 	// +optional
 	// +kubebuilder:pruning:PreserveUnknownFields
 	Input runtime.RawExtension `json:"input,omitempty"`
+}
+
+// CommentListResponse is what the "comment-list" verb answers with.
+type CommentListResponse struct {
 	// Result is the response's "result" member.
 	// +optional
 	// +kubebuilder:pruning:PreserveUnknownFields
@@ -148,7 +172,7 @@ type CommentsRequest struct {
 
 // CommitRequest is the payload of the "commit" custom subresource on repositories.
 //
-// +kubebuilder:object:root=true
+// +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
 // +kubebuilder:storageversion
 // +kubebuilder:resource:path=commit,scope=Cluster
 type CommitRequest struct {
@@ -159,6 +183,10 @@ type CommitRequest struct {
 	// +optional
 	// +kubebuilder:pruning:PreserveUnknownFields
 	Input runtime.RawExtension `json:"input,omitempty"`
+}
+
+// CommitResponse is what the "commit" verb answers with.
+type CommitResponse struct {
 	// Result is the response's "result" member.
 	// +optional
 	// +kubebuilder:pruning:PreserveUnknownFields
@@ -167,7 +195,7 @@ type CommitRequest struct {
 
 // CreatePullRequestRequest is the payload of the "create-pull-request" custom subresource on repositories.
 //
-// +kubebuilder:object:root=true
+// +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
 // +kubebuilder:storageversion
 // +kubebuilder:resource:path=create-pull-request,scope=Cluster
 type CreatePullRequestRequest struct {
@@ -178,6 +206,10 @@ type CreatePullRequestRequest struct {
 	// +optional
 	// +kubebuilder:pruning:PreserveUnknownFields
 	Input runtime.RawExtension `json:"input,omitempty"`
+}
+
+// CreatePullRequestResponse is what the "create-pull-request" verb answers with.
+type CreatePullRequestResponse struct {
 	// Result is the response's "result" member.
 	// +optional
 	// +kubebuilder:pruning:PreserveUnknownFields
@@ -186,7 +218,7 @@ type CreatePullRequestRequest struct {
 
 // FeedbackRequest is the payload of the "feedback" custom subresource on repositories.
 //
-// +kubebuilder:object:root=true
+// +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
 // +kubebuilder:storageversion
 // +kubebuilder:resource:path=feedback,scope=Cluster
 type FeedbackRequest struct {
@@ -197,6 +229,10 @@ type FeedbackRequest struct {
 	// +optional
 	// +kubebuilder:pruning:PreserveUnknownFields
 	Input runtime.RawExtension `json:"input,omitempty"`
+}
+
+// FeedbackResponse is what the "feedback" verb answers with.
+type FeedbackResponse struct {
 	// Result is the response's "result" member.
 	// +optional
 	// +kubebuilder:pruning:PreserveUnknownFields
@@ -205,7 +241,7 @@ type FeedbackRequest struct {
 
 // FindPullRequestRequest is the payload of the "find-pull-request" custom subresource on repositories.
 //
-// +kubebuilder:object:root=true
+// +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
 // +kubebuilder:storageversion
 // +kubebuilder:resource:path=find-pull-request,scope=Cluster
 type FindPullRequestRequest struct {
@@ -216,6 +252,10 @@ type FindPullRequestRequest struct {
 	// +optional
 	// +kubebuilder:pruning:PreserveUnknownFields
 	Input runtime.RawExtension `json:"input,omitempty"`
+}
+
+// FindPullRequestResponse is what the "find-pull-request" verb answers with.
+type FindPullRequestResponse struct {
 	// Result is the response's "result" member.
 	// +optional
 	// +kubebuilder:pruning:PreserveUnknownFields
@@ -224,7 +264,7 @@ type FindPullRequestRequest struct {
 
 // MintCloneTokenRequest is the payload of the "mint-clone-token" custom subresource on repositories.
 //
-// +kubebuilder:object:root=true
+// +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
 // +kubebuilder:storageversion
 // +kubebuilder:resource:path=mint-clone-token,scope=Cluster
 type MintCloneTokenRequest struct {
@@ -235,6 +275,10 @@ type MintCloneTokenRequest struct {
 	// +optional
 	// +kubebuilder:pruning:PreserveUnknownFields
 	Input runtime.RawExtension `json:"input,omitempty"`
+}
+
+// MintCloneTokenResponse is what the "mint-clone-token" verb answers with.
+type MintCloneTokenResponse struct {
 	// Result is the response's "result" member.
 	// +optional
 	// +kubebuilder:pruning:PreserveUnknownFields
@@ -243,7 +287,7 @@ type MintCloneTokenRequest struct {
 
 // MintRegistryTokenRequest is the payload of the "mint-registry-token" custom subresource on connections.
 //
-// +kubebuilder:object:root=true
+// +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
 // +kubebuilder:storageversion
 // +kubebuilder:resource:path=mint-registry-token,scope=Cluster
 type MintRegistryTokenRequest struct {
@@ -254,6 +298,10 @@ type MintRegistryTokenRequest struct {
 	// +optional
 	// +kubebuilder:pruning:PreserveUnknownFields
 	Input runtime.RawExtension `json:"input,omitempty"`
+}
+
+// MintRegistryTokenResponse is what the "mint-registry-token" verb answers with.
+type MintRegistryTokenResponse struct {
 	// Result is the response's "result" member.
 	// +optional
 	// +kubebuilder:pruning:PreserveUnknownFields
@@ -262,7 +310,7 @@ type MintRegistryTokenRequest struct {
 
 // PrepareSnapshotRequest is the payload of the "prepare-snapshot" custom subresource on repositories.
 //
-// +kubebuilder:object:root=true
+// +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
 // +kubebuilder:storageversion
 // +kubebuilder:resource:path=prepare-snapshot,scope=Cluster
 type PrepareSnapshotRequest struct {
@@ -273,6 +321,10 @@ type PrepareSnapshotRequest struct {
 	// +optional
 	// +kubebuilder:pruning:PreserveUnknownFields
 	Input runtime.RawExtension `json:"input,omitempty"`
+}
+
+// PrepareSnapshotResponse is what the "prepare-snapshot" verb answers with.
+type PrepareSnapshotResponse struct {
 	// Result is the response's "result" member.
 	// +optional
 	// +kubebuilder:pruning:PreserveUnknownFields
@@ -281,7 +333,7 @@ type PrepareSnapshotRequest struct {
 
 // PublishSnapshotRequest is the payload of the "publish-snapshot" custom subresource on repositories.
 //
-// +kubebuilder:object:root=true
+// +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
 // +kubebuilder:storageversion
 // +kubebuilder:resource:path=publish-snapshot,scope=Cluster
 type PublishSnapshotRequest struct {
@@ -292,6 +344,10 @@ type PublishSnapshotRequest struct {
 	// +optional
 	// +kubebuilder:pruning:PreserveUnknownFields
 	Input runtime.RawExtension `json:"input,omitempty"`
+}
+
+// PublishSnapshotResponse is what the "publish-snapshot" verb answers with.
+type PublishSnapshotResponse struct {
 	// Result is the response's "result" member.
 	// +optional
 	// +kubebuilder:pruning:PreserveUnknownFields
@@ -300,7 +356,7 @@ type PublishSnapshotRequest struct {
 
 // PullRequestRequest is the payload of the "pull-request" custom subresource on repositories.
 //
-// +kubebuilder:object:root=true
+// +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
 // +kubebuilder:storageversion
 // +kubebuilder:resource:path=pull-request,scope=Cluster
 type PullRequestRequest struct {
@@ -311,6 +367,10 @@ type PullRequestRequest struct {
 	// +optional
 	// +kubebuilder:pruning:PreserveUnknownFields
 	Input runtime.RawExtension `json:"input,omitempty"`
+}
+
+// PullRequestResponse is what the "pull-request" verb answers with.
+type PullRequestResponse struct {
 	// Result is the response's "result" member.
 	// +optional
 	// +kubebuilder:pruning:PreserveUnknownFields
@@ -319,7 +379,7 @@ type PullRequestRequest struct {
 
 // PullRequestListRequest is the payload of the "pull-request-list" custom subresource on repositories.
 //
-// +kubebuilder:object:root=true
+// +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
 // +kubebuilder:storageversion
 // +kubebuilder:resource:path=pull-request-list,scope=Cluster
 type PullRequestListRequest struct {
@@ -330,6 +390,10 @@ type PullRequestListRequest struct {
 	// +optional
 	// +kubebuilder:pruning:PreserveUnknownFields
 	Input runtime.RawExtension `json:"input,omitempty"`
+}
+
+// PullRequestListResponse is what the "pull-request-list" verb answers with.
+type PullRequestListResponse struct {
 	// Result is the response's "result" member.
 	// +optional
 	// +kubebuilder:pruning:PreserveUnknownFields
@@ -337,7 +401,7 @@ type PullRequestListRequest struct {
 }
 
 // ReadyRequest is the payload of the "ready" custom subresource on pullrequests.
-// +kubebuilder:object:root=true
+// +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
 // +kubebuilder:storageversion
 // +kubebuilder:resource:path=ready,scope=Cluster
 type ReadyRequest struct {
@@ -346,13 +410,17 @@ type ReadyRequest struct {
 	// +optional
 	// +kubebuilder:pruning:PreserveUnknownFields
 	Input runtime.RawExtension `json:"input,omitempty"`
+}
+
+// ReadyResponse is what the "ready" verb answers with.
+type ReadyResponse struct {
 	// +optional
 	// +kubebuilder:pruning:PreserveUnknownFields
 	Result runtime.RawExtension `json:"result,omitempty"`
 }
 
 // SubmitReviewRequest is the payload of the "submit-review" custom subresource on pullrequests.
-// +kubebuilder:object:root=true
+// +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
 // +kubebuilder:storageversion
 // +kubebuilder:resource:path=submit-review,scope=Cluster
 type SubmitReviewRequest struct {
@@ -361,13 +429,17 @@ type SubmitReviewRequest struct {
 	// +optional
 	// +kubebuilder:pruning:PreserveUnknownFields
 	Input runtime.RawExtension `json:"input,omitempty"`
+}
+
+// SubmitReviewResponse is what the "submit-review" verb answers with.
+type SubmitReviewResponse struct {
 	// +optional
 	// +kubebuilder:pruning:PreserveUnknownFields
 	Result runtime.RawExtension `json:"result,omitempty"`
 }
 
 // UpsertCommentRequest is the payload of the "upsert-comment" custom subresource on pullrequests.
-// +kubebuilder:object:root=true
+// +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
 // +kubebuilder:storageversion
 // +kubebuilder:resource:path=upsert-comment,scope=Cluster
 type UpsertCommentRequest struct {
@@ -376,6 +448,10 @@ type UpsertCommentRequest struct {
 	// +optional
 	// +kubebuilder:pruning:PreserveUnknownFields
 	Input runtime.RawExtension `json:"input,omitempty"`
+}
+
+// UpsertCommentResponse is what the "upsert-comment" verb answers with.
+type UpsertCommentResponse struct {
 	// +optional
 	// +kubebuilder:pruning:PreserveUnknownFields
 	Result runtime.RawExtension `json:"result,omitempty"`
@@ -383,7 +459,7 @@ type UpsertCommentRequest struct {
 
 // RepositoryListRequest is the payload of the "repository-list" custom subresource on connections.
 //
-// +kubebuilder:object:root=true
+// +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
 // +kubebuilder:storageversion
 // +kubebuilder:resource:path=repository-list,scope=Cluster
 type RepositoryListRequest struct {
@@ -394,6 +470,10 @@ type RepositoryListRequest struct {
 	// +optional
 	// +kubebuilder:pruning:PreserveUnknownFields
 	Input runtime.RawExtension `json:"input,omitempty"`
+}
+
+// RepositoryListResponse is what the "repository-list" verb answers with.
+type RepositoryListResponse struct {
 	// Result is the response's "result" member.
 	// +optional
 	// +kubebuilder:pruning:PreserveUnknownFields
@@ -402,7 +482,7 @@ type RepositoryListRequest struct {
 
 // StageCommitBundleRequest is the payload of the "stage-commit-bundle" custom subresource on repositories.
 //
-// +kubebuilder:object:root=true
+// +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
 // +kubebuilder:storageversion
 // +kubebuilder:resource:path=stage-commit-bundle,scope=Cluster
 type StageCommitBundleRequest struct {
@@ -413,6 +493,10 @@ type StageCommitBundleRequest struct {
 	// +optional
 	// +kubebuilder:pruning:PreserveUnknownFields
 	Input runtime.RawExtension `json:"input,omitempty"`
+}
+
+// StageCommitBundleResponse is what the "stage-commit-bundle" verb answers with.
+type StageCommitBundleResponse struct {
 	// Result is the response's "result" member.
 	// +optional
 	// +kubebuilder:pruning:PreserveUnknownFields
@@ -421,7 +505,7 @@ type StageCommitBundleRequest struct {
 
 // StageSnapshotRequest is the payload of the "stage-snapshot" custom subresource on repositories.
 //
-// +kubebuilder:object:root=true
+// +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
 // +kubebuilder:storageversion
 // +kubebuilder:resource:path=stage-snapshot,scope=Cluster
 type StageSnapshotRequest struct {
@@ -432,6 +516,10 @@ type StageSnapshotRequest struct {
 	// +optional
 	// +kubebuilder:pruning:PreserveUnknownFields
 	Input runtime.RawExtension `json:"input,omitempty"`
+}
+
+// StageSnapshotResponse is what the "stage-snapshot" verb answers with.
+type StageSnapshotResponse struct {
 	// Result is the response's "result" member.
 	// +optional
 	// +kubebuilder:pruning:PreserveUnknownFields
@@ -444,8 +532,9 @@ func init() {
 			&UIRequest{},
 			&McpRequest{},
 			&BranchHeadRequest{},
-			&BranchesRequest{},
-			&CommentsRequest{},
+			&BranchListRequest{},
+			&CheckoutRequest{},
+			&CommentListRequest{},
 			&CommitRequest{},
 			&CreatePullRequestRequest{},
 			&FeedbackRequest{},

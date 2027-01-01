@@ -82,7 +82,7 @@ const (
 // sandbox runs, the repository its source is in, the environments it runs
 // in, and the identity it acts as.
 //
-// +kubebuilder:object:root=true
+// +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
 // +kubebuilder:storageversion
 // +kubebuilder:subresource:status
 // +kubebuilder:resource:path=projects,singular=project,scope=Cluster,shortName=proj,categories=railgrid
@@ -1257,7 +1257,7 @@ type ProjectProviderBindingStatus struct {
 
 // ProjectList is a list of Projects.
 //
-// +kubebuilder:object:root=true
+// +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
 type ProjectList struct {
 	metav1.TypeMeta `json:",inline"`
 	metav1.ListMeta `json:"metadata,omitempty"`

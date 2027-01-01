@@ -467,12 +467,12 @@ export function createAgentChatClient(
 
   return {
     async listSessions(input = {}, signal) {
-      const res = await postVerb<unknown>('sessions', input, signal)
+      const res = await postVerb<unknown>('session-list', input, signal)
       return unwrapSessions(res)
     },
 
     async searchSessions(input, signal) {
-      const res = await postVerb<unknown>('sessions', input, signal)
+      const res = await postVerb<unknown>('session-list', input, signal)
       return unwrapSessionsPage(res)
     },
 
@@ -500,7 +500,7 @@ export function createAgentChatClient(
       for (;;) {
         try {
           const payload = limit !== undefined ? { sessionID, ...input, limit } : { sessionID, ...input }
-          const snap = unwrapSnapshot(await postVerb<unknown>('items', payload, signal))
+          const snap = unwrapSnapshot(await postVerb<unknown>('item-list', payload, signal))
           if (
             halved
             && typeof snap.hasEarlier !== 'boolean'

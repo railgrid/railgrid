@@ -24,8 +24,9 @@ package v1alpha1
 // such entry names an APIResourceSchema whose name ends in ".<verb>.<group>",
 // generated from these types like every other kind (make codegen).
 //
-// Nothing is stored under them. Input and Result are the two halves of the
-// body a verb takes and answers with.
+// Nothing is stored under them. A verb has two types: <Verb>Request, the kind
+// the schema is generated from, is the body it takes, and <Verb>Response the
+// body it answers with.
 
 import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -37,7 +38,7 @@ import (
 // with the file; the console reads it through kcp from the add-on's own
 // workspace, which binds the export for that.
 //
-// +kubebuilder:object:root=true
+// +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
 // +kubebuilder:storageversion
 // +kubebuilder:resource:path=ui,scope=Cluster
 type UIRequest struct {
@@ -49,7 +50,7 @@ type UIRequest struct {
 // endpoint, with the tools of the infrastructure add-on. A resource of the
 // workspace, not a verb on one object, forwarded to the add-on like a verb.
 //
-// +kubebuilder:object:root=true
+// +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
 // +kubebuilder:storageversion
 // +kubebuilder:resource:path=mcp,scope=Cluster
 type McpRequest struct {
@@ -62,7 +63,7 @@ type McpRequest struct {
 // it (the hub asks, when it signs them in to the app); a caller allowed to
 // call it gets a one-use URL that signs a browser in to the app.
 //
-// +kubebuilder:object:root=true
+// +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
 // +kubebuilder:storageversion
 // +kubebuilder:resource:path=access,scope=Cluster
 type AccessRequest struct {
@@ -73,6 +74,10 @@ type AccessRequest struct {
 	// +optional
 	// +kubebuilder:pruning:PreserveUnknownFields
 	Input runtime.RawExtension `json:"input,omitempty"`
+}
+
+// AccessResponse is what the "access" verb answers with.
+type AccessResponse struct {
 	// Result is the response's "result" member.
 	// +optional
 	// +kubebuilder:pruning:PreserveUnknownFields
@@ -81,7 +86,7 @@ type AccessRequest struct {
 
 // EnvRequest is the payload of the "env" custom subresource on instances.
 //
-// +kubebuilder:object:root=true
+// +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
 // +kubebuilder:storageversion
 // +kubebuilder:resource:path=env,scope=Cluster
 type EnvRequest struct {
@@ -92,6 +97,10 @@ type EnvRequest struct {
 	// +optional
 	// +kubebuilder:pruning:PreserveUnknownFields
 	Input runtime.RawExtension `json:"input,omitempty"`
+}
+
+// EnvResponse is what the "env" verb answers with.
+type EnvResponse struct {
 	// Result is the response's "result" member.
 	// +optional
 	// +kubebuilder:pruning:PreserveUnknownFields
@@ -100,7 +109,7 @@ type EnvRequest struct {
 
 // ExecRequest is the payload of the "exec" custom subresource on instances.
 //
-// +kubebuilder:object:root=true
+// +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
 // +kubebuilder:storageversion
 // +kubebuilder:resource:path=exec,scope=Cluster
 type ExecRequest struct {
@@ -111,6 +120,10 @@ type ExecRequest struct {
 	// +optional
 	// +kubebuilder:pruning:PreserveUnknownFields
 	Input runtime.RawExtension `json:"input,omitempty"`
+}
+
+// ExecResponse is what the "exec" verb answers with.
+type ExecResponse struct {
 	// Result is the response's "result" member.
 	// +optional
 	// +kubebuilder:pruning:PreserveUnknownFields
@@ -119,7 +132,7 @@ type ExecRequest struct {
 
 // LogRequest is the payload of the "log" custom subresource on instances.
 //
-// +kubebuilder:object:root=true
+// +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
 // +kubebuilder:storageversion
 // +kubebuilder:resource:path=log,scope=Cluster
 type LogRequest struct {
@@ -130,6 +143,10 @@ type LogRequest struct {
 	// +optional
 	// +kubebuilder:pruning:PreserveUnknownFields
 	Input runtime.RawExtension `json:"input,omitempty"`
+}
+
+// LogResponse is what the "log" verb answers with.
+type LogResponse struct {
 	// Result is the response's "result" member.
 	// +optional
 	// +kubebuilder:pruning:PreserveUnknownFields
@@ -138,7 +155,7 @@ type LogRequest struct {
 
 // ProcessRequest is the payload of the "process" custom subresource on instances.
 //
-// +kubebuilder:object:root=true
+// +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
 // +kubebuilder:storageversion
 // +kubebuilder:resource:path=process,scope=Cluster
 type ProcessRequest struct {
@@ -149,6 +166,10 @@ type ProcessRequest struct {
 	// +optional
 	// +kubebuilder:pruning:PreserveUnknownFields
 	Input runtime.RawExtension `json:"input,omitempty"`
+}
+
+// ProcessResponse is what the "process" verb answers with.
+type ProcessResponse struct {
 	// Result is the response's "result" member.
 	// +optional
 	// +kubebuilder:pruning:PreserveUnknownFields
@@ -157,7 +178,7 @@ type ProcessRequest struct {
 
 // ProxyRequest is the payload of the "proxy" custom subresource on instances.
 //
-// +kubebuilder:object:root=true
+// +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
 // +kubebuilder:storageversion
 // +kubebuilder:resource:path=proxy,scope=Cluster
 type ProxyRequest struct {
@@ -168,6 +189,10 @@ type ProxyRequest struct {
 	// +optional
 	// +kubebuilder:pruning:PreserveUnknownFields
 	Input runtime.RawExtension `json:"input,omitempty"`
+}
+
+// ProxyResponse is what the "proxy" verb answers with.
+type ProxyResponse struct {
 	// Result is the response's "result" member.
 	// +optional
 	// +kubebuilder:pruning:PreserveUnknownFields
@@ -176,7 +201,7 @@ type ProxyRequest struct {
 
 // RestartRequest is the payload of the "restart" custom subresource on instances.
 //
-// +kubebuilder:object:root=true
+// +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
 // +kubebuilder:storageversion
 // +kubebuilder:resource:path=restart,scope=Cluster
 type RestartRequest struct {
@@ -187,6 +212,10 @@ type RestartRequest struct {
 	// +optional
 	// +kubebuilder:pruning:PreserveUnknownFields
 	Input runtime.RawExtension `json:"input,omitempty"`
+}
+
+// RestartResponse is what the "restart" verb answers with.
+type RestartResponse struct {
 	// Result is the response's "result" member.
 	// +optional
 	// +kubebuilder:pruning:PreserveUnknownFields
@@ -195,7 +224,7 @@ type RestartRequest struct {
 
 // RuntimeStatusRequest is the payload of the "runtime-status" custom subresource on instances.
 //
-// +kubebuilder:object:root=true
+// +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
 // +kubebuilder:storageversion
 // +kubebuilder:resource:path=runtime-status,scope=Cluster
 type RuntimeStatusRequest struct {
@@ -206,6 +235,10 @@ type RuntimeStatusRequest struct {
 	// +optional
 	// +kubebuilder:pruning:PreserveUnknownFields
 	Input runtime.RawExtension `json:"input,omitempty"`
+}
+
+// RuntimeStatusResponse is what the "runtime-status" verb answers with.
+type RuntimeStatusResponse struct {
 	// Result is the response's "result" member.
 	// +optional
 	// +kubebuilder:pruning:PreserveUnknownFields
@@ -214,7 +247,7 @@ type RuntimeStatusRequest struct {
 
 // SyncRequest is the payload of the "sync" custom subresource on instances.
 //
-// +kubebuilder:object:root=true
+// +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
 // +kubebuilder:storageversion
 // +kubebuilder:resource:path=sync,scope=Cluster
 type SyncRequest struct {
@@ -225,6 +258,10 @@ type SyncRequest struct {
 	// +optional
 	// +kubebuilder:pruning:PreserveUnknownFields
 	Input runtime.RawExtension `json:"input,omitempty"`
+}
+
+// SyncResponse is what the "sync" verb answers with.
+type SyncResponse struct {
 	// Result is the response's "result" member.
 	// +optional
 	// +kubebuilder:pruning:PreserveUnknownFields
@@ -233,7 +270,7 @@ type SyncRequest struct {
 
 // WorkspaceRequest is the payload of the "workspace" custom subresource on instances.
 //
-// +kubebuilder:object:root=true
+// +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
 // +kubebuilder:storageversion
 // +kubebuilder:resource:path=workspace,scope=Cluster
 type WorkspaceRequest struct {
@@ -244,6 +281,10 @@ type WorkspaceRequest struct {
 	// +optional
 	// +kubebuilder:pruning:PreserveUnknownFields
 	Input runtime.RawExtension `json:"input,omitempty"`
+}
+
+// WorkspaceResponse is what the "workspace" verb answers with.
+type WorkspaceResponse struct {
 	// Result is the response's "result" member.
 	// +optional
 	// +kubebuilder:pruning:PreserveUnknownFields
@@ -254,7 +295,7 @@ type WorkspaceRequest struct {
 // custom subresource on instances. It is how a provider that cannot write
 // this provider's Secrets hands it a registry pull credential.
 //
-// +kubebuilder:object:root=true
+// +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
 // +kubebuilder:storageversion
 // +kubebuilder:resource:path=image-pull-credential,scope=Cluster
 type ImagePullCredentialRequest struct {
@@ -265,6 +306,10 @@ type ImagePullCredentialRequest struct {
 	// +optional
 	// +kubebuilder:pruning:PreserveUnknownFields
 	Input runtime.RawExtension `json:"input,omitempty"`
+}
+
+// ImagePullCredentialResponse is what the "image-pull-credential" verb answers with.
+type ImagePullCredentialResponse struct {
 	// Result is the response's "result" member.
 	// +optional
 	// +kubebuilder:pruning:PreserveUnknownFields
@@ -276,7 +321,7 @@ type ImagePullCredentialRequest struct {
 // the short-lived token its application calls actions with, and takes it
 // away again.
 //
-// +kubebuilder:object:root=true
+// +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
 // +kubebuilder:storageversion
 // +kubebuilder:resource:path=actions-credential,scope=Cluster
 type ActionsCredentialRequest struct {
@@ -287,6 +332,10 @@ type ActionsCredentialRequest struct {
 	// +optional
 	// +kubebuilder:pruning:PreserveUnknownFields
 	Input runtime.RawExtension `json:"input,omitempty"`
+}
+
+// ActionsCredentialResponse is what the "actions-credential" verb answers with.
+type ActionsCredentialResponse struct {
 	// Result is the response's "result" member.
 	// +optional
 	// +kubebuilder:pruning:PreserveUnknownFields

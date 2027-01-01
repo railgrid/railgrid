@@ -19,9 +19,9 @@ limitations under the License.
 // copy and the files in it.
 //
 //	studios/{studio}    create-project, create-project-stream, create-readiness,
-//	                    development-templates, import-repositories, plan
+//	                    development-template-list, import-repository-list, plan
 //	projects/{project}  view, checkpoints, set-template, set-repository,
-//	                    scaffold, files, files-content, files-raw,
+//	                    scaffold, file-list, files-content, files-raw,
 //	                    files-upload, hydrate-workspace, restore-workspace
 //
 // They keep their names, methods and shapes
@@ -132,13 +132,13 @@ func Verbs() map[string][]string {
 func (s *Server) Table() verbs.Table {
 	return verbs.Table{
 		verbs.StudiosResource: {
-			"create-project":        verbs.Post(s.createProject),
-			"create-project-stream": verbs.Post(s.createProjectStream),
-			"create-readiness":      verbs.Get(s.createReadiness),
-			"development-templates": verbs.Get(s.developmentTemplates),
-			"import-repositories":   verbs.Get(s.importRepositories),
-			"discover-monorepo":     verbs.Post(s.discoverMonorepo),
-			"plan":                  verbs.Post(s.plan),
+			"create-project":            verbs.Post(s.createProject),
+			"create-project-stream":     verbs.Post(s.createProjectStream),
+			"create-readiness":          verbs.Get(s.createReadiness),
+			"development-template-list": verbs.Get(s.developmentTemplates),
+			"import-repository-list":    verbs.Get(s.importRepositories),
+			"discover-monorepo":         verbs.Post(s.discoverMonorepo),
+			"plan":                      verbs.Post(s.plan),
 		},
 		verbs.ProjectsResource: {
 			"view":                      verbs.Get(s.view),
@@ -147,7 +147,7 @@ func (s *Server) Table() verbs.Table {
 			"request-development-addon": verbs.Post(s.requestDevelopmentAddonVerb),
 			"set-repository":            verbs.Post(s.setRepository),
 			"scaffold":                  verbs.Post(s.reseedScaffold),
-			"files":                     verbs.Get(s.listFiles),
+			"file-list":                 verbs.Get(s.listFiles),
 			"files-content": verbs.Route{
 				"GET":    s.readFile,
 				"PUT":    s.writeFile,

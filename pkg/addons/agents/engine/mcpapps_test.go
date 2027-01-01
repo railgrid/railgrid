@@ -88,7 +88,7 @@ func TestMCPAppViewOfAChatCall(t *testing.T) {
 	f.waitTurn(started.Turn.ID, assistant.TurnCompleted)
 
 	var items struct{ Items []assistant.Item }
-	f.invoke("items", map[string]any{"sessionID": session.ID}, &items)
+	f.invoke("item-list", map[string]any{"sessionID": session.ID}, &items)
 	var call assistant.Item
 	for _, it := range items.Items {
 		if it.Type == assistant.ItemToolCall {

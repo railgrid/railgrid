@@ -115,7 +115,7 @@ func TestAppsMCPToolsAndWorkflow(t *testing.T) {
 			mu.Unlock()
 			w.WriteHeader(http.StatusCreated)
 			_ = json.NewEncoder(w).Encode(map[string]any{"apiVersion": "apps.ai.railgrid.ai/v1alpha1", "kind": "Studio", "metadata": map[string]any{"name": "studio"}})
-		case r.Method == http.MethodGet && p == "/apis/apps.ai.railgrid.ai/v1alpha1/studios/studio/development-templates":
+		case r.Method == http.MethodGet && p == "/apis/apps.ai.railgrid.ai/v1alpha1/studios/studio/development-template-list":
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"result": map[string]any{
 					"templates": []map[string]any{
@@ -155,7 +155,7 @@ func TestAppsMCPToolsAndWorkflow(t *testing.T) {
 					"components": map[string]string{"app": "."},
 				},
 			})
-		case r.Method == http.MethodGet && p == "/apis/apps.ai.railgrid.ai/v1alpha1/projects/todo-app/files":
+		case r.Method == http.MethodGet && p == "/apis/apps.ai.railgrid.ai/v1alpha1/projects/todo-app/file-list":
 			mu.Lock()
 			list := make([]map[string]any, 0, len(files))
 			for path, f := range files {
@@ -419,7 +419,7 @@ func TestPickDefaultTemplatePrefersWebAppOverAddon(t *testing.T) {
 		switch {
 		case r.Method == http.MethodGet && p == "/apis/apps.ai.railgrid.ai/v1alpha1/studios/studio":
 			_ = json.NewEncoder(w).Encode(map[string]any{"apiVersion": "apps.ai.railgrid.ai/v1alpha1", "kind": "Studio", "metadata": map[string]any{"name": "studio"}})
-		case r.Method == http.MethodGet && p == "/apis/apps.ai.railgrid.ai/v1alpha1/studios/studio/development-templates":
+		case r.Method == http.MethodGet && p == "/apis/apps.ai.railgrid.ai/v1alpha1/studios/studio/development-template-list":
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"result": map[string]any{
 					"templates": []map[string]any{
@@ -556,7 +556,7 @@ func TestMonorepoCreateProjectAndListFilesScope(t *testing.T) {
 			_ = json.NewEncoder(w).Encode(map[string]any{"result": map[string]any{"name": "web", "phase": "Ready"}})
 		case r.Method == http.MethodGet && p == "/apis/apps.ai.railgrid.ai/v1alpha1/projects/web":
 			_ = json.NewEncoder(w).Encode(map[string]any{"apiVersion": "apps.ai.railgrid.ai/v1alpha1", "kind": "Project", "metadata": map[string]any{"name": "web", "uid": "u1"}})
-		case r.Method == http.MethodGet && p == "/apis/apps.ai.railgrid.ai/v1alpha1/projects/web/files":
+		case r.Method == http.MethodGet && p == "/apis/apps.ai.railgrid.ai/v1alpha1/projects/web/file-list":
 			gotScope = r.URL.Query().Get("scope")
 			_ = json.NewEncoder(w).Encode(map[string]any{"result": map[string]any{
 				"files": []map[string]any{

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 // An agent's conversation: v1's AgentChat.vue on the shared assistant
-// engine's chat verbs. The session rail lists `sessions`; opening one follows
+// engine's chat verbs. The session rail lists `session-list`; opening one follows
 // its journal (`events`, from the start, then live, resuming after a drop)
 // through chat/follow.ts into chat/reducer.ts, whose projection is what the
 // transcript renders. Sending starts a `turn`, or `steer`s the active one;

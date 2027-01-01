@@ -237,7 +237,7 @@ func TestListEmbeddableProjectsFiltersAndZeroLeakage(t *testing.T) {
 		return false, nil
 	}}}).Table()
 
-	status, env := callVerb(t, tbl, c, verbs.StudiosResource, appsv1alpha1.StudioName, "embeddable-projects", "")
+	status, env := callVerb(t, tbl, c, verbs.StudiosResource, appsv1alpha1.StudioName, "embeddable-project-list", "")
 	if status != http.StatusOK || env.Error != nil {
 		t.Fatalf("unexpected status %d %+v", status, env.Error)
 	}
@@ -291,7 +291,7 @@ func TestListEmbeddableProjectsPropagatesReviewerError(t *testing.T) {
 		return false, errors.New("sar unavailable")
 	}}}).Table()
 
-	status, env := callVerb(t, tbl, c, verbs.StudiosResource, appsv1alpha1.StudioName, "embeddable-projects", "")
+	status, env := callVerb(t, tbl, c, verbs.StudiosResource, appsv1alpha1.StudioName, "embeddable-project-list", "")
 	if status == http.StatusOK || env.Error == nil {
 		t.Fatalf("expected error response when reviewer fails, got %d %+v", status, env)
 	}
@@ -331,7 +331,7 @@ func TestListEmbeddableProjectsSkipsBrokenProjects(t *testing.T) {
 		return true, nil
 	}}}).Table()
 
-	status, env := callVerb(t, tbl, c, verbs.StudiosResource, appsv1alpha1.StudioName, "embeddable-projects", "")
+	status, env := callVerb(t, tbl, c, verbs.StudiosResource, appsv1alpha1.StudioName, "embeddable-project-list", "")
 	if status != http.StatusOK || env.Error != nil {
 		t.Fatalf("expected 200 skipping broken projects, got %d %+v", status, env.Error)
 	}

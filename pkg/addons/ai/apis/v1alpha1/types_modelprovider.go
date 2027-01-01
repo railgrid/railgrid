@@ -106,7 +106,7 @@ func (t ModelProviderType) DefaultBaseURL() string {
 // leaves the Secret: the object is safe to list and show, and its status says
 // whether the pair works and which models it serves.
 //
-// +kubebuilder:object:root=true
+// +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
 // +kubebuilder:storageversion
 // +kubebuilder:subresource:status
 // +kubebuilder:resource:scope=Cluster,categories=railgrid,shortName=mprov
@@ -225,7 +225,7 @@ type ModelProviderStatus struct {
 
 // ModelProviderList is a list of ModelProviders.
 //
-// +kubebuilder:object:root=true
+// +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
 type ModelProviderList struct {
 	metav1.TypeMeta `json:",inline"`
 	metav1.ListMeta `json:"metadata,omitempty"`

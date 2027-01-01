@@ -305,7 +305,7 @@ func register(srv *mcp.Server, callers Callers, r *http.Request) {
 			return nil, nil, err
 		}
 		var out map[string]any
-		if err := callVerbJSON(ctx, cfg, client, http.MethodGet, "studios", appsv1alpha1.StudioName, "development-templates", nil, nil, nil, &out); err != nil {
+		if err := callVerbJSON(ctx, cfg, client, http.MethodGet, "studios", appsv1alpha1.StudioName, "development-template-list", nil, nil, nil, &out); err != nil {
 			return nil, nil, err
 		}
 		return nil, out, nil
@@ -339,7 +339,7 @@ func register(srv *mcp.Server, callers Callers, r *http.Request) {
 		if scope := strings.TrimSpace(in.Scope); scope != "" {
 			q = url.Values{"scope": {scope}}
 		}
-		if err := callVerbJSON(ctx, cfg, client, http.MethodGet, "projects", project, "files", q, nil, nil, &raw); err != nil {
+		if err := callVerbJSON(ctx, cfg, client, http.MethodGet, "projects", project, "file-list", q, nil, nil, &raw); err != nil {
 			return nil, nil, err
 		}
 		prefix := strings.TrimPrefix(strings.TrimSpace(in.Prefix), "./")
@@ -946,7 +946,7 @@ func pickDefaultTemplate(ctx context.Context, cfg *rest.Config, client *http.Cli
 			HasScaffold    bool   `json:"hasScaffold"`
 		} `json:"templates"`
 	}
-	if err := callVerbJSON(ctx, cfg, client, http.MethodGet, "studios", appsv1alpha1.StudioName, "development-templates", nil, nil, nil, &out); err != nil {
+	if err := callVerbJSON(ctx, cfg, client, http.MethodGet, "studios", appsv1alpha1.StudioName, "development-template-list", nil, nil, nil, &out); err != nil {
 		return "", fmt.Errorf("listing templates: %w", err)
 	}
 	if len(out.Templates) == 0 {

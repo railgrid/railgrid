@@ -61,12 +61,12 @@ func (r *Run) ResultBranch() string {
 	return DefaultRunBranch(r.Name)
 }
 
-// ArtifactsRequest is the payload of the "artifacts" verb: the receipts of the files a run handed back.
+// ArtifactListRequest is the payload of the "artifact-list" verb: the receipts of the files a run handed back.
 //
-// +kubebuilder:object:root=true
+// +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
 // +kubebuilder:storageversion
-// +kubebuilder:resource:path=artifacts,scope=Cluster
-type ArtifactsRequest struct {
+// +kubebuilder:resource:path=artifact-list,scope=Cluster
+type ArtifactListRequest struct {
 	metav1.TypeMeta   `json:",inline"`
 	metav1.ObjectMeta `json:"metadata,omitempty"`
 
@@ -74,6 +74,10 @@ type ArtifactsRequest struct {
 	// +optional
 	// +kubebuilder:pruning:PreserveUnknownFields
 	Input runtime.RawExtension `json:"input,omitempty"`
+}
+
+// ArtifactListResponse is what the "artifact-list" verb answers with.
+type ArtifactListResponse struct {
 	// Result is the response body.
 	// +optional
 	// +kubebuilder:pruning:PreserveUnknownFields
@@ -82,7 +86,7 @@ type ArtifactsRequest struct {
 
 // ArtifactRequest is the payload of the "artifact" verb: one file a run handed back, base64-encoded.
 //
-// +kubebuilder:object:root=true
+// +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
 // +kubebuilder:storageversion
 // +kubebuilder:resource:path=artifact,scope=Cluster
 type ArtifactRequest struct {
@@ -93,6 +97,10 @@ type ArtifactRequest struct {
 	// +optional
 	// +kubebuilder:pruning:PreserveUnknownFields
 	Input runtime.RawExtension `json:"input,omitempty"`
+}
+
+// ArtifactResponse is what the "artifact" verb answers with.
+type ArtifactResponse struct {
 	// Result is the response body.
 	// +optional
 	// +kubebuilder:pruning:PreserveUnknownFields
@@ -101,7 +109,7 @@ type ArtifactRequest struct {
 
 func init() {
 	SchemeBuilder.Register(func(scheme *runtime.Scheme) error {
-		scheme.AddKnownTypes(SchemeGroupVersion, &ArtifactsRequest{}, &ArtifactRequest{})
+		scheme.AddKnownTypes(SchemeGroupVersion, &ArtifactListRequest{}, &ArtifactRequest{})
 		return nil
 	})
 }

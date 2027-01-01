@@ -1,7 +1,7 @@
 apiVersion: apis.kcp.io/v1alpha1
 kind: APIResourceSchema
 metadata:
-  name: v261205-7f985ee35.inbox.agents.ai.railgrid.ai
+  name: v270101-604845763.inbox.agents.ai.railgrid.ai
 spec:
   group: agents.ai.railgrid.ai
   names:
@@ -37,10 +37,6 @@ spec:
           type: string
         metadata:
           type: object
-        result:
-          description: Result is the response body.
-          type: object
-          x-kubernetes-preserve-unknown-fields: true
       type: object
     served: true
     storage: true

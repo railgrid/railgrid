@@ -255,7 +255,7 @@ func TestHarnessAgentAttachments(t *testing.T) {
 					Content string `json:"content"`
 				} `json:"items"`
 			}
-			chat(t, agentName, "items", map[string]any{"sessionID": sessionID, "limit": 50}, &items)
+			chat(t, agentName, "item-list", map[string]any{"sessionID": sessionID, "limit": 50}, &items)
 			for i := len(items.Items) - 1; i >= 0; i-- {
 				if items.Items[i].Role == "assistant" && strings.TrimSpace(items.Items[i].Content) != "" {
 					final = items.Items[i].Content

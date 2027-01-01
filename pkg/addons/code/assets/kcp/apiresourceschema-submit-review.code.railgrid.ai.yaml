@@ -1,7 +1,7 @@
 apiVersion: apis.kcp.io/v1alpha1
 kind: APIResourceSchema
 metadata:
-  name: v261204-8b028a7ed.submit-review.code.railgrid.ai
+  name: v270101-604845763.submit-review.code.railgrid.ai
 spec:
   group: code.railgrid.ai
   names:
@@ -36,9 +36,6 @@ spec:
           type: string
         metadata:
           type: object
-        result:
-          type: object
-          x-kubernetes-preserve-unknown-fields: true
       type: object
     served: true
     storage: true

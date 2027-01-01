@@ -301,7 +301,7 @@ func keepSecretFiles(old, next appsv1alpha1.ProjectProviderBindingSpec, t templa
 	return next, nil
 }
 
-// developmentTemplateView is one entry of development-templates.
+// developmentTemplateView is one entry of development-template-list.
 type developmentTemplateView struct {
 	Name                  string                    `json:"name"`
 	DisplayName           string                    `json:"displayName,omitempty"`
@@ -438,7 +438,7 @@ func creationTemplates(ctx context.Context, reader client.Reader) ([]development
 	return slices.DeleteFunc(templates, func(t developmentTemplateView) bool { return !t.BrowserPreview }), nil
 }
 
-// developmentTemplates is GET studios/{studio}/development-templates.
+// developmentTemplates is GET studios/{studio}/development-template-list.
 func (s *Server) developmentTemplates(w http.ResponseWriter, r *http.Request, call verbs.Call) {
 	templates, err := listTemplates(r.Context(), call.Workspace.Client)
 	if err != nil {

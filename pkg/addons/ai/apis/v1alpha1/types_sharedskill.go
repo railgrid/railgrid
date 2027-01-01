@@ -38,7 +38,7 @@ const (
 // seeds the ones the add-on ships; an operator adds or changes one there.
 // Nothing reconciles it.
 //
-// +kubebuilder:object:root=true
+// +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
 // +kubebuilder:storageversion
 // +kubebuilder:resource:scope=Cluster,categories=railgrid
 // +kubebuilder:printcolumn:name="Default",type=string,JSONPath=`.spec.default`
@@ -75,7 +75,7 @@ type SharedSkillSpec struct {
 
 // SharedSkillList is a list of SharedSkills.
 //
-// +kubebuilder:object:root=true
+// +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
 type SharedSkillList struct {
 	metav1.TypeMeta `json:",inline"`
 	metav1.ListMeta `json:"metadata,omitempty"`
@@ -90,7 +90,7 @@ const SkillSettingsName = "default"
 // spec.default, an add-on's and the workspace's own are on. There is one per
 // workspace, named "default"; without it nothing is overridden.
 //
-// +kubebuilder:object:root=true
+// +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
 // +kubebuilder:storageversion
 // +kubebuilder:resource:scope=Cluster,categories=railgrid
 // +kubebuilder:validation:XValidation:rule="self.metadata.name == 'default'",message="a workspace has one SkillSettings, named default"
@@ -131,7 +131,7 @@ type SkillOverride struct {
 
 // SkillSettingsList is a list of SkillSettings.
 //
-// +kubebuilder:object:root=true
+// +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
 type SkillSettingsList struct {
 	metav1.TypeMeta `json:",inline"`
 	metav1.ListMeta `json:"metadata,omitempty"`

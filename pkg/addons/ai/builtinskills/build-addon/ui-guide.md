@@ -159,7 +159,7 @@ import { History, MessageSquare, Share2 } from 'lucide-vue-next'
 
 ## 3. Conversational Views (`Uses: agents`) with `@portal/agentkit`
 
-Do **not** hand-roll raw `POST .../sessions` / `POST .../items` loops, regex Markdown, or `JSON.stringify(item)` cards when wrapping Railgrid `agents`. Import the headless engine and slotted components from the vendored `@portal/agentkit` package:
+Do **not** hand-roll raw `POST .../session-list` / `POST .../item-list` loops, regex Markdown, or `JSON.stringify(item)` cards when wrapping Railgrid `agents`. Import the headless engine and slotted components from the vendored `@portal/agentkit` package:
 
 - **Recommended (Full-Page Conversational Workspaces) — `<AgentThreadWorkspace>` + `useWorkspaceAgents` (`@portal/agentkit/AgentThreadWorkspace.vue` + `@portal/agentkit/thread`):**
   - `useWorkspaceAgents(() => props.ctx)` lists workspace `Agent` CRs (`agents.ai.railgrid.ai/v1alpha1`) and tracks `agents`, `selectedName`, `selected`, `loading`, and `error`.

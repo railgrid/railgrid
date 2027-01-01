@@ -44,7 +44,6 @@ const (
 // anything.
 const ChannelFinalizer = "agents.ai.railgrid.ai/channel"
 
-// +kubebuilder:object:root=true
 // +kubebuilder:subresource:status
 // +kubebuilder:resource:path=channels,singular=channel,scope=Cluster,shortName=chan
 // +kubebuilder:printcolumn:name="Type",type=string,JSONPath=".spec.type"
@@ -137,7 +136,6 @@ type ChannelStatus struct {
 	Conditions []metav1.Condition `json:"conditions,omitempty"`
 }
 
-// +kubebuilder:object:root=true
 // +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
 
 // ChannelList contains a list of Channels.

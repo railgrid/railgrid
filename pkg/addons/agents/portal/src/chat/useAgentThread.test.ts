@@ -64,10 +64,10 @@ describe('useAgentThread composable', () => {
     const scope = effectScope()
     const ctxRef = ref<AddonContext | null>(makeCtx(async (input) => {
       const url = String(input)
-      if (url.endsWith('/sessions')) {
+      if (url.endsWith('/session-list')) {
         return jsonResponse({ result: { items: [{ id: 's-1', title: 'Bakehouse' }] } })
       }
-      if (url.endsWith('/items')) {
+      if (url.endsWith('/item-list')) {
         return jsonResponse({
           result: {
             session: { id: 's-1', createdBy: 'user-1', visibility: 'private', eventSeq: 1, itemSeq: 1, createdAt: 'x', updatedAt: 'x' },
@@ -186,7 +186,7 @@ describe('useAgentThread composable', () => {
     const ctxRef = ref(makeCtx(async (input, init) => {
       const url = String(input)
       const body = init?.body ? JSON.parse(String(init.body)) as { input?: Record<string, unknown> } : null
-      if (url.endsWith('/sessions')) {
+      if (url.endsWith('/session-list')) {
         return jsonResponse({ result: { items: [] } })
       }
       if (url.endsWith('/create-session')) {
@@ -237,7 +237,7 @@ describe('useAgentThread composable', () => {
     const ctxRef = ref(makeCtx(async (input, init) => {
       const url = String(input)
       const body = init?.body ? JSON.parse(String(init.body)) as { input?: Record<string, unknown> } : null
-      if (url.endsWith('/sessions')) {
+      if (url.endsWith('/session-list')) {
         return jsonResponse({ result: { items: [] } })
       }
       if (url.endsWith('/create-session')) {
@@ -297,11 +297,11 @@ describe('useAgentThread composable', () => {
       const url = String(input)
       const body = init?.body ? JSON.parse(String(init.body)) as { input?: Record<string, unknown> } : {}
       const verb = url.split('?')[0].split('/').pop() || ''
-      if (verb !== 'events' && verb !== 'sessions' && verb !== 'items') {
+      if (verb !== 'events' && verb !== 'session-list' && verb !== 'item-list') {
         posted.push({ verb, input: body.input ?? {} })
       }
-      if (verb === 'sessions') return jsonResponse({ result: { items: [{ id: 's-9' }] } })
-      if (verb === 'items') {
+      if (verb === 'session-list') return jsonResponse({ result: { items: [{ id: 's-9' }] } })
+      if (verb === 'item-list') {
         return jsonResponse({
           result: {
             turns: [{ id: 't-9', sessionID: 's-9', actor: 'u', status: 'waiting', createdAt: '2026-12-12T00:00:00Z' }],
@@ -394,8 +394,8 @@ describe('useAgentThread composable', () => {
     const agentRef = ref('missing-agent')
     const ctxRef = ref(makeCtx(async (input) => {
       const url = String(input)
-      if (url.endsWith('/sessions')) return jsonResponse({ result: { items: [{ id: 's-404' }] } })
-      if (url.endsWith('/items')) return jsonResponse({ error: { code: 'not_found', message: 'Session not found' } }, 404)
+      if (url.endsWith('/session-list')) return jsonResponse({ result: { items: [{ id: 's-404' }] } })
+      if (url.endsWith('/item-list')) return jsonResponse({ error: { code: 'not_found', message: 'Session not found' } }, 404)
       throw new Error(`unexpected url ${url}`)
     }))
 
@@ -423,7 +423,7 @@ describe('useAgentThread composable', () => {
     const s1 = effectScope()
     const ctx1 = ref(makeCtx(async (input, init) => {
       const url = String(input)
-      if (url.endsWith('/sessions')) {
+      if (url.endsWith('/session-list')) {
         init?.signal?.addEventListener('abort', () => { sessionsAborted = true }, { once: true })
         return await new Promise<Response>(resolve => { resolveSessions = resolve })
       }
@@ -444,7 +444,7 @@ describe('useAgentThread composable', () => {
     const s2 = effectScope()
     const ctx2 = ref(makeCtx(async (input) => {
       const url = String(input)
-      if (url.endsWith('/sessions')) return jsonResponse({ result: { items: [] } })
+      if (url.endsWith('/session-list')) return jsonResponse({ result: { items: [] } })
       if (url.endsWith('/create-session')) return await new Promise<Response>(resolve => { resolveCreate = resolve })
       if (url.endsWith('/turn')) return await new Promise<Response>(resolve => { resolveTurn = resolve })
       if (url.includes('/events')) {
@@ -465,7 +465,7 @@ describe('useAgentThread composable', () => {
     let s3Events = 0
     const ctx3 = ref(makeCtx(async (input) => {
       const url = String(input)
-      if (url.endsWith('/items')) {
+      if (url.endsWith('/item-list')) {
         return jsonResponse({ result: { session: { id: 's-existing' }, turns: [], items: [], requests: [], eventSeq: 0 } })
       }
       if (url.endsWith('/turn')) return await new Promise<Response>(resolve => { resolveTurn = resolve })
@@ -498,12 +498,12 @@ describe('useAgentThread composable', () => {
     const ctxRef = ref(makeCtx(async (input, init) => {
       const url = String(input)
       const body = init?.body ? JSON.parse(String(init.body)) as { input?: Record<string, unknown> } : {}
-      if (url.endsWith('/sessions')) return jsonResponse({ result: { items: [{ id: 's-other' }] } })
+      if (url.endsWith('/session-list')) return jsonResponse({ result: { items: [{ id: 's-other' }] } })
       if (url.endsWith('/create-session')) {
         createCalls++
         return await new Promise<Response>(resolve => { resolveCreate = resolve })
       }
-      if (url.endsWith('/items')) {
+      if (url.endsWith('/item-list')) {
         return jsonResponse({
           result: {
             session: { id: String(body.input?.sessionID) },
@@ -567,10 +567,10 @@ describe('useAgentThread composable', () => {
 
     const ctxRef = ref(makeCtx(async (input) => {
       const url = String(input)
-      if (url.endsWith('/sessions')) {
+      if (url.endsWith('/session-list')) {
         return await new Promise<Response>(resolve => { resolveSessions = resolve })
       }
-      if (url.endsWith('/items')) {
+      if (url.endsWith('/item-list')) {
         if (failItems) return jsonResponse({ error: { code: 'not_found', message: 'Missing' } }, 404)
         return jsonResponse({ result: { session: { id: 's-1' }, turns: [], items: [], requests: [], eventSeq: 0 } })
       }
@@ -628,13 +628,13 @@ describe('useAgentThread composable', () => {
     const ctxRef = ref(makeCtx(async (input, init) => {
       const url = String(input)
       const body = init?.body ? JSON.parse(String(init.body)) as { input?: Record<string, unknown> } : {}
-      if (url.endsWith('/sessions')) {
+      if (url.endsWith('/session-list')) {
         return await new Promise<Response>(resolve => { resolveSessions = resolve })
       }
       if (url.endsWith('/create-session')) {
         return await new Promise<Response>(resolve => { resolveCreate = resolve })
       }
-      if (url.endsWith('/items')) {
+      if (url.endsWith('/item-list')) {
         const sid = String(body.input?.sessionID)
         return jsonResponse({
           result: {
@@ -761,7 +761,7 @@ describe('useAgentThread composable', () => {
           'id: 3\nevent: item.delta\ndata: ' + JSON.stringify({ sessionID: 's-2', turnID: 't-2', itemID: 'a-cite', data: { delta: 'B' } }) + '\n\n',
         ], true)
       }
-      if (url.endsWith('/items')) {
+      if (url.endsWith('/item-list')) {
         return jsonResponse({ result: { session: { id: String(body.input?.sessionID) }, turns: [], items: [], requests: [], eventSeq: 0 } })
       }
       throw new Error(`unexpected ${url}`)
@@ -804,7 +804,7 @@ describe('useAgentThread composable', () => {
       const url = String(input)
       const parsed = init?.body ? JSON.parse(String(init.body)) : {}
       const payload = parsed.input ?? parsed
-      if (url.endsWith('/sessions')) {
+      if (url.endsWith('/session-list')) {
         return jsonResponse({
           result: {
             items: [
@@ -814,7 +814,7 @@ describe('useAgentThread composable', () => {
           },
         })
       }
-      if (url.endsWith('/items')) {
+      if (url.endsWith('/item-list')) {
         return jsonResponse({
           result: {
             session: { id: payload.sessionID, title: payload.sessionID === 's-1' ? 'Initial title' : 'Second title', createdBy: 'u1', visibility: 'private', eventSeq: 1, itemSeq: 1, createdAt: '2026-01-01T00:00:00Z', updatedAt: '2026-01-01T00:00:00Z' },
@@ -874,7 +874,7 @@ describe('useAgentThread composable', () => {
       const url = String(input)
       const parsed = init?.body ? JSON.parse(String(init.body)) : {}
       const payload = parsed.input ?? parsed
-      if (url.endsWith('/sessions')) {
+      if (url.endsWith('/session-list')) {
         listCall++
         if (listCall === 1) {
           return jsonResponse({
@@ -940,7 +940,7 @@ describe('useAgentThread composable', () => {
     const prevFetch = ctx.value.fetch
     ctx.value = makeCtx(async (input, init) => {
       const url = String(input)
-      if (url.endsWith('/sessions')) {
+      if (url.endsWith('/session-list')) {
         listCall++
         if (listCall === 2) {
           return await new Promise<Response>((resolve) => {
@@ -994,7 +994,7 @@ describe('useAgentThread composable', () => {
 
     const ctx = ref(makeCtx(async (input) => {
       const url = String(input)
-      if (url.endsWith('/sessions')) {
+      if (url.endsWith('/session-list')) {
         listNum++
         if (listNum === 1) {
           return jsonResponse({
@@ -1021,7 +1021,7 @@ describe('useAgentThread composable', () => {
           releaseStaleList = resolve
         })
       }
-      if (url.endsWith('/items')) {
+      if (url.endsWith('/item-list')) {
         return jsonResponse({
           result: {
             session: {
@@ -1219,7 +1219,7 @@ describe('useAgentThread composable', () => {
     const ctxRef = ref<AddonContext>({
       ...makeCtx(async (input) => {
         const url = String(input)
-        if (url.endsWith('/sessions')) {
+        if (url.endsWith('/session-list')) {
           return jsonResponse({ result: { items: [] } })
         }
         if (url.endsWith('/create-session')) {
@@ -1297,10 +1297,10 @@ describe('useAgentThread composable', () => {
         const url = String(input)
         const body = init?.body ? JSON.parse(String(init.body)) as { input?: Record<string, unknown> } : null
         calls.push({ url, input: body?.input })
-        if (url.endsWith('/sessions')) {
+        if (url.endsWith('/session-list')) {
           return jsonResponse({ result: { items: [{ id: 's-race', title: 'Race' }] } })
         }
-        if (url.endsWith('/items')) {
+        if (url.endsWith('/item-list')) {
           const afterHydrate = calls.some(c => c.url.endsWith('/steer'))
           return jsonResponse({
             result: {

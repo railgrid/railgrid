@@ -208,7 +208,7 @@ func objects(p *appsv1alpha1.Project, extra ...client.Object) []client.Object {
 func TestReleases(t *testing.T) {
 	e := newEnv(t, Options{}, objects(project(""))...)
 	var got ReleasesResponse
-	e.result("releases", nil, &got)
+	e.result("release-list", nil, &got)
 	if len(got.Items) != 2 || got.Items[0].CommitSHA != shaNew || got.Items[1].CommitSHA != shaOld {
 		t.Fatalf("releases %+v", got.Items)
 	}
@@ -288,7 +288,7 @@ func TestPromote(t *testing.T) {
 	}
 
 	var releases ReleasesResponse
-	e.result("releases", nil, &releases)
+	e.result("release-list", nil, &releases)
 	id := releases.Items[1].ReleaseID
 	var got PromoteResponse
 	e.result("promote", PromoteRequest{CommitSHA: &old, ReleaseID: &id, Values: map[string]any{"replicas": 2, "railgridMode": "development", "access": "public"}}, &got)
@@ -316,7 +316,7 @@ func TestPromote(t *testing.T) {
 	}
 
 	// It is live now, and a re-promotion may not move the hostname.
-	e.result("releases", nil, &releases)
+	e.result("release-list", nil, &releases)
 	if !releases.Items[1].Live {
 		t.Errorf("the promoted release is not live")
 	}
@@ -394,7 +394,7 @@ func TestPromoteRefusesAForeignPullSecret(t *testing.T) {
 	foreign := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: pullcredential.Namespace, Name: "shop-prod-pull-credential"}}
 	e := newEnv(t, Options{}, objects(project("acme"), connection(), foreign)...)
 	var releases ReleasesResponse
-	e.result("releases", nil, &releases)
+	e.result("release-list", nil, &releases)
 	old, id := shaOld, releases.Items[1].ReleaseID
 	status, envelope := e.do(http.MethodPost, "promote", PromoteRequest{CommitSHA: &old, ReleaseID: &id})
 	if status == http.StatusOK || envelope.Error == nil || !strings.Contains(envelope.Error.Message, "not this project's") {
@@ -415,7 +415,7 @@ func TestPromoteValidatesAndPersistsEmbedManifest(t *testing.T) {
 	}, objects(project("acme"), connection())...)
 
 	var releases ReleasesResponse
-	e.result("releases", nil, &releases)
+	e.result("release-list", nil, &releases)
 	old, id := shaOld, releases.Items[1].ReleaseID
 
 	// Invalid manifest must be rejected with 400 before writing the Project.

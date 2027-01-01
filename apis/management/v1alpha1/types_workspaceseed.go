@@ -58,7 +58,6 @@ const (
 
 // +genclient
 // +genclient:nonNamespaced
-// +kubebuilder:object:root=true
 // +kubebuilder:subresource:status
 // +kubebuilder:resource:path=workspaceseeds,singular=workspaceseed,scope=Cluster,shortName=wsseed
 // +kubebuilder:printcolumn:name="Addons",type=integer,JSONPath=".status.addons"
@@ -342,7 +341,6 @@ type SeedResource struct {
 	Resource string `json:"resource"`
 }
 
-// +kubebuilder:object:root=true
 // +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
 
 // WorkspaceSeedList is a list of WorkspaceSeeds.

@@ -37,7 +37,6 @@ const WebhookDeliveriesFinalizer = "agents.ai.railgrid.ai/webhook-deliveries"
 // fired, else failed when any failed, else filtered.
 const WebhookDeliveryUnrouted = "unrouted"
 
-// +kubebuilder:object:root=true
 // +kubebuilder:subresource:status
 // +kubebuilder:resource:path=webhooks,singular=webhook,scope=Cluster,shortName=wh
 // +kubebuilder:printcolumn:name="Source",type=string,JSONPath=".spec.source"
@@ -137,7 +136,6 @@ type WebhookStatus struct {
 	Conditions []metav1.Condition `json:"conditions,omitempty"`
 }
 
-// +kubebuilder:object:root=true
 // +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
 
 // WebhookList contains a list of Webhooks.

@@ -36,7 +36,7 @@ import (
 // UIRequest is the kind of the "ui" resource: the add-on's micro-frontend,
 // each object one of its files (main.js).
 //
-// +kubebuilder:object:root=true
+// +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
 // +kubebuilder:storageversion
 // +kubebuilder:resource:path=ui,scope=Cluster
 type UIRequest struct {
@@ -47,7 +47,7 @@ type UIRequest struct {
 // McpRequest is the payload of the "mcp" resource: the workspace's MCP
 // endpoint, with the tools of the ai add-on.
 //
-// +kubebuilder:object:root=true
+// +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
 // +kubebuilder:storageversion
 // +kubebuilder:resource:path=mcp,scope=Cluster
 type McpRequest struct {
@@ -58,6 +58,10 @@ type McpRequest struct {
 	// +optional
 	// +kubebuilder:pruning:PreserveUnknownFields
 	Input runtime.RawExtension `json:"input,omitempty"`
+}
+
+// McpResponse is what the "mcp" verb answers with.
+type McpResponse struct {
 	// Result is the response's "result" member.
 	// +optional
 	// +kubebuilder:pruning:PreserveUnknownFields
@@ -67,7 +71,7 @@ type McpRequest struct {
 // TestRequest is the payload of the "test" verb on modelproviders: try a
 // credential and list the models it reaches.
 //
-// +kubebuilder:object:root=true
+// +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
 // +kubebuilder:storageversion
 // +kubebuilder:resource:path=test,scope=Cluster
 type TestRequest struct {
@@ -78,6 +82,10 @@ type TestRequest struct {
 	// +optional
 	// +kubebuilder:pruning:PreserveUnknownFields
 	Input runtime.RawExtension `json:"input,omitempty"`
+}
+
+// TestResponse is what the "test" verb answers with.
+type TestResponse struct {
 	// Result is the response's "result" member.
 	// +optional
 	// +kubebuilder:pruning:PreserveUnknownFields
@@ -87,7 +95,7 @@ type TestRequest struct {
 // UsageRequest is the payload of the "usage" verb on modelproviders: ask the
 // provider how much of the credential's allowance is left.
 //
-// +kubebuilder:object:root=true
+// +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
 // +kubebuilder:storageversion
 // +kubebuilder:resource:path=usage,scope=Cluster
 type UsageRequest struct {
@@ -98,6 +106,10 @@ type UsageRequest struct {
 	// +optional
 	// +kubebuilder:pruning:PreserveUnknownFields
 	Input runtime.RawExtension `json:"input,omitempty"`
+}
+
+// UsageResponse is what the "usage" verb answers with.
+type UsageResponse struct {
 	// Result is the response's "result" member.
 	// +optional
 	// +kubebuilder:pruning:PreserveUnknownFields
@@ -107,7 +119,7 @@ type UsageRequest struct {
 // OAuthRequest is the payload of the "oauth" verb on toolconnections:
 // OAuth 2.1 discovery, DCR, code exchange, status, and disconnect.
 //
-// +kubebuilder:object:root=true
+// +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
 // +kubebuilder:storageversion
 // +kubebuilder:resource:path=oauth,scope=Cluster
 type OAuthRequest struct {
@@ -118,6 +130,10 @@ type OAuthRequest struct {
 	// +optional
 	// +kubebuilder:pruning:PreserveUnknownFields
 	Input runtime.RawExtension `json:"input,omitempty"`
+}
+
+// OAuthResponse is what the "oauth" verb answers with.
+type OAuthResponse struct {
 	// Result is the response's "result" member.
 	// +optional
 	// +kubebuilder:pruning:PreserveUnknownFields

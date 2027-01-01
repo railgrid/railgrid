@@ -267,7 +267,7 @@ export interface RunResult {
 }
 
 // The receipt of one file a repository run handed back: on the Run, and
-// what runs/{name}/artifacts lists.
+// what runs/{name}/artifact-list lists.
 export interface RunArtifactReceipt {
   name: string
   digest: string

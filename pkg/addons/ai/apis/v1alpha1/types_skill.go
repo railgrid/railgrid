@@ -24,7 +24,7 @@ import (
 // refers to. Having one in the workspace grants nothing and turns nothing on;
 // an agent or an app names the skills it uses. Nothing reconciles it.
 //
-// +kubebuilder:object:root=true
+// +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
 // +kubebuilder:storageversion
 // +kubebuilder:resource:scope=Cluster,categories=railgrid
 // +kubebuilder:printcolumn:name="Age",type=date,JSONPath=`.metadata.creationTimestamp`
@@ -69,7 +69,7 @@ type SkillResource struct {
 
 // SkillList is a list of Skills.
 //
-// +kubebuilder:object:root=true
+// +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
 type SkillList struct {
 	metav1.TypeMeta `json:",inline"`
 	metav1.ListMeta `json:"metadata,omitempty"`

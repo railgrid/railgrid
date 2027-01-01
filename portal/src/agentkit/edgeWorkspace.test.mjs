@@ -42,7 +42,7 @@ test('edgeWorkspace readFailure extracts verbs.WriteError object messages and ne
           error: { code: 'Forbidden', message: 'repository access denied' },
         })
       }
-      if (url.includes('import-repositories')) {
+      if (url.includes('import-repository-list')) {
         return jsonResponse(500, {
           error: { code: 'InternalError' },
         })

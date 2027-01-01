@@ -24,7 +24,7 @@ import (
 // McpRequest is the payload of the "mcp" resource: the workspace's MCP endpoint,
 // with the tools of the apps add-on.
 //
-// +kubebuilder:object:root=true
+// +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
 // +kubebuilder:storageversion
 // +kubebuilder:resource:path=mcp,scope=Cluster
 type McpRequest struct {
@@ -35,6 +35,10 @@ type McpRequest struct {
 	// +optional
 	// +kubebuilder:pruning:PreserveUnknownFields
 	Input runtime.RawExtension `json:"input,omitempty"`
+}
+
+// McpResponse is what the "mcp" verb answers with.
+type McpResponse struct {
 	// Result is the response body.
 	// +optional
 	// +kubebuilder:pruning:PreserveUnknownFields

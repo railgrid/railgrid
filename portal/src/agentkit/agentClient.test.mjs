@@ -48,10 +48,10 @@ test('listSessions and getSnapshot unwrap result envelopes safely', async () => 
     cluster: '1rajltwx9yodkx9i',
     fetch: async (url, init) => {
       calls.push({ url, body: init?.body ? JSON.parse(init.body) : null })
-      if (url.endsWith('/sessions')) {
+      if (url.endsWith('/session-list')) {
         return jsonResponse({ result: { items: [{ id: 's-1', title: 'Bakehouse' }] } })
       }
-      if (url.endsWith('/items')) {
+      if (url.endsWith('/item-list')) {
         return jsonResponse({
           result: {
             eventSeq: 12,

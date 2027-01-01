@@ -56,7 +56,6 @@ const (
 // these exists.
 const AgentFinalizer = "agents.ai.railgrid.ai/agent"
 
-// +kubebuilder:object:root=true
 // +kubebuilder:subresource:status
 // +kubebuilder:resource:path=agents,singular=agent,scope=Cluster,shortName=agt
 // +kubebuilder:printcolumn:name="DisplayName",type=string,JSONPath=".spec.displayName"
@@ -608,7 +607,6 @@ type ServiceAccountReference struct {
 	Name      string `json:"name"`
 }
 
-// +kubebuilder:object:root=true
 // +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
 
 // AgentList contains a list of Agents.

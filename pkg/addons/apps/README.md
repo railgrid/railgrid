@@ -30,11 +30,11 @@ through their APIs:
 | `preview/` | headless browser thumbnail capture via the Studio's browser |
 | `virtual-workspaces/apps/verbs/` | what every verb is served through: the table, the workspace a verb acts in as the add-on, and the wire |
 | `virtual-workspaces/apps/development/` | the development sandbox and preview: `sync-development`, `restart-development`, `development-exec`, `development-logs`, `development-status`, `authorize-development-preview`, `preview` |
-| `virtual-workspaces/apps/release/` | releases and promotion: `releases`, `promotion`, `promote` |
+| `virtual-workspaces/apps/release/` | releases and promotion: `release-list`, `promotion`, `promote` |
 | `virtual-workspaces/apps/sharing/` | who may open a project's apps, and Railgrid Auth: `publishing`, `publishing-grants`, `preview-grants`, `authentication`, `authentication-grants` |
-| `virtual-workspaces/apps/projects/` | creating projects and keeping their source: on studios `create-project`, `create-project-stream`, `create-readiness`, `development-templates`, `import-repositories`, `plan`; on projects `view`, `checkpoints`, `set-template`, `set-repository`, `scaffold`, `files`, `files-content`, `files-raw`, `files-upload`, `hydrate-workspace`, `restore-workspace` |
+| `virtual-workspaces/apps/projects/` | creating projects and keeping their source: on studios `create-project`, `create-project-stream`, `create-readiness`, `development-template-list`, `import-repository-list`, `plan`; on projects `view`, `checkpoints`, `set-template`, `set-repository`, `scaffold`, `file-list`, `files-content`, `files-raw`, `files-upload`, `hydrate-workspace`, `restore-workspace` |
 | `virtual-workspaces/apps/thumbnail/` | a project's thumbnail: `thumbnail`, and taking it for the thumbnail reconciler |
-| `virtual-workspaces/apps/skills/` | a project's skill catalog: `skills`, `skill-detail`, `skills-create`, `skills-import`, `skills-activation`, `skill-export/{name}`, `skill/{name}` |
+| `virtual-workspaces/apps/skills/` | a project's skill catalog: `skill-list`, `skill-detail`, `skills-create`, `skills-import`, `skills-activation`, `skill-export/{name}`, `skill/{name}` |
 | `virtual-workspaces/apps/integrations/` | a project's integrations with other add-ons' objects: `integrations`, `integrations/{alias}`, `integration-actions/{alias}` |
 | `virtual-workspaces/apps/addonflow/` | add-on project development requests (`request-development-addon`) |
 | `virtual-workspaces/mcpserver/` | the `apps.ai.railgrid.ai` workspace `mcp` resource served under `agents` |

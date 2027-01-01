@@ -33,7 +33,7 @@ import (
 
 // ProxyRequest is the payload of the "proxy" custom subresource on kubernetesclusters, linuxservers.
 //
-// +kubebuilder:object:root=true
+// +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
 // +kubebuilder:storageversion
 // +kubebuilder:resource:path=proxy,scope=Cluster
 type ProxyRequest struct {
@@ -44,6 +44,10 @@ type ProxyRequest struct {
 	// +optional
 	// +kubebuilder:pruning:PreserveUnknownFields
 	Input runtime.RawExtension `json:"input,omitempty"`
+}
+
+// ProxyResponse is what the "proxy" verb answers with.
+type ProxyResponse struct {
 	// Result is the response's "result" member.
 	// +optional
 	// +kubebuilder:pruning:PreserveUnknownFields
@@ -52,7 +56,7 @@ type ProxyRequest struct {
 
 // AgentCredentialRequest is the payload of the "agent-credential" custom subresource on kubernetesclusters, linuxservers.
 //
-// +kubebuilder:object:root=true
+// +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
 // +kubebuilder:storageversion
 // +kubebuilder:resource:path=agent-credential,scope=Cluster
 type AgentCredentialRequest struct {
@@ -63,6 +67,10 @@ type AgentCredentialRequest struct {
 	// +optional
 	// +kubebuilder:pruning:PreserveUnknownFields
 	Input runtime.RawExtension `json:"input,omitempty"`
+}
+
+// AgentCredentialResponse is what the "agent-credential" verb answers with.
+type AgentCredentialResponse struct {
 	// Result is the response's "result" member.
 	// +optional
 	// +kubebuilder:pruning:PreserveUnknownFields
@@ -71,7 +79,7 @@ type AgentCredentialRequest struct {
 
 // K8sRequest is the payload of the "k8s" custom subresource on kubernetesclusters, linuxservers.
 //
-// +kubebuilder:object:root=true
+// +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
 // +kubebuilder:storageversion
 // +kubebuilder:resource:path=k8s,scope=Cluster
 type K8sRequest struct {
@@ -82,6 +90,10 @@ type K8sRequest struct {
 	// +optional
 	// +kubebuilder:pruning:PreserveUnknownFields
 	Input runtime.RawExtension `json:"input,omitempty"`
+}
+
+// K8sResponse is what the "k8s" verb answers with.
+type K8sResponse struct {
 	// Result is the response's "result" member.
 	// +optional
 	// +kubebuilder:pruning:PreserveUnknownFields
@@ -93,7 +105,7 @@ type K8sRequest struct {
 // with the file; the console reads it through kcp from the add-on's own
 // workspace, which binds the export for that.
 //
-// +kubebuilder:object:root=true
+// +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
 // +kubebuilder:storageversion
 // +kubebuilder:resource:path=ui,scope=Cluster
 type UIRequest struct {
@@ -105,7 +117,7 @@ type UIRequest struct {
 // endpoint, which serves the tools of every edge in it. Unlike the other kinds
 // here it is a resource of the workspace, not a subresource of an edge.
 //
-// +kubebuilder:object:root=true
+// +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
 // +kubebuilder:storageversion
 // +kubebuilder:resource:path=mcp,scope=Cluster
 type McpRequest struct {
@@ -116,6 +128,10 @@ type McpRequest struct {
 	// +optional
 	// +kubebuilder:pruning:PreserveUnknownFields
 	Input runtime.RawExtension `json:"input,omitempty"`
+}
+
+// McpResponse is what the "mcp" verb answers with.
+type McpResponse struct {
 	// Result is the response's "result" member.
 	// +optional
 	// +kubebuilder:pruning:PreserveUnknownFields
@@ -124,7 +140,7 @@ type McpRequest struct {
 
 // SshRequest is the payload of the "ssh" custom subresource on kubernetesclusters, linuxservers.
 //
-// +kubebuilder:object:root=true
+// +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
 // +kubebuilder:storageversion
 // +kubebuilder:resource:path=ssh,scope=Cluster
 type SshRequest struct { //nolint:staticcheck // the kind kcp serves for the "ssh" verb is named after it
@@ -135,6 +151,10 @@ type SshRequest struct { //nolint:staticcheck // the kind kcp serves for the "ss
 	// +optional
 	// +kubebuilder:pruning:PreserveUnknownFields
 	Input runtime.RawExtension `json:"input,omitempty"`
+}
+
+// SshResponse is what the "ssh" verb answers with.
+type SshResponse struct { //nolint:staticcheck // named after the "ssh" verb, as its request kind is
 	// Result is the response's "result" member.
 	// +optional
 	// +kubebuilder:pruning:PreserveUnknownFields
@@ -143,7 +163,7 @@ type SshRequest struct { //nolint:staticcheck // the kind kcp serves for the "ss
 
 // SshCredentialsRequest is the payload of the "ssh-credentials" custom subresource on linuxservers.
 //
-// +kubebuilder:object:root=true
+// +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
 // +kubebuilder:storageversion
 // +kubebuilder:resource:path=ssh-credentials,scope=Cluster
 type SshCredentialsRequest struct { //nolint:staticcheck // as SshRequest
@@ -154,6 +174,10 @@ type SshCredentialsRequest struct { //nolint:staticcheck // as SshRequest
 	// +optional
 	// +kubebuilder:pruning:PreserveUnknownFields
 	Input runtime.RawExtension `json:"input,omitempty"`
+}
+
+// SshCredentialsResponse is what the "ssh-credentials" verb answers with.
+type SshCredentialsResponse struct { //nolint:staticcheck // named after the "ssh-credentials" verb, as its request kind is
 	// Result is the response's "result" member.
 	// +optional
 	// +kubebuilder:pruning:PreserveUnknownFields
@@ -164,7 +188,7 @@ type SshCredentialsRequest struct { //nolint:staticcheck // as SshRequest
 // linuxservers: the runner of one harness on the machine, reached through the
 // edge's tunnel. Its body is runner/v1's.
 //
-// +kubebuilder:object:root=true
+// +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
 // +kubebuilder:storageversion
 // +kubebuilder:resource:path=harness,scope=Cluster
 type HarnessRequest struct {
@@ -175,6 +199,10 @@ type HarnessRequest struct {
 	// +optional
 	// +kubebuilder:pruning:PreserveUnknownFields
 	Input runtime.RawExtension `json:"input,omitempty"`
+}
+
+// HarnessResponse is what the "harness" verb answers with.
+type HarnessResponse struct {
 	// Result is the response's "result" member.
 	// +optional
 	// +kubebuilder:pruning:PreserveUnknownFields

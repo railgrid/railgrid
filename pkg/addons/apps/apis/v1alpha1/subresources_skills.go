@@ -24,13 +24,13 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 )
 
-// SkillsRequest is the payload of the "skills" custom subresource on projects: it
+// SkillListRequest is the payload of the "skill-list" custom subresource on projects: it
 // is the project's skill catalog.
 //
-// +kubebuilder:object:root=true
+// +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
 // +kubebuilder:storageversion
-// +kubebuilder:resource:path=skills,scope=Cluster
-type SkillsRequest struct {
+// +kubebuilder:resource:path=skill-list,scope=Cluster
+type SkillListRequest struct {
 	metav1.TypeMeta   `json:",inline"`
 	metav1.ObjectMeta `json:"metadata,omitempty"`
 
@@ -38,6 +38,10 @@ type SkillsRequest struct {
 	// +optional
 	// +kubebuilder:pruning:PreserveUnknownFields
 	Input runtime.RawExtension `json:"input,omitempty"`
+}
+
+// SkillListResponse is what the "skill-list" verb answers with.
+type SkillListResponse struct {
 	// Result is the response's "result" member.
 	// +optional
 	// +kubebuilder:pruning:PreserveUnknownFields
@@ -47,7 +51,7 @@ type SkillsRequest struct {
 // SkillDetailRequest is the payload of the "skill-detail" custom subresource on projects: it
 // is one catalog entry, by its qualified ID.
 //
-// +kubebuilder:object:root=true
+// +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
 // +kubebuilder:storageversion
 // +kubebuilder:resource:path=skill-detail,scope=Cluster
 type SkillDetailRequest struct {
@@ -58,6 +62,10 @@ type SkillDetailRequest struct {
 	// +optional
 	// +kubebuilder:pruning:PreserveUnknownFields
 	Input runtime.RawExtension `json:"input,omitempty"`
+}
+
+// SkillDetailResponse is what the "skill-detail" verb answers with.
+type SkillDetailResponse struct {
 	// Result is the response's "result" member.
 	// +optional
 	// +kubebuilder:pruning:PreserveUnknownFields
@@ -67,7 +75,7 @@ type SkillDetailRequest struct {
 // SkillsCreateRequest is the payload of the "skills-create" custom subresource on projects: it
 // creates a workspace Skill and turns it on for the project.
 //
-// +kubebuilder:object:root=true
+// +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
 // +kubebuilder:storageversion
 // +kubebuilder:resource:path=skills-create,scope=Cluster
 type SkillsCreateRequest struct {
@@ -78,6 +86,10 @@ type SkillsCreateRequest struct {
 	// +optional
 	// +kubebuilder:pruning:PreserveUnknownFields
 	Input runtime.RawExtension `json:"input,omitempty"`
+}
+
+// SkillsCreateResponse is what the "skills-create" verb answers with.
+type SkillsCreateResponse struct {
 	// Result is the response's "result" member.
 	// +optional
 	// +kubebuilder:pruning:PreserveUnknownFields
@@ -87,7 +99,7 @@ type SkillsCreateRequest struct {
 // SkillsImportRequest is the payload of the "skills-import" custom subresource on projects: it
 // imports an exported skill as a workspace Skill, on for the project.
 //
-// +kubebuilder:object:root=true
+// +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
 // +kubebuilder:storageversion
 // +kubebuilder:resource:path=skills-import,scope=Cluster
 type SkillsImportRequest struct {
@@ -98,6 +110,10 @@ type SkillsImportRequest struct {
 	// +optional
 	// +kubebuilder:pruning:PreserveUnknownFields
 	Input runtime.RawExtension `json:"input,omitempty"`
+}
+
+// SkillsImportResponse is what the "skills-import" verb answers with.
+type SkillsImportResponse struct {
 	// Result is the response's "result" member.
 	// +optional
 	// +kubebuilder:pruning:PreserveUnknownFields
@@ -107,7 +123,7 @@ type SkillsImportRequest struct {
 // SkillsActivationRequest is the payload of the "skills-activation" custom subresource on projects: it
 // turns a skill on or off for the project.
 //
-// +kubebuilder:object:root=true
+// +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
 // +kubebuilder:storageversion
 // +kubebuilder:resource:path=skills-activation,scope=Cluster
 type SkillsActivationRequest struct {
@@ -118,6 +134,10 @@ type SkillsActivationRequest struct {
 	// +optional
 	// +kubebuilder:pruning:PreserveUnknownFields
 	Input runtime.RawExtension `json:"input,omitempty"`
+}
+
+// SkillsActivationResponse is what the "skills-activation" verb answers with.
+type SkillsActivationResponse struct {
 	// Result is the response's "result" member.
 	// +optional
 	// +kubebuilder:pruning:PreserveUnknownFields
@@ -127,7 +147,7 @@ type SkillsActivationRequest struct {
 // SkillExportRequest is the payload of the "skill-export" custom subresource on projects: it
 // is a workspace skill as the files an import takes.
 //
-// +kubebuilder:object:root=true
+// +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
 // +kubebuilder:storageversion
 // +kubebuilder:resource:path=skill-export,scope=Cluster
 type SkillExportRequest struct {
@@ -138,6 +158,10 @@ type SkillExportRequest struct {
 	// +optional
 	// +kubebuilder:pruning:PreserveUnknownFields
 	Input runtime.RawExtension `json:"input,omitempty"`
+}
+
+// SkillExportResponse is what the "skill-export" verb answers with.
+type SkillExportResponse struct {
 	// Result is the response's "result" member.
 	// +optional
 	// +kubebuilder:pruning:PreserveUnknownFields
@@ -147,7 +171,7 @@ type SkillExportRequest struct {
 // SkillRequest is the payload of the "skill" custom subresource on projects: it
 // reads, updates or deletes a workspace skill.
 //
-// +kubebuilder:object:root=true
+// +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
 // +kubebuilder:storageversion
 // +kubebuilder:resource:path=skill,scope=Cluster
 type SkillRequest struct {
@@ -158,6 +182,10 @@ type SkillRequest struct {
 	// +optional
 	// +kubebuilder:pruning:PreserveUnknownFields
 	Input runtime.RawExtension `json:"input,omitempty"`
+}
+
+// SkillResponse is what the "skill" verb answers with.
+type SkillResponse struct {
 	// Result is the response's "result" member.
 	// +optional
 	// +kubebuilder:pruning:PreserveUnknownFields
@@ -167,7 +195,7 @@ type SkillRequest struct {
 func init() {
 	SchemeBuilder.Register(func(scheme *runtime.Scheme) error {
 		scheme.AddKnownTypes(SchemeGroupVersion,
-			&SkillsRequest{},
+			&SkillListRequest{},
 			&SkillDetailRequest{},
 			&SkillsCreateRequest{},
 			&SkillsImportRequest{},

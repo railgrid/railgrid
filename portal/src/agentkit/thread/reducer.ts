@@ -180,7 +180,7 @@ function requestOfItem(item: Item): Request | null {
   return data as unknown as Request
 }
 
-// applyItems folds transcript items (the `items` verb, or a run's trace) into
+// applyItems folds transcript items (the `item-list` verb, or a run's trace) into
 // the state.
 export function applyItems(state: ChatState, items: readonly Item[]): ChatState {
   for (const item of items) upsertItem(state, item)

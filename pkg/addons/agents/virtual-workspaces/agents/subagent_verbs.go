@@ -21,7 +21,7 @@ package agents
 //	POST agents/{name}/resolve-turn           verify MCP turnToken & mint delegation grant
 //	POST agents/{name}/wake                   admit an AddonEvent turn (409 when parent turn active)
 //	POST agents/{name}/update-subagent-group  merge groupStatus and/or workerState onto child sessions
-//	GET  agents/{name}/children               list delegated subagent child sessions for a parent session
+//	GET  agents/{name}/child-list             list delegated subagent child sessions for a parent session
 
 import (
 	"bytes"

@@ -182,7 +182,7 @@ func failure(t *testing.T, w *httptest.ResponseRecorder, status int) {
 func (f *fixture) list() map[string]skillView {
 	f.t.Helper()
 	var out listView
-	result(f.t, f.call(http.MethodGet, "skills", "", "", nil), &out)
+	result(f.t, f.call(http.MethodGet, "skill-list", "", "", nil), &out)
 	if out.CatalogDigest == "" {
 		f.t.Error("the catalog has no digest")
 	}

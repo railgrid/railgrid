@@ -456,7 +456,7 @@ export class ApiClient {
 
   // What a repository run handed back: the receipts, and one file (base64).
   runArtifacts = async (name: string): Promise<RunArtifactReceipt[]> =>
-    (await this.verb<{ items?: RunArtifactReceipt[] }>('runs', name, 'artifacts')).items ?? []
+    (await this.verb<{ items?: RunArtifactReceipt[] }>('runs', name, 'artifact-list')).items ?? []
   runArtifact = (name: string, artifact: string) =>
     this.verb<RunArtifactData>('runs', name, 'artifact', { method: 'POST', body: { name: artifact } })
   // mcpAppView is a tool call's MCP App result view (agents/{name}/mcp-app),
@@ -512,7 +512,7 @@ export class ApiClient {
   }
 
   sessions = (agent: string, opts: { archived?: boolean; query?: string; limit?: number; continue?: string } = {}, signal?: AbortSignal) =>
-    this.chat<SessionsPage>(agent, 'sessions', opts, signal)
+    this.chat<SessionsPage>(agent, 'session-list', opts, signal)
   createSession = (agent: string, input: { id?: string; title?: string; visibility?: 'private' | 'shared'; model?: string; settings?: Record<string, unknown> } = {}) =>
     this.chat<Session>(agent, 'create-session', input)
   editSession = (agent: string, input: { sessionID: string; title?: string; visibility?: 'private' | 'shared'; model?: string; settings?: Record<string, unknown>; archived?: boolean }) =>
@@ -692,7 +692,7 @@ export class ApiClient {
     for (;;) {
       try {
         const req = limit !== undefined ? { ...input, limit } : input
-        const res = await this.chat<Partial<SessionSnapshot>>(agent, 'items', req, signal)
+        const res = await this.chat<Partial<SessionSnapshot>>(agent, 'item-list', req, signal)
         const items = res?.items ?? []
         const hasEarlier = typeof res?.hasEarlier === 'boolean' ? res.hasEarlier : undefined
         const truncated = typeof res?.truncated === 'boolean' ? res.truncated : undefined
@@ -1002,7 +1002,7 @@ export class ApiClient {
   listSubagentChildren = async (agent: string, parentSessionId: string, groupId?: string): Promise<SubagentChildEntry[]> => {
     const params = new URLSearchParams({ parentSessionId })
     if (groupId?.trim()) params.set('groupId', groupId.trim())
-    const path = `${kubeResourcePath(this.cluster, R.agents, { name: agent })}/children?${params.toString()}`
+    const path = `${kubeResourcePath(this.cluster, R.agents, { name: agent })}/child-list?${params.toString()}`
     const res = await this.ctx.fetch(path, { method: 'GET' })
     if (!res.ok) throw await failure(res)
     const body = await res.json() as { items?: SubagentChildEntry[] }

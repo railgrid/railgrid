@@ -1,21 +1,22 @@
 apiVersion: apis.kcp.io/v1alpha1
 kind: APIResourceSchema
 metadata:
-  name: v261226-f9c813a59.children.agents.ai.railgrid.ai
+  name: v270101-604845763.embeddable-project-list.apps.ai.railgrid.ai
 spec:
-  group: agents.ai.railgrid.ai
+  group: apps.ai.railgrid.ai
   names:
-    kind: ChildrenRequest
-    listKind: ChildrenRequestList
-    plural: children
-    singular: childrenrequest
+    kind: EmbeddableProjectListRequest
+    listKind: EmbeddableProjectListRequestList
+    plural: embeddable-project-list
+    singular: embeddableprojectlistrequest
   scope: Cluster
   versions:
   - name: v1alpha1
     schema:
       description: |-
-        ChildrenRequest is the payload of the "children" verb: list delegated
-        subagent child sessions for a parent session.
+        EmbeddableProjectListRequest is the payload of the "embeddable-project-list"
+        custom subresource on studios: it lists workspace projects available for
+        embedding in work-suite artifacts.
       properties:
         apiVersion:
           description: |-
@@ -25,7 +26,7 @@ spec:
             More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources
           type: string
         input:
-          description: Input is the request body.
+          description: Input is the request body's "input" member.
           type: object
           x-kubernetes-preserve-unknown-fields: true
         kind:
@@ -38,10 +39,6 @@ spec:
           type: string
         metadata:
           type: object
-        result:
-          description: Result is the response body.
-          type: object
-          x-kubernetes-preserve-unknown-fields: true
       type: object
     served: true
     storage: true

@@ -1,7 +1,7 @@
 apiVersion: apis.kcp.io/v1alpha1
 kind: APIResourceSchema
 metadata:
-  name: v261231-3061de88c.discover-monorepo.apps.ai.railgrid.ai
+  name: v270101-66ef15697.discover-monorepo.apps.ai.railgrid.ai
 spec:
   group: apps.ai.railgrid.ai
   names:
@@ -39,10 +39,6 @@ spec:
           type: string
         metadata:
           type: object
-        result:
-          description: Result is the response's "result" member.
-          type: object
-          x-kubernetes-preserve-unknown-fields: true
       type: object
     served: true
     storage: true

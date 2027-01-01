@@ -647,7 +647,7 @@ type importRepositoryView struct {
 	Projects      []existingProjectSummary `json:"projects,omitempty"`
 }
 
-// importRepositories is GET studios/{studio}/import-repositories: all
+// importRepositories is GET studios/{studio}/import-repository-list: all
 // Repositories in the workspace (N:1 monorepo Projects may share an existing
 // Repository on non-overlapping paths), annotated with Projects already using each.
 func (s *Server) importRepositories(w http.ResponseWriter, r *http.Request, call verbs.Call) {

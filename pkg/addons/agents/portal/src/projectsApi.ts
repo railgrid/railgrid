@@ -487,7 +487,7 @@ export async function getProjectView(ctx: RailgridContext, name: string): Promis
 
 export async function listDevelopmentTemplates(ctx: RailgridContext): Promise<DevelopmentTemplate[]> {
   await ensureStudio(ctx)
-  const body = await callVerb<{ templates?: DevelopmentTemplate[] }>(ctx, 'studios', STUDIO_NAME, 'development-templates')
+  const body = await callVerb<{ templates?: DevelopmentTemplate[] }>(ctx, 'studios', STUDIO_NAME, 'development-template-list')
   return body?.templates ?? []
 }
 
@@ -610,7 +610,7 @@ export interface CodeConnectionOption {
 
 export async function listImportRepositories(ctx: RailgridContext): Promise<ImportRepositoryOption[]> {
   await ensureStudio(ctx)
-  const body = await callVerb<{ repositories?: ImportRepositoryOption[] }>(ctx, 'studios', STUDIO_NAME, 'import-repositories')
+  const body = await callVerb<{ repositories?: ImportRepositoryOption[] }>(ctx, 'studios', STUDIO_NAME, 'import-repository-list')
   return body?.repositories ?? []
 }
 
@@ -846,7 +846,7 @@ export async function listProjectFiles(
   name: string,
   opts?: { scope?: 'closure' | 'workspace' },
 ): Promise<ProjectFileList> {
-  return callVerb<ProjectFileList>(ctx, 'projects', name, 'files', {
+  return callVerb<ProjectFileList>(ctx, 'projects', name, 'file-list', {
     query: opts?.scope === 'workspace' ? { scope: 'workspace' } : undefined,
   })
 }
@@ -910,7 +910,7 @@ export async function getPromotion(ctx: RailgridContext, name: string): Promise<
 }
 
 export async function listReleases(ctx: RailgridContext, name: string): Promise<ProjectRelease[]> {
-  const res = await callVerb<{ items?: ProjectRelease[] }>(ctx, 'projects', name, 'releases')
+  const res = await callVerb<{ items?: ProjectRelease[] }>(ctx, 'projects', name, 'release-list')
   return res?.items ?? []
 }
 

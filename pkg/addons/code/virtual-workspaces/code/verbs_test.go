@@ -85,10 +85,10 @@ func post(h http.Handler, path, token string) int {
 // no credential.
 func TestAVerbReachesTheActions(t *testing.T) {
 	h, acts, _ := serveThrough(t)
-	if code := post(h, "/clusters/"+testCluster+"/apis/code.railgrid.ai/v1alpha1/repositories/demo/branches", "alice"); code != http.StatusOK {
-		t.Fatalf("branches: %d", code)
+	if code := post(h, "/clusters/"+testCluster+"/apis/code.railgrid.ai/v1alpha1/repositories/demo/branch-list", "alice"); code != http.StatusOK {
+		t.Fatalf("branch-list: %d", code)
 	}
-	want := virtualworkspace.Request{Cluster: testCluster, Group: "code.railgrid.ai", Version: "v1alpha1", Resource: "repositories", Name: "demo", Verb: "branches", KubeVerb: "create"}
+	want := virtualworkspace.Request{Cluster: testCluster, Group: "code.railgrid.ai", Version: "v1alpha1", Resource: "repositories", Name: "demo", Verb: "branch-list", KubeVerb: "create"}
 	if acts.request != want || acts.caller != "alice" {
 		t.Fatalf("the actions got %+v as %q", acts.request, acts.caller)
 	}

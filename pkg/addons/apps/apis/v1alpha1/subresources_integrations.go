@@ -30,7 +30,7 @@ import (
 // (POST); approves and revokes an integration's actions (PATCH
 // integrations/<alias>); and detaches one (DELETE integrations/<alias>).
 //
-// +kubebuilder:object:root=true
+// +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
 // +kubebuilder:storageversion
 // +kubebuilder:resource:path=integrations,scope=Cluster
 type IntegrationsRequest struct {
@@ -41,6 +41,10 @@ type IntegrationsRequest struct {
 	// +optional
 	// +kubebuilder:pruning:PreserveUnknownFields
 	Input runtime.RawExtension `json:"input,omitempty"`
+}
+
+// IntegrationsResponse is what the "integrations" verb answers with.
+type IntegrationsResponse struct {
 	// Result is the response's "result" member.
 	// +optional
 	// +kubebuilder:pruning:PreserveUnknownFields
@@ -51,7 +55,7 @@ type IntegrationsRequest struct {
 // projects: it calls an approved action of the integration
 // integration-actions/<alias> names, as the project's ServiceAccount.
 //
-// +kubebuilder:object:root=true
+// +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
 // +kubebuilder:storageversion
 // +kubebuilder:resource:path=integration-actions,scope=Cluster
 type IntegrationActionsRequest struct {
@@ -63,8 +67,22 @@ type IntegrationActionsRequest struct {
 	// +optional
 	// +kubebuilder:pruning:PreserveUnknownFields
 	Input runtime.RawExtension `json:"input,omitempty"`
+}
+
+// IntegrationActionsResponse is what the "integration-actions" verb answers with.
+type IntegrationActionsResponse struct {
 	// Result is the response's "result" member: what the action answered.
 	// +optional
 	// +kubebuilder:pruning:PreserveUnknownFields
 	Result runtime.RawExtension `json:"result,omitempty"`
+}
+
+func init() {
+	SchemeBuilder.Register(func(scheme *runtime.Scheme) error {
+		scheme.AddKnownTypes(SchemeGroupVersion,
+			&IntegrationsRequest{},
+			&IntegrationActionsRequest{},
+		)
+		return nil
+	})
 }
