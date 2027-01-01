@@ -1,0 +1,1 @@
+{"summary": "The change adds one documentation file, hack/mock-review/README.md, which describes a directory of throwaway mock changes for testing the review add-on. Nothing in the repository builds, imports or references this directory, so it changes no behaviour and has no defects. As the title and the README both say, it should not be merged.", "findings": []}
