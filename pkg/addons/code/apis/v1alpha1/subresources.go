@@ -317,6 +317,25 @@ type PullRequestRequest struct {
 	Result runtime.RawExtension `json:"result,omitempty"`
 }
 
+// PullRequestListRequest is the payload of the "pull-request-list" custom subresource on repositories.
+//
+// +kubebuilder:object:root=true
+// +kubebuilder:storageversion
+// +kubebuilder:resource:path=pull-request-list,scope=Cluster
+type PullRequestListRequest struct {
+	metav1.TypeMeta   `json:",inline"`
+	metav1.ObjectMeta `json:"metadata,omitempty"`
+
+	// Input is the request body's "input" member.
+	// +optional
+	// +kubebuilder:pruning:PreserveUnknownFields
+	Input runtime.RawExtension `json:"input,omitempty"`
+	// Result is the response's "result" member.
+	// +optional
+	// +kubebuilder:pruning:PreserveUnknownFields
+	Result runtime.RawExtension `json:"result,omitempty"`
+}
+
 // ReadyRequest is the payload of the "ready" custom subresource on pullrequests.
 // +kubebuilder:object:root=true
 // +kubebuilder:storageversion
@@ -357,6 +376,25 @@ type UpsertCommentRequest struct {
 	// +optional
 	// +kubebuilder:pruning:PreserveUnknownFields
 	Input runtime.RawExtension `json:"input,omitempty"`
+	// +optional
+	// +kubebuilder:pruning:PreserveUnknownFields
+	Result runtime.RawExtension `json:"result,omitempty"`
+}
+
+// RepositoryListRequest is the payload of the "repository-list" custom subresource on connections.
+//
+// +kubebuilder:object:root=true
+// +kubebuilder:storageversion
+// +kubebuilder:resource:path=repository-list,scope=Cluster
+type RepositoryListRequest struct {
+	metav1.TypeMeta   `json:",inline"`
+	metav1.ObjectMeta `json:"metadata,omitempty"`
+
+	// Input is the request body's "input" member.
+	// +optional
+	// +kubebuilder:pruning:PreserveUnknownFields
+	Input runtime.RawExtension `json:"input,omitempty"`
+	// Result is the response's "result" member.
 	// +optional
 	// +kubebuilder:pruning:PreserveUnknownFields
 	Result runtime.RawExtension `json:"result,omitempty"`
@@ -416,8 +454,10 @@ func init() {
 			&MintRegistryTokenRequest{},
 			&PrepareSnapshotRequest{},
 			&PublishSnapshotRequest{},
+			&PullRequestListRequest{},
 			&PullRequestRequest{},
 			&ReadyRequest{},
+			&RepositoryListRequest{},
 			&StageCommitBundleRequest{},
 			&StageSnapshotRequest{},
 			&SubmitReviewRequest{},

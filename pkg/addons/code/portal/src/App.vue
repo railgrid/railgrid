@@ -36,6 +36,7 @@ import { parseCodeSubPath, type CodeRoute } from './routes'
 //   'packages'                 → Packages (workspace-wide)
 //   'create/connection/token'  → token connection creation
 //   'create/connection/github' → GitHub OAuth connection creation
+//   'create/connection/app'    → GitHub App creation, or an existing App's installation
 //   'create/repository'        → repository creation
 const props = defineProps<{ ctx: RailgridContext | null }>()
 provideAgentThreadReturn(() => props.ctx?.agentThreadReturn)
@@ -218,6 +219,7 @@ function completeConnectionPrerequisite(success: boolean, connectionName?: strin
           :deletions="deletions"
           @cancel="navigate('repositories', { replace: true })"
           @created="(n: string) => navigate('repositories/' + encodeURIComponent(n), { replace: true })"
+          @imported="navigate('repositories', { replace: true })"
           @create-connection="startRepositoryConnection"
         />
         <ConnectionDetailView v-if="route.page === 'connections' && route.connection" :key="`${viewGeneration}:connection:${route.connection}`" :name="route.connection" :deletions="deletions" @back="navigate('connections')" />
@@ -240,7 +242,7 @@ function completeConnectionPrerequisite(success: boolean, connectionName?: strin
             :key="`${viewGeneration}:connections`"
             :deletions="deletions"
             @open="(n: string) => navigate('connections/' + encodeURIComponent(n))"
-            @create="(method: 'token' | 'github') => navigate('create/connection/' + method)"
+            @create="(method: 'token' | 'github' | 'app') => navigate('create/connection/' + method)"
           />
         </KeepAlive>
         <KeepAlive :max="1">

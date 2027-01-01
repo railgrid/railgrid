@@ -1,6 +1,7 @@
-// Reading the GitHub sign-in's result out of its popup.
+// Reading what GitHub sent back out of a popup: the sign-in's result here, a
+// created App's in githubApp.ts.
 //
-// The popup ends on the add-on's oauth-callback, which the console serves on
+// The popup ends on a page of the add-on's, such as oauth-callback, which the console serves on
 // its own origin. That page runs no script: it holds the result as inert JSON
 // in one element. The page that opened the popup reads it from there, which
 // only a page of the same origin can, so nothing is posted between windows.
@@ -18,29 +19,47 @@ export interface OAuthResult {
   error?: string
 }
 
-// readOAuthResult is the popup's result once it is on the callback, or null
-// while it is anywhere else (GitHub, which this page may not read) or still
-// loading.
-export function readOAuthResult(popup: Window, origin: string = window.location.origin): OAuthResult | null {
+// PopupResult is what a page of the add-on's holds for the page that opened
+// it; error is set when it holds nothing usable.
+export interface PopupResult {
+  data: Record<string, unknown>
+  text: (key: string) => string | undefined
+  error?: string
+}
+
+// readPopupResult is the result in the popup once it is on the console's page
+// at path, or null while it is anywhere else (GitHub, which this page may not
+// read) or still loading. id names both the element and the result's type.
+export function readPopupResult(popup: Window, path: string, id: string, origin: string = window.location.origin): PopupResult | null {
+  const failed = (error: string): PopupResult => ({ data: {}, text: () => undefined, error })
   let element: Element | null
   try {
-    if (popup.location.origin !== origin || popup.location.pathname !== OAUTH_CALLBACK_PATH) return null
+    if (popup.location.origin !== origin || popup.location.pathname !== path) return null
     if (popup.document.readyState !== 'complete') return null
-    element = popup.document.getElementById(OAUTH_RESULT_ID)
+    element = popup.document.getElementById(id)
   } catch {
     // Another origin: GitHub's pages, before the redirect back.
     return null
   }
-  if (!element) return { state: '', error: 'the GitHub sign-in answered no result' }
+  if (!element) return failed('GitHub’s answer could not be read: no result')
   let parsed: unknown
   try {
     parsed = JSON.parse(element.textContent ?? '')
   } catch {
-    return { state: '', error: 'the GitHub sign-in answered a malformed result' }
+    return failed('GitHub’s answer could not be read: malformed result')
   }
   const data = (parsed && typeof parsed === 'object' ? parsed : {}) as Record<string, unknown>
-  const text = (key: string) => (typeof data[key] === 'string' ? (data[key] as string) : undefined)
-  if (data.type !== OAUTH_RESULT_ID) return { state: '', error: 'the GitHub sign-in answered a malformed result' }
+  if (data.type !== id) return failed('GitHub’s answer could not be read: malformed result')
+  return { data, text: key => (typeof data[key] === 'string' ? (data[key] as string) : undefined) }
+}
+
+// readOAuthResult is the sign-in's result once the popup is on the callback,
+// or null before.
+export function readOAuthResult(popup: Window, origin?: string): OAuthResult | null {
+  const read = readPopupResult(popup, OAUTH_CALLBACK_PATH, OAUTH_RESULT_ID, origin)
+  if (!read) return null
+  if (read.error) return { state: '', error: read.error }
+  const { text } = read
   return {
     state: text('state') ?? '',
     token: text('token'),

@@ -13,6 +13,7 @@ package module
 import (
 	"context"
 	"fmt"
+	"maps"
 
 	"github.com/kcp-dev/virtual-workspace-framework/pkg/rootapiserver"
 	"k8s.io/klog/v2"
@@ -25,6 +26,7 @@ import (
 	"github.com/railgrid/railgrid/pkg/addons/code/controllers/shared"
 	"github.com/railgrid/railgrid/pkg/addons/code/portal"
 	codescheme "github.com/railgrid/railgrid/pkg/addons/code/scheme"
+	"github.com/railgrid/railgrid/pkg/addons/code/utils/githubapp"
 	"github.com/railgrid/railgrid/pkg/addons/code/utils/oauthgithub"
 	"github.com/railgrid/railgrid/pkg/addons/code/utils/stores"
 	"github.com/railgrid/railgrid/pkg/addons/code/utils/tenant"
@@ -119,6 +121,11 @@ func (Code) Start(ctx context.Context, opts module.Options) (module.Mount, error
 	}
 	shared.Credentials = credentials
 
+	// The pages' two popup flows with GitHub: signing in, and creating a
+	// GitHub App, which needs no configuration.
+	uiHandlers := oauthFlow.Handlers()
+	maps.Copy(uiHandlers, githubapp.New("").Handlers())
+
 	codeActions := actions.New(provider, backends)
 	codeActions.Credentials = credentials
 	codeActions.Bundles = transient.Bundles
@@ -133,7 +140,7 @@ func (Code) Start(ctx context.Context, opts module.Options) (module.Mount, error
 				Actions:    codeActions,
 				MCP:        mcpserver.NewHandler(mcpserver.Deps{Tenant: callers, Bundles: transient.Bundles, Kinds: kinds}),
 				UI:         portal.Files(),
-				UIHandlers: oauthFlow.Handlers(),
+				UIHandlers: uiHandlers,
 				Ready:      ready.Check,
 				PathPrefix: opts.PathPrefix,
 			}),

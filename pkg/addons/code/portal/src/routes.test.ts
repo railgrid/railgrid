@@ -7,6 +7,10 @@ describe('Code provider routes', () => {
       page: 'connections',
       create: { resource: 'connection', method: 'token' },
     })
+    expect(parseCodeSubPath('create/connection/app')).toEqual({
+      page: 'connections',
+      create: { resource: 'connection', method: 'app' },
+    })
     expect(parseCodeSubPath('/create/connection/github/')).toEqual({
       page: 'connections',
       create: { resource: 'connection', method: 'github' },

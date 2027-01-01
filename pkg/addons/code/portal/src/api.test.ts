@@ -791,6 +791,68 @@ describe('connect', () => {
   })
 })
 
+describe('listAvailableRepositories', () => {
+  const connection = { name: 'git', uid: 'conn-uid' }
+  const page = (names: string[], after?: string) => response({ result: { metadata: after ? { continue: after } : {}, items: names.map(name => ({ owner: 'acme', name, private: true })) } })
+
+  it('walks the verb’s pages with the connection pinned', async () => {
+    setAPIContext({ tenant: 'available', fetch: hostFetch })
+    const calls = stubFetch(call => (call.body as { input: { continue?: string } }).input.continue ? page(['b', 'a', '..']) : page(['a'], '2'))
+    const listing = await api.listAvailableRepositories(connection)
+    expect(listing.complete).toBe(true)
+    // A repeated repository is offered once, and one that cannot be imported not at all.
+    expect(listing.repositories.map(item => item.fullName)).toEqual(['acme/a', 'acme/b'])
+    expect(calls.map(call => [call.method, call.path])).toEqual(Array(2).fill(['POST', `/clusters/available${API_ROOT}/connections/git/repository-list`]))
+    expect(calls.map(call => call.body)).toEqual([{ input: { connectionUID: 'conn-uid' } }, { input: { connectionUID: 'conn-uid', continue: '2' } }])
+  })
+
+  it('says when it stopped before the end', async () => {
+    setAPIContext({ tenant: 'available-long', fetch: hostFetch })
+    let n = 1
+    stubFetch(() => page([`r${n}`], String(++n)))
+    await expect(api.listAvailableRepositories(connection, 2)).resolves.toMatchObject({ complete: false, repositories: [{ name: 'r1' }, { name: 'r2' }] })
+  })
+
+  it('explains a failure', async () => {
+    setAPIContext({ tenant: 'available-failed', fetch: hostFetch })
+    stubFetch(() => response({ error: { code: 'repositories_unavailable', message: 'x', retryable: true } }, 502))
+    await expect(api.listAvailableRepositories(connection)).rejects.toMatchObject({ reason: 'RateLimited' })
+    stubFetch(() => response({ error: { code: 'credential_unavailable', message: 'x' } }, 502))
+    await expect(api.listAvailableRepositories(connection)).rejects.toMatchObject({ reason: 'CredentialUnavailable' })
+    stubFetch(() => new Response('nope', { status: 404 }))
+    await expect(api.listAvailableRepositories(connection)).rejects.toMatchObject({ reason: 'HTTPError' })
+  })
+})
+
+describe('connectApp', () => {
+  it('stores the App under the keys the add-on reads, owned by its Connection', async () => {
+    setAPIContext({ tenant: 'connect-app', fetch: hostFetch })
+    const calls = stubFetch(call => {
+      const body = call.body as { metadata: object }
+      return response({ ...body, metadata: { ...body.metadata, uid: 'app-uid' }, status: {} })
+    })
+
+    await expect(api.connectApp({ name: ' GitHub-Acme ', owner: 'acme', appID: '4242', installationID: '987', privateKey: 'PEM' }))
+      .resolves.toMatchObject({ name: 'github-acme', uid: 'app-uid' })
+
+    expect(calls).toHaveLength(2)
+    expect(calls[0].body).toMatchObject({
+      kind: 'Connection',
+      metadata: { name: 'github-acme' },
+      spec: { provider: 'github', type: 'github-app', owner: 'acme', secretRef: { name: 'github-acme-app', namespace: 'default' } },
+    })
+    expect(calls[1].body).toMatchObject({
+      kind: 'Secret',
+      metadata: {
+        name: 'github-acme-app',
+        labels: { 'railgrid.ai/owner': 'code' },
+        ownerReferences: [{ kind: 'Connection', name: 'github-acme', uid: 'app-uid', controller: true }],
+      },
+      stringData: { appID: '4242', installationID: '987', privateKey: 'PEM' },
+    })
+  })
+})
+
 describe('repository registration', () => {
   it('imports an organization repository with an explicit owner and retention annotation', async () => {
     setAPIContext({ tenant: 'import-repo', fetch: hostFetch })

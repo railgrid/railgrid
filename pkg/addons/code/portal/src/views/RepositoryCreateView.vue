@@ -7,7 +7,8 @@ import { ArrowLeft } from 'lucide-vue-next'
 import { api, normalizeResourceName, trackEvent } from '../api'
 import { failureReason } from '@portal/portalkit/telemetry'
 import { contextGenerationKey } from '../context'
-import type { Connection, ErrorResponse, Repository } from '../types'
+import type { AvailableRepository, Connection, ErrorResponse, Repository } from '../types'
+import { filterAvailable, importNames, registeredRepositories } from '../repositoryImport'
 import type { ResourceDeletions } from '../refresh'
 import { createFullListReadCoordinator } from '../hybridPagination'
 import { createOperationLocks, operationKey } from '../refresh'
@@ -19,6 +20,7 @@ const props = defineProps<{ deletions: ResourceDeletions; mode?: 'create' | 'imp
 const emit = defineEmits<{
   (e: 'cancel'): void
   (e: 'created', name: string): void
+  (e: 'imported'): void
   (e: 'create-connection'): void
 }>()
 
@@ -48,6 +50,19 @@ const repoInput = ref<HTMLInputElement | null>(null)
 const nameInput = ref<HTMLInputElement | null>(null)
 const contextGeneration = inject(contextGenerationKey, ref(0))
 
+// An import is picked from what the connection reaches on GitHub. Typing
+// owner/repository stays for one the listing does not show.
+const available = ref<AvailableRepository[]>([])
+const availableLoading = ref(false)
+const availableLoaded = ref(false)
+const availableComplete = ref(true)
+const availableError = ref<string | null>(null)
+const selected = ref<string[]>([])
+const filter = ref('')
+const typing = ref(false)
+const picking = computed(() => importing.value && !typing.value)
+let availableGeneration = 0
+
 const repositoryFullRead = createFullListReadCoordinator(() => api.listRepositories())
 const operations = createOperationLocks()
 let mounted = false
@@ -58,7 +73,34 @@ let mutationGeneration = 0
 const connectionChoices = computed(() => connections.value.filter(connection => (
   !connection.deletionTimestamp && !props.deletions.has('connection', connection.name, connection.uid)
 )))
+const registered = computed(() => registeredRepositories(repositories.value, connections.value))
+const shown = computed(() => filterAvailable(available.value, filter.value))
+const importable = computed(() => shown.value.filter(item => !registered.value.has(item.fullName.toLowerCase())))
+const allSelected = computed(() => importable.value.length > 0 && importable.value.every(item => selected.value.includes(item.fullName)))
+
+function importedAs(item: AvailableRepository): string | undefined {
+  return registered.value.get(item.fullName.toLowerCase())
+}
+
+function traits(item: AvailableRepository): string {
+  const name = importedAs(item)
+  return [item.private ? 'Private' : 'Public', item.fork && 'fork', item.archived && 'archived', name && `imported as ${name}`].filter(Boolean).join(' · ')
+}
+
+// Unselecting clears the whole selection, what the filter hides included.
+function toggleAll(): void {
+  selected.value = allSelected.value
+    ? []
+    : [...new Set([...selected.value, ...importable.value.map(item => item.fullName)])]
+}
+
 const guidanceValues = computed(() => {
+  if (picking.value) {
+    return [
+      { label: 'Repositories', value: selected.value.length > 3 ? `${selected.value.length} selected` : selected.value.join(', ') || 'Not selected yet', technical: true },
+      { label: 'Connection', value: connectionRef.value || 'Not selected yet', technical: true },
+    ]
+  }
   const objectName = name.value.trim() ? normalizeResourceName(name.value) : ''
   const owner = connectionChoices.value.find(connection => connection.name === connectionRef.value)?.owner
   const remoteName = repo.value.trim() || objectName
@@ -80,7 +122,7 @@ const guidancePrerequisites = computed(() => importing.value ? [
   'Permission to create repositories under the connection’s GitHub account or organization.',
 ])
 const guidanceNextSteps = computed(() => importing.value ? [
-  'Check the repository detail page for import status and any access errors.',
+  'Check the repository page for import status and any access errors.',
   'Removing the imported repository from Railgrid keeps it on GitHub.',
 ] : [
   'Railgrid asks GitHub to create the repository under the connection’s account or organization.',
@@ -195,7 +237,96 @@ async function loadRepositories(force = false): Promise<void> {
   }
 }
 
+async function loadAvailable(): Promise<void> {
+  const generation = ++availableGeneration
+  const expectedContext = contextGeneration.value
+  const isCurrent = () => mounted && generation === availableGeneration && contextGeneration.value === expectedContext
+  const connection = connectionChoices.value.find(item => item.name === connectionRef.value)
+  availableError.value = null
+  availableLoading.value = !!connection
+  if (!connection) return
+  try {
+    const listing = await api.listAvailableRepositories(connection)
+    if (!isCurrent()) return
+    available.value = listing.repositories.sort((a, b) => a.fullName.localeCompare(b.fullName))
+    availableComplete.value = listing.complete
+    selected.value = selected.value.filter(fullName => available.value.some(item => item.fullName === fullName))
+    availableLoaded.value = true
+  } catch (e) {
+    if (isCurrent()) availableError.value = errMessage(e)
+  } finally {
+    if (isCurrent()) availableLoading.value = false
+  }
+}
+
+function resetAvailable(): void {
+  availableGeneration += 1
+  available.value = []
+  selected.value = []
+  availableLoaded.value = false
+  availableLoading.value = false
+  availableError.value = null
+}
+
+async function importSelected(): Promise<void> {
+  if (!mounted || submitting.value) return
+  const generation = ++mutationGeneration
+  const expectedContext = contextGeneration.value
+  formError.value = null
+  const picked = available.value.filter(item => selected.value.includes(item.fullName))
+  if (!picked.length) {
+    formError.value = 'Select at least one repository to import.'
+    return
+  }
+  const connection = connectionRef.value
+  submitting.value = true
+  const failed: string[] = []
+  const created: string[] = []
+  try {
+    // As for one repository: names are chosen against a fresh, complete read.
+    const [allRepositories, currentConnections] = await Promise.all([repositoryFullRead.read(true), api.listConnections()])
+    if (!isCurrentMutation(generation, expectedContext)) return
+    repositories.value = allRepositories
+    reconcileRepositories(allRepositories)
+    connections.value = currentConnections
+    if (!connectionChoices.value.some(item => item.name === connection)) {
+      reconcileConnections(currentConnections)
+      setFieldError('connection', `Connection "${connection}" is no longer active. Select another connection and retry.`)
+      return
+    }
+    const pending = picked.filter(item => !importedAs(item))
+    const taken = allRepositories.map(repository => normalizeResourceName(repository.name))
+    for (const [fullName, repositoryName] of importNames(pending, taken)) {
+      try {
+        if (props.deletions.has('repository', repositoryName)) throw new Error(`the name ${repositoryName} is still deleting`)
+        await api.createRepository({ name: repositoryName, connectionRef: connection, repo: fullName, mode: 'import' })
+        created.push(repositoryName)
+        selected.value = selected.value.filter(item => item !== fullName)
+        trackEvent('repository_created', { mode: 'import' })
+      } catch (e) {
+        trackEvent('repository_create_failed', { mode: 'import', reason: failureReason(e) })
+        failed.push(`${fullName} (${errMessage(e)})`)
+      }
+      if (!isCurrentMutation(generation, expectedContext)) return
+    }
+    if (created.length) toast('info', created.length === 1 ? `Repository import requested for ${created[0]}.` : `Import requested for ${created.length} repositories.`)
+    if (failed.length) {
+      // What could not be imported stays selected.
+      formError.value = `Could not import ${failed.join(', ')}.`
+      void loadRepositories(true)
+      return
+    }
+    if (created.length === 1) emit('created', created[0])
+    else emit('imported')
+  } catch (e) {
+    if (isCurrentMutation(generation, expectedContext)) formError.value = errMessage(e)
+  } finally {
+    if (mounted && generation === mutationGeneration) submitting.value = false
+  }
+}
+
 async function submit(): Promise<void> {
+  if (picking.value) return importSelected()
   if (!mounted || submitting.value) return
   const generation = ++mutationGeneration
   const expectedContext = contextGeneration.value
@@ -283,8 +414,17 @@ watch(contextGeneration, () => {
   void loadRepositories(true)
   void loadConnections()
 })
+// The listing is one connection's: another connection, or the same name for
+// another one, is read anew.
+watch(() => importing.value && connectionsLoaded.value
+  ? connectionChoices.value.find(item => item.name === connectionRef.value)?.uid
+  : undefined, uid => {
+  resetAvailable()
+  if (mounted && uid) void loadAvailable()
+})
 onUnmounted(() => {
   mounted = false
+  availableGeneration += 1
   repositoryReadGeneration += 1
   connectionReadGeneration += 1
   mutationGeneration += 1
@@ -297,8 +437,8 @@ onUnmounted(() => {
       <ArrowLeft :size="14" aria-hidden="true" /> Repositories
     </button>
     <header class="k-create-header">
-      <h2 class="k-create-title">{{ importing ? 'Import repository' : 'Create repository' }}</h2>
-      <p class="k-create-description">{{ importing ? 'Add an existing GitHub repository to this workspace. Importing leaves its code and settings unchanged.' : 'Create a GitHub repository under the account or organization linked to your connection.' }}</p>
+      <h2 class="k-create-title">{{ importing ? 'Import repositories' : 'Create repository' }}</h2>
+      <p class="k-create-description">{{ importing ? 'Add existing GitHub repositories to this workspace. Importing leaves their code and settings unchanged.' : 'Create a GitHub repository under the account or organization linked to your connection.' }}</p>
     </header>
 
     <LoadingSkeleton v-if="(repositoryLoading && !repositoryLoaded) || (connectionsLoading && !connectionsLoaded)" label="Loading repositories and connections…" />
@@ -328,8 +468,37 @@ onUnmounted(() => {
             />
             <span v-if="fieldErrors.connection" id="code-repository-connection-error" class="error" role="alert">{{ fieldErrors.connection }}</span>
           </div>
-          <label class="field" for="code-repository-name"><span class="field-label">Name in Railgrid</span><input id="code-repository-name" ref="nameInput" v-model="name" class="k-input" placeholder="my-service" autocomplete="off" required aria-required="true" :aria-invalid="fieldErrors.name ? 'true' : undefined" :aria-describedby="fieldErrors.name ? 'code-repository-name-error code-repository-name-hint' : 'code-repository-name-hint'" @input="clearFieldError('name')" /><span v-if="fieldErrors.name" id="code-repository-name-error" class="error" role="alert">{{ fieldErrors.name }}</span><span id="code-repository-name-hint" class="k-create-description">A unique name for this repository in this workspace. It can differ from the GitHub name.</span></label>
-          <label class="field" for="code-repository-remote"><span class="field-label">{{ importing ? 'GitHub repository' : 'GitHub repository name (optional)' }}</span><input id="code-repository-remote" ref="repoInput" v-model="repo" class="k-input" :placeholder="importing ? 'owner/repository' : 'my-service'" autocomplete="off" :required="importing" :aria-required="importing || undefined" :aria-invalid="fieldErrors.repo ? 'true' : undefined" :aria-describedby="fieldErrors.repo ? 'code-repository-remote-error' : 'code-repository-remote-hint'" @input="clearFieldError('repo')" /><span v-if="fieldErrors.repo" id="code-repository-remote-error" class="error" role="alert">{{ fieldErrors.repo }}</span><span v-else id="code-repository-remote-hint" class="k-create-description">{{ importing ? 'Enter owner/repository, for example acme/my-service. Use the repository’s owner, even if the connection belongs to another account.' : 'Leave blank to use the name in Railgrid. Enter only the repository name; the connection supplies the owner.' }}</span></label>
+          <div v-if="picking && connectionRef" class="field" role="group" aria-labelledby="code-import-label">
+            <span id="code-import-label" class="field-label">GitHub repositories</span>
+            <LoadingSkeleton v-if="availableLoading && !availableLoaded" label="Loading the repositories this connection can reach…" />
+            <InlineNotification v-if="availableError" tone="error" action-label="Retry" action-busy-label="Retrying…" :action-busy="availableLoading" @action="loadAvailable" :message="availableError" />
+            <p v-if="availableLoaded && !available.length" class="muted">This connection reaches no repositories. Give it access to some on GitHub, then refresh.</p>
+            <template v-else-if="availableLoaded">
+              <input v-model="filter" class="k-input" type="search" placeholder="Filter repositories…" autocomplete="off" aria-label="Filter repositories" @keydown.enter.prevent />
+              <div class="code-import-list">
+                <label v-if="importable.length" class="code-import-row k-checkbox-hit">
+                  <input class="k-checkbox" type="checkbox" :checked="allSelected" :indeterminate="!allSelected && selected.length > 0" :disabled="submitting" @change="toggleAll" />
+                  <span>{{ allSelected ? `Unselect all ${selected.length}` : filter.trim() ? `Select all ${importable.length} matching` : `Select all ${importable.length}` }}</span>
+                </label>
+                <label v-for="item in shown" :key="item.fullName" class="code-import-row k-checkbox-hit">
+                  <input v-if="importedAs(item)" class="k-checkbox" type="checkbox" disabled />
+                  <input v-else v-model="selected" class="k-checkbox" type="checkbox" :value="item.fullName" :disabled="submitting" />
+                  <span class="code-import-name"><span>{{ item.fullName }}</span><span class="muted">{{ traits(item) }}</span></span>
+                </label>
+                <p v-if="!shown.length" class="muted code-import-row">No repository matches the filter.</p>
+              </div>
+              <p class="muted" aria-live="polite">{{ selected.length }} selected.<template v-if="!availableComplete"> Only the first {{ available.length }} repositories are shown; enter the name of one that is missing.</template></p>
+            </template>
+            <div class="code-form-actions">
+              <button v-if="availableLoaded" class="k-btn k-btn--ghost" type="button" :disabled="availableLoading || submitting" @click="loadAvailable">{{ availableLoading ? 'Refreshing…' : 'Refresh' }}</button>
+              <button class="k-btn k-btn--ghost" type="button" :disabled="submitting" @click="typing = true">Enter a name instead</button>
+            </div>
+          </div>
+          <div v-if="importing && typing" class="code-form-actions">
+            <button class="k-btn k-btn--ghost" type="button" :disabled="submitting" @click="typing = false">Choose from a list</button>
+          </div>
+          <label v-if="!picking" class="field" for="code-repository-name"><span class="field-label">Name in Railgrid</span><input id="code-repository-name" ref="nameInput" v-model="name" class="k-input" placeholder="my-service" autocomplete="off" required aria-required="true" :aria-invalid="fieldErrors.name ? 'true' : undefined" :aria-describedby="fieldErrors.name ? 'code-repository-name-error code-repository-name-hint' : 'code-repository-name-hint'" @input="clearFieldError('name')" /><span v-if="fieldErrors.name" id="code-repository-name-error" class="error" role="alert">{{ fieldErrors.name }}</span><span id="code-repository-name-hint" class="k-create-description">A unique name for this repository in this workspace. It can differ from the GitHub name.</span></label>
+          <label v-if="!picking" class="field" for="code-repository-remote"><span class="field-label">{{ importing ? 'GitHub repository' : 'GitHub repository name (optional)' }}</span><input id="code-repository-remote" ref="repoInput" v-model="repo" class="k-input" :placeholder="importing ? 'owner/repository' : 'my-service'" autocomplete="off" :required="importing" :aria-required="importing || undefined" :aria-invalid="fieldErrors.repo ? 'true' : undefined" :aria-describedby="fieldErrors.repo ? 'code-repository-remote-error' : 'code-repository-remote-hint'" @input="clearFieldError('repo')" /><span v-if="fieldErrors.repo" id="code-repository-remote-error" class="error" role="alert">{{ fieldErrors.repo }}</span><span v-else id="code-repository-remote-hint" class="k-create-description">{{ importing ? 'Enter owner/repository, for example acme/my-service. Use the repository’s owner, even if the connection belongs to another account.' : 'Leave blank to use the name in Railgrid. Enter only the repository name; the connection supplies the owner.' }}</span></label>
           <div v-if="!importing" class="field">
             <label id="code-repository-visibility-label" class="field-label" for="code-repository-visibility">Visibility</label>
             <FormSelect
@@ -355,7 +524,7 @@ onUnmounted(() => {
       </div>
       <div class="k-create-actions">
         <button class="k-btn k-btn--ghost" type="button" :disabled="submitting" @click="cancel">Cancel</button>
-        <button class="k-btn k-btn--primary" type="submit" :disabled="submitting || !connectionChoices.length">{{ submitting ? (importing ? 'Importing…' : 'Creating…') : (importing ? 'Import repository' : 'Create repository') }}</button>
+        <button class="k-btn k-btn--primary" type="submit" :disabled="submitting || !connectionChoices.length || (picking && !selected.length)">{{ submitting ? (importing ? 'Importing…' : 'Creating…') : (importing ? (picking && selected.length > 1 ? `Import ${selected.length} repositories` : 'Import repository') : 'Create repository') }}</button>
       </div>
     </form>
   </section>

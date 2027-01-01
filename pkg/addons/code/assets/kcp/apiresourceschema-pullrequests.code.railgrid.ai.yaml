@@ -1,7 +1,7 @@
 apiVersion: apis.kcp.io/v1alpha1
 kind: APIResourceSchema
 metadata:
-  name: v261225-c60090c2d.pullrequests.code.railgrid.ai
+  name: v261231-02730b027.pullrequests.code.railgrid.ai
 spec:
   group: code.railgrid.ai
   names:
@@ -82,7 +82,8 @@ spec:
             branch:
               description: |-
                 Branch is the head branch, owned by this pull request: Code moves it to
-                DesiredHead and never anywhere else.
+                DesiredHead and never anywhere else. With headRepository it is the
+                branch's name in that repository, and Code only reads it.
               maxLength: 255
               minLength: 1
               type: string
@@ -129,6 +130,18 @@ spec:
                 Draft creates a new pull request as a draft. Unset preserves the historic
                 ready-for-review creation behavior.
               type: boolean
+            headRepository:
+              description: |-
+                HeadRepository is the repository on the forge, as owner/name, that
+                holds the head branch of an adopted pull request when that is not the
+                Repository itself: a pull request from a fork. Code observes such a
+                pull request and posts the reviews and comments asked for; it never
+                moves the branch and never writes the title or body, which stay the
+                author's. It needs number, excludes desiredHead and publication, and
+                does not change.
+              maxLength: 256
+              pattern: ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$
+              type: string
             managedComments:
               description: |-
                 ManagedComments are conversation comments Code keeps on the pull
@@ -365,6 +378,13 @@ spec:
             rule: '!has(self.publication) || !has(self.desiredHead)'
           - message: publication cannot be cleared after opting in
             rule: '!has(oldSelf.publication) || has(self.publication)'
+          - message: headRepository adopts an existing pull request by number and
+              excludes desiredHead and publication
+            rule: '!has(self.headRepository) || (has(self.number) && !has(self.desiredHead)
+              && !has(self.publication))'
+          - message: headRepository is immutable
+            rule: has(self.headRepository) == has(oldSelf.headRepository) && (!has(self.headRepository)
+              || self.headRepository == oldSelf.headRepository)
         status:
           description: PullRequestStatus is what the forge shows.
           properties:

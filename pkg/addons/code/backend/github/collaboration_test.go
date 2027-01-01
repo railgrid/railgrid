@@ -990,3 +990,136 @@ func TestContainsCommitReadsTheComparison(t *testing.T) {
 		t.Fatal("a branch name was accepted as a commit")
 	}
 }
+
+func TestPullRequestListingIsOpenOnlyPinnedAndCarriesForks(t *testing.T) {
+	commit := strings.Repeat("a", 40)
+	entry := func(number int, headRepo any, repo string) map[string]any {
+		return map[string]any{"number": number, "title": "Fix it", "html_url": "https://github.com/team/demo/pull/1", "state": "open", "merge_commit_sha": strings.Repeat("c", 40), "user": map[string]any{"login": "alice", "type": "User"}, "head": map[string]any{"ref": "fix", "sha": commit, "repo": headRepo}, "base": map[string]any{"ref": "main", "sha": strings.Repeat("b", 40), "repo": map[string]any{"full_name": repo}}}
+	}
+	for _, kind := range []string{"page", "replaced repository", "another repository", "bad cursor", "invalid page", "invalid base"} {
+		t.Run(kind, func(t *testing.T) {
+			listings := 0
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method != http.MethodGet {
+					t.Fatal("pull request discovery must be read only")
+				}
+				w.Header().Set("Content-Type", "application/json")
+				if r.URL.Path == "/api/v3/repos/team/demo" {
+					id := 42
+					if kind == "replaced repository" {
+						id = 43
+					}
+					_ = json.NewEncoder(w).Encode(map[string]any{"id": id, "full_name": "team/demo"})
+					return
+				}
+				if r.URL.Path != "/api/v3/repos/team/demo/pulls" {
+					t.Errorf("unexpected path %s", r.URL.Path)
+					w.WriteHeader(404)
+					return
+				}
+				listings++
+				q := r.URL.Query()
+				if q.Get("state") != "open" || q.Get("base") != "main" || q.Get("page") != "2" || q.Get("per_page") != "50" {
+					t.Errorf("listing bounds lost: %s", r.URL.RawQuery)
+				}
+				next := "3"
+				if kind == "bad cursor" {
+					next = "2"
+				}
+				w.Header().Set("Link", "<http://example.test/repos/team/demo/pulls?page="+next+">; rel=\"next\"")
+				repo := "team/demo"
+				if kind == "another repository" {
+					repo = "team/other"
+				}
+				_ = json.NewEncoder(w).Encode([]any{
+					entry(1, map[string]any{"full_name": "team/demo"}, repo),
+					entry(2, map[string]any{"full_name": "alice/demo"}, repo),
+					entry(3, nil, repo),
+				})
+			}))
+			defer server.Close()
+			conn := &api.Connection{Spec: api.ConnectionSpec{Owner: "team", BaseURL: server.URL}}
+			repo := &api.Repository{Spec: api.RepositorySpec{Name: "demo"}, Status: api.RepositoryStatus{RepoID: "42"}}
+			in := backend.PullRequestListInput{Base: "main", Continue: "2"}
+			switch kind {
+			case "invalid page":
+				in.Continue = "-1"
+			case "invalid base":
+				in.Base = "../main"
+			}
+			result, err := New().ListPullRequests(context.Background(), conn, backend.Credential{Token: "test-token"}, repo, in)
+			if kind == "page" {
+				if err != nil || result.Metadata.Continue != "3" || len(result.Items) != 3 {
+					t.Fatalf("result=%#v error=%v", result, err)
+				}
+				own, fork, gone := result.Items[0], result.Items[1], result.Items[2]
+				if own.HeadRepository != "team/demo" || fork.HeadRepository != "alice/demo" || gone.HeadRepository != "" {
+					t.Fatalf("head repositories = %q %q %q", own.HeadRepository, fork.HeadRepository, gone.HeadRepository)
+				}
+				if fork.Title != "Fix it" || fork.Author != "alice" || fork.AuthorType != "User" || fork.Commit != commit || fork.Head != "fix" || fork.Base != "main" {
+					t.Fatalf("fork entry = %#v", fork)
+				}
+				if fork.Merged || fork.MergeCommit != "" {
+					t.Fatalf("a listing carried merge proof: %#v", fork)
+				}
+			} else if err == nil {
+				t.Fatal("invalid pull request listing accepted")
+			}
+			if (kind == "replaced repository" || kind == "invalid page" || kind == "invalid base") && listings != 0 {
+				t.Fatal("invalid identity or input reached the listing")
+			}
+		})
+	}
+}
+
+// A review reaches a fork's pull request only when the caller's record names
+// that fork: by default, and under any other name, it is refused before
+// anything is read or written about reviews.
+func TestSubmitReviewOnAForkNeedsItsHeadRepositoryNamed(t *testing.T) {
+	commit := strings.Repeat("a", 40)
+	for _, tc := range []struct {
+		name, head string
+		want       bool
+	}{
+		{"not named", "", false},
+		{"another fork named", "mallory/demo", false},
+		{"named", "alice/demo", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			creates, reviewReads := 0, 0
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				switch r.URL.Path {
+				case "/api/v3/repos/team/demo":
+					_ = json.NewEncoder(w).Encode(map[string]any{"id": 42, "full_name": "team/demo"})
+				case "/api/v3/repos/team/demo/pulls/7":
+					_ = json.NewEncoder(w).Encode(map[string]any{"number": 7, "html_url": "https://github.com/team/demo/pull/7", "state": "open", "merged": false, "head": map[string]any{"ref": "feature", "sha": commit, "repo": map[string]any{"full_name": "alice/demo"}}, "base": map[string]any{"ref": "main", "repo": map[string]any{"full_name": "team/demo"}}})
+				case "/api/v3/repos/team/demo/pulls/7/reviews":
+					if r.Method == http.MethodPost {
+						creates++
+						_ = json.NewEncoder(w).Encode(map[string]any{"id": 5, "commit_id": commit, "state": "COMMENTED", "user": map[string]any{"login": "railgrid-helper[bot]", "type": "Bot"}})
+						return
+					}
+					reviewReads++
+					_ = json.NewEncoder(w).Encode([]any{})
+				default:
+					w.WriteHeader(http.StatusNotFound)
+				}
+			}))
+			defer server.Close()
+			conn := &api.Connection{Spec: api.ConnectionSpec{Owner: "team", BaseURL: server.URL}}
+			repo := &api.Repository{Spec: api.RepositorySpec{Name: "demo"}, Status: api.RepositoryStatus{RepoID: "42"}}
+			input := backend.ReviewInput{Number: 7, ExpectedHead: commit, IdempotencyKey: "consumer-key-1", Body: "Review summary", Scope: "pr-uid-a", HeadRepository: tc.head}
+			_, err := New().SubmitReview(context.Background(), conn, backend.Credential{Token: "test-token", ActorLogin: "railgrid-helper[bot]", ActorType: "Bot"}, repo, input)
+			if !tc.want {
+				if !errors.Is(err, backend.ErrRepositoryIdentityConflict) || creates != 0 || reviewReads != 0 {
+					t.Fatalf("a fork's pull request was reviewed without being named: err=%v creates=%d reads=%d", err, creates, reviewReads)
+				}
+				return
+			}
+			if errors.Is(err, backend.ErrRepositoryIdentityConflict) || creates != 1 {
+				t.Fatalf("the named fork's pull request was not reviewed: err=%v creates=%d", err, creates)
+			}
+		})
+	}
+}

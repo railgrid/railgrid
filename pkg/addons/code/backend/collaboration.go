@@ -8,6 +8,7 @@ package backend
 import (
 	"context"
 	"errors"
+	"strings"
 	"time"
 
 	api "github.com/railgrid/railgrid/pkg/addons/code/apis/v1alpha1"
@@ -78,6 +79,11 @@ type PullRequest struct {
 	BaseCurrent      *bool      `json:"baseCurrent,omitempty"`
 	BaseCurrentError string     `json:"baseCurrentError,omitempty"`
 	MergeableState   string     `json:"mergeableState,omitempty"`
+	// Title and the author are what the forge shows; both are the author's
+	// words and nothing Code vouches for.
+	Title      string `json:"title,omitempty"`
+	Author     string `json:"author,omitempty"`
+	AuthorType string `json:"authorType,omitempty"`
 }
 
 type Check struct {
@@ -134,6 +140,49 @@ type BranchLister interface {
 type PullRequestBaseObserver interface {
 	ObservePullRequestBase(context.Context, *api.Connection, Credential, *api.Repository, *PullRequest) (string, *bool, string, error)
 }
+
+// PullRequestLister lists the open pull requests of the registered
+// repository, a bounded page at a time, newest first. Pull requests from
+// forks are among them: HeadRepository says where each one's branch is.
+type PullRequestLister interface {
+	ListPullRequests(context.Context, *api.Connection, Credential, *api.Repository, PullRequestListInput) (*PullRequestList, error)
+}
+
+// PullRequestListInput narrows a listing: Base, when set, to the pull
+// requests into that branch.
+// Continue is the metadata.continue of the page before, empty for the first.
+type PullRequestListInput struct {
+	Base     string
+	Continue string
+}
+
+// PullRequestList is one page of a listing, shaped like a Kubernetes list:
+// the entries under items, and under metadata.continue what to send back
+// for the next page, empty at the end. The token is opaque to a caller.
+type PullRequestList struct {
+	Metadata PullRequestListMeta `json:"metadata"`
+	Items    []PullRequest       `json:"items"`
+}
+
+type PullRequestListMeta struct {
+	Continue string `json:"continue,omitempty"`
+}
+
+// HeadIn reports whether the pull request the forge returned has its head
+// branch where the caller's record says: in headRepository (owner/name) when
+// the record names one, in the pull request's own repository otherwise. A
+// record that names no head repository never matches a fork, so nothing
+// that may push takes a fork's branch for its own.
+func HeadIn(observed *PullRequest, headRepository string) bool {
+	if observed == nil || observed.HeadRepository == "" {
+		return false
+	}
+	if headRepository == "" {
+		headRepository = observed.Repository
+	}
+	return strings.EqualFold(observed.HeadRepository, headRepository)
+}
+
 type BranchPage struct {
 	Branches []string `json:"branches"`
 	NextPage int      `json:"nextPage"`

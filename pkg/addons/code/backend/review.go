@@ -50,7 +50,10 @@ type ReviewInput struct {
 	Body           string       `json:"body"`
 	Comments       []ReviewNote `json:"comments,omitempty"`
 	RecoverOnly    bool         `json:"-"`
-	Scope          string       `json:"-"`
+	// HeadRepository is where the caller's record says the head branch is,
+	// when that is not the repository itself (a fork). Empty refuses a fork.
+	HeadRepository string `json:"-"`
+	Scope          string `json:"-"`
 }
 
 var reviewKeyRE = regexp.MustCompile(`^[A-Za-z0-9._:-]{1,128}$`)
@@ -101,7 +104,7 @@ type ReadyResult struct {
 // ReviewInputFor is the input of one of pr's spec.reviewRequests. The
 // PullRequest's UID scopes its markers on the forge.
 func ReviewInputFor(pr *api.PullRequest, req *api.PullRequestReviewRequest) ReviewInput {
-	in := ReviewInput{Number: pr.Status.Number, ExpectedHead: req.ExpectedHead, IdempotencyKey: req.Key, Body: req.Body, Scope: string(pr.UID)}
+	in := ReviewInput{Number: pr.Status.Number, ExpectedHead: req.ExpectedHead, IdempotencyKey: req.Key, Body: req.Body, Scope: string(pr.UID), HeadRepository: pr.Spec.HeadRepository}
 	for _, note := range req.Notes {
 		in.Comments = append(in.Comments, ReviewNote{DiffAnchor: DiffAnchor{Path: note.Path, Line: note.Line, Side: note.Side}, Body: note.Body})
 	}

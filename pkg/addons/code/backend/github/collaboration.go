@@ -75,7 +75,7 @@ func pullResult(pr *gh.PullRequest) *backend.PullRequest {
 	if pr == nil {
 		return nil
 	}
-	result := &backend.PullRequest{Number: pr.GetNumber(), NodeID: pr.GetNodeID(), URL: pr.GetHTMLURL(), Repository: pr.GetBase().GetRepo().GetFullName(), HeadRepository: pr.GetHead().GetRepo().GetFullName(), Head: pr.GetHead().GetRef(), Base: pr.GetBase().GetRef(), Commit: pr.GetHead().GetSHA(), State: pr.GetState(), Merged: pr.GetMerged(), Draft: pr.GetDraft(), BaseHead: pr.GetBase().GetSHA(), MergeableState: pr.GetMergeableState()}
+	result := &backend.PullRequest{Number: pr.GetNumber(), NodeID: pr.GetNodeID(), URL: pr.GetHTMLURL(), Repository: pr.GetBase().GetRepo().GetFullName(), HeadRepository: pr.GetHead().GetRepo().GetFullName(), Head: pr.GetHead().GetRef(), Base: pr.GetBase().GetRef(), Commit: pr.GetHead().GetSHA(), State: pr.GetState(), Merged: pr.GetMerged(), Draft: pr.GetDraft(), BaseHead: pr.GetBase().GetSHA(), MergeableState: pr.GetMergeableState(), Title: pr.GetTitle(), Author: pr.GetUser().GetLogin(), AuthorType: pr.GetUser().GetType()}
 	// GitHub fills merge_commit_sha for OPEN pull requests too: it is the sha
 	// of a trial merge it computes for mergeability, not evidence of a merge.
 	// Only a merged pull request carries merge proof.
@@ -254,7 +254,9 @@ func (b *Backend) PullRequestFeedback(ctx context.Context, conn *api.Connection,
 	if err != nil {
 		return nil, err
 	}
-	if before.Commit != commit || !strings.EqualFold(before.HeadRepository, before.Repository) {
+	// The pin is the number and the commit. Where the head branch is does
+	// not matter to a read: a fork's pull request is this repository's too.
+	if before.Commit != commit {
 		return nil, backend.ErrRepositoryIdentityConflict
 	}
 	c, err := b.collaborationClient(ctx, conn, cred, repo)
@@ -482,6 +484,51 @@ func (b *Backend) ListBranches(ctx context.Context, conn *api.Connection, cred b
 	}
 	if result.NextPage != 0 && (result.NextPage <= page || result.NextPage > 10000) {
 		return nil, errors.New("invalid next branch page")
+	}
+	return result, nil
+}
+
+// ListPullRequests lists the repository's open pull requests, newest first.
+func (b *Backend) ListPullRequests(ctx context.Context, conn *api.Connection, cred backend.Credential, repo *api.Repository, in backend.PullRequestListInput) (*backend.PullRequestList, error) {
+	// The continue token is the page to read: GitHub pages by number.
+	page := 1
+	if in.Continue != "" {
+		var err error
+		if page, err = strconv.Atoi(in.Continue); err != nil || strconv.Itoa(page) != in.Continue {
+			return nil, errors.New("invalid pull request listing")
+		}
+	}
+	if page < 1 || page > 10000 || (in.Base != "" && !validBranch(in.Base)) {
+		return nil, errors.New("invalid pull request listing")
+	}
+	client, err := b.collaborationClient(ctx, conn, cred, repo)
+	if err != nil {
+		return nil, err
+	}
+	list, response, err := client.PullRequests.List(ctx, owner(conn, repo), repo.Spec.Name, &gh.PullRequestListOptions{State: "open", Base: in.Base, Sort: "created", Direction: "desc", ListOptions: gh.ListOptions{Page: page, PerPage: 50}})
+	if err != nil {
+		return nil, classify(response, err)
+	}
+	if len(list) > 50 {
+		return nil, errors.New("pull request page exceeds limit")
+	}
+	canonical := owner(conn, repo) + "/" + repo.Spec.Name
+	result := &backend.PullRequestList{Items: []backend.PullRequest{}}
+	for _, raw := range list {
+		pr := pullResult(raw)
+		if pr == nil || pr.Number <= 0 || !strings.EqualFold(pr.Repository, canonical) || !objectID.MatchString(pr.Commit) {
+			return nil, errors.New("invalid pull request observation")
+		}
+		// A listing does not compute these: only a read of the one pull
+		// request does.
+		pr.Merged, pr.MergeableState = false, ""
+		result.Items = append(result.Items, *pr)
+	}
+	if response != nil && response.NextPage != 0 {
+		if response.NextPage <= page || response.NextPage > 10000 {
+			return nil, errors.New("invalid next pull request page")
+		}
+		result.Metadata.Continue = strconv.Itoa(response.NextPage)
 	}
 	return result, nil
 }

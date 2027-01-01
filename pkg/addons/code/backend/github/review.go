@@ -90,7 +90,7 @@ func (b *Backend) SubmitReview(ctx context.Context, conn *api.Connection, cred b
 	if err != nil {
 		return nil, err
 	}
-	if !strings.EqualFold(pr.HeadRepository, pr.Repository) {
+	if !backend.HeadIn(pr, in.HeadRepository) {
 		return nil, backend.ErrRepositoryIdentityConflict
 	}
 	c, err := b.collaborationClient(ctx, conn, cred, repo)

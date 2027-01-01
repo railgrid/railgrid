@@ -21,6 +21,7 @@ import {
 } from '@portal/portalkit/kube'
 import { createAddonTracker } from '@portal/portalkit/telemetry'
 import type {
+  AvailableRepository,
   Collaborator,
   Connection,
   ConnectionDetail,
@@ -823,6 +824,20 @@ async function kubeGet(kind: CodeResourceKind, name: string, context = captureRe
   return validateResourceForKind(object, kind, `${kind} get response`)
 }
 
+// repositoryListError says what a failed repository-list means to the person.
+function repositoryListError(status: number, body: unknown): ErrorResponse {
+  const error = isRecord(body) && isRecord(body.error) ? body.error : null
+  const code = typeof error?.code === 'string' ? error.code : ''
+  if (code === 'credential_unavailable') return { reason: 'CredentialUnavailable', message: 'The connection’s credential could not be used. Check the connection’s status.' }
+  if (code === 'repositories_unavailable') {
+    return error?.retryable === true
+      ? { reason: 'RateLimited', message: 'GitHub is limiting requests for this connection. Retry in a few minutes.' }
+      : { reason: 'GitHubError', message: 'GitHub did not answer with the repositories. Check the connection’s status and its access.' }
+  }
+  if (status === 403) return { reason: 'Forbidden', message: 'You may not list this connection’s repositories, or the connection was replaced. Reload the page.' }
+  return { reason: 'HTTPError', message: `${status}: the repositories could not be listed` }
+}
+
 export const api = {
   // ── Connections ──────────────────────────────────────────────────────────
   async listConnectionsPage(
@@ -897,6 +912,43 @@ export const api = {
     return connFromCR(conn)
   },
 
+  // connectApp creates a Connection that authenticates as an installation of a
+  // GitHub App, in connect's order and with its ownership. The Secret holds the
+  // App's ID and private key and the installation's ID under the names the
+  // add-on reads (tenant.CredentialResolver), which signs with the key and
+  // hands neither it nor the tokens it gets on.
+  async connectApp(input: { name: string; owner: string; appID: string; installationID: string; privateKey: string; baseURL?: string }): Promise<Connection> {
+    const context = captureRequestContext()
+    const name = normalizeResourceName(input.name)
+    const secretName = name + '-app'
+    const spec: Record<string, unknown> = {
+      provider: 'github',
+      type: 'github-app',
+      owner: input.owner,
+      secretRef: { name: secretName, namespace: CRED_NAMESPACE },
+    }
+    if (input.baseURL) spec.baseURL = input.baseURL
+    const conn = await applyCR({
+      apiVersion: `${GROUP}/${VERSION}`,
+      kind: 'Connection',
+      metadata: { name },
+      spec,
+    }, context)
+    await applyCR({
+      apiVersion: 'v1',
+      kind: 'Secret',
+      metadata: {
+        name: secretName,
+        namespace: CRED_NAMESPACE,
+        labels: { 'railgrid.ai/owner': 'code' },
+        ownerReferences: [{ apiVersion: `${GROUP}/${VERSION}`, kind: 'Connection', name, uid: conn.metadata.uid, controller: true }],
+      },
+      type: 'Opaque',
+      stringData: { appID: input.appID, installationID: input.installationID, privateKey: input.privateKey },
+    }, context)
+    return connFromCR(conn)
+  },
+
   async deleteConnection(name: string): Promise<void> {
     // The credential Secret has an ownerReference to this Connection. Delete
     // only the owner and let Kubernetes garbage collection remove the Secret;
@@ -941,6 +993,52 @@ export const api = {
       startURL: OAUTH_START_URL,
       scopes: body.scopes as string | undefined,
     }
+  },
+
+  // listAvailableRepositories is what the connection reaches on GitHub, from
+  // its repository-list verb. It reads at most maxPages pages of 100 and says
+  // whether that was all.
+  async listAvailableRepositories(connection: Pick<Connection, 'name' | 'uid'>, maxPages = 20): Promise<{ repositories: AvailableRepository[]; complete: boolean }> {
+    const context = captureRequestContext()
+    if (!connection.uid) throw protocolError('The connection version is unavailable. Reload the connections.')
+    const path = kubeClientFor(context).verbPath(CODE_RESOURCES.Connection, connection.name, 'repository-list')
+    // A listing that moves between pages can repeat a repository.
+    const found = new Map<string, AvailableRepository>()
+    let next = ''
+    for (let page = 0; page < maxPages; page += 1) {
+      const res = await context.fetch(path, {
+        method: 'POST',
+        headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
+        body: JSON.stringify({ input: { connectionUID: connection.uid, ...(next ? { continue: next } : {}) } }),
+      })
+      const body: unknown = await res.json().catch(() => null)
+      assertRequestContext(context)
+      if (!res.ok || !isRecord(body) || body.error) throw repositoryListError(res.status, body)
+      const result = body.result
+      if (!isRecord(result) || !Array.isArray(result.items) || (result.metadata !== undefined && !isRecord(result.metadata))) {
+        throw protocolError('repository listing had an invalid shape')
+      }
+      for (const item of result.items) {
+        if (!isRecord(item) || typeof item.owner !== 'string' || typeof item.name !== 'string') throw protocolError('repository listing had an invalid shape')
+        const fullName = `${item.owner}/${item.name}`
+        // One the import would refuse is not offered.
+        if (!REMOTE_REPOSITORY_PATTERN.test(fullName)) continue
+        found.set(fullName.toLowerCase(), {
+          fullName,
+          owner: item.owner,
+          name: item.name,
+          private: item.private === true,
+          archived: item.archived === true,
+          fork: item.fork === true,
+          description: typeof item.description === 'string' ? item.description : '',
+        })
+      }
+      const after = isRecord(result.metadata) ? result.metadata.continue : undefined
+      if (typeof after !== 'string' || !after) return { repositories: [...found.values()], complete: true }
+      if (after === next) throw protocolError('repository listing repeated a page')
+      next = after
+    }
+    return { repositories: [...found.values()], complete: false }
   },
 
   // ── Repositories ─────────────────────────────────────────────────────────

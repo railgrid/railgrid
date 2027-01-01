@@ -83,6 +83,7 @@ var served = map[string]Limits{
 	"branch-head":         jsonAction(50),
 	"find-pull-request":   jsonAction(50),
 	"pull-request":        jsonAction(50),
+	"pull-request-list":   jsonAction(50),
 	"create-pull-request": jsonAction(50),
 	"feedback":            jsonAction(2000),
 	"comments":            jsonAction(50),
@@ -139,16 +140,22 @@ func jsonAction(items int64) Limits {
 	}
 }
 
-// MintRegistryToken is the one action bound to a Connection rather than a
-// Repository: it hands a consumer a pull credential for that Connection's
+// MintRegistryToken is bound to a Connection rather than a Repository: it
+// hands a consumer a pull credential for that Connection's
 // container registry, so the credential itself never leaves this provider.
 // See tenant/registry_token.go for why it exists.
 const MintRegistryToken = "mint-registry-token"
+
+// RepositoryList lists what a Connection's credential reaches on its git host,
+// so a repository to import is picked rather than typed. It is bound to the
+// Connection: what it names is not in the workspace yet.
+const RepositoryList = "repository-list"
 
 // connectionActions are the actions bound to connections/{name} instead of
 // repositories/{name}. kcp therefore authorizes connections/{action}, and a
 // grant on a repository action never reaches one of these.
 var connectionActions = map[string]Limits{
+	RepositoryList: jsonAction(100),
 	MintRegistryToken: {
 		Timeout:        actionTimeout,
 		MaxInputBytes:  64 << 10,
@@ -232,6 +239,7 @@ type Input struct {
 	CommentKey     string               `json:"commentKey,omitempty"`
 	Comments       []backend.ReviewNote `json:"comments,omitempty"`
 	Page           int                  `json:"page,omitempty"`
+	Continue       string               `json:"continue,omitempty"`
 	backend.PullRequestInput
 	Snapshot  *backend.Snapshot `json:"snapshot,omitempty"`
 	BundleRef string            `json:"bundleRef,omitempty"`
@@ -439,6 +447,14 @@ func (s *Server) run(ctx context.Context, provider dynamic.Interface, identity u
 		output, err = collaboration.FindPullRequest(ctx, conn, credential, repo, in.PullRequestInput)
 	case "pull-request":
 		output, err = collaboration.ReadPullRequest(ctx, conn, credential, repo, in.Number)
+	case "pull-request-list":
+		lister, ok := implementation.(backend.PullRequestLister)
+		if !ok {
+			return nil, wireError("unsupported_action")
+		}
+		// Only base and continue are read: the rest of a pull request
+		// binding means nothing to a listing.
+		output, err = lister.ListPullRequests(ctx, conn, credential, repo, backend.PullRequestListInput{Base: in.Base, Continue: in.Continue})
 	case "create-pull-request":
 		output, err = collaboration.CreatePullRequest(ctx, conn, credential, repo, in.PullRequestInput)
 	case "feedback":

@@ -376,3 +376,78 @@ func TestAdoptionKeepsTheForgeTitleAndDescription(t *testing.T) {
 		t.Fatalf("adoption: number=%d head=%s updates=%d created=%d", pr.Status.Number, pr.Status.Head, host.updates, host.created)
 	}
 }
+
+// A fork's pull request is adopted when the spec names the fork, observed
+// like any other, and never written: not its branch, and not its text when
+// the spec's text changes later. Without the fork named it is refused.
+func TestAdoptedForkPullRequestIsObservedAndNeverWritten(t *testing.T) {
+	for _, named := range []bool{true, false} {
+		pr := resource(nil)
+		pr.Name = "pr"
+		pr.Generation = 1
+		pr.Spec.Number = 42
+		pr.Spec.Branch = "fix"
+		pr.Spec.Title = "Pull request #42"
+		if named {
+			pr.Spec.HeadRepository = "alice/product"
+		}
+		repo := &api.Repository{ObjectMeta: metav1.ObjectMeta{Name: "product", UID: "repo"}, Spec: api.RepositorySpec{ConnectionRef: "conn", Owner: "acme", Name: "product"}}
+		conn := &api.Connection{ObjectMeta: metav1.ObjectMeta{Name: "conn"}, Spec: api.ConnectionSpec{Type: api.CredentialTypePAT, Provider: api.ProviderGitHub, SecretRef: api.LocalSecretReference{Name: "credential", Namespace: "default", Key: "token"}}}
+		secret := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "credential", Namespace: "default"}, Data: map[string][]byte{"token": []byte("test-token")}}
+		c := fake.NewClientBuilder().WithScheme(codescheme.NewScheme()).WithStatusSubresource(pr).WithObjects(pr, repo, conn, secret).Build()
+		host := &reconcileImageForge{}
+		host.pr = &backend.PullRequest{Number: 42, URL: "https://example.invalid/pull/42", Repository: "acme/product", HeadRepository: "alice/product", Head: "fix", Base: "main", Commit: headA, State: "open"}
+		registry := backend.NewRegistry()
+		if err := registry.Register(host); err != nil {
+			t.Fatal(err)
+		}
+		r := &Reconciler{Manager: imageManager{c: c}, Backends: registry}
+		req := mcreconcile.Request{ClusterName: "tenant", Request: reconcile.Request{NamespacedName: types.NamespacedName{Name: "pr"}}}
+		for range 3 {
+			if _, err := r.Reconcile(t.Context(), req); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := c.Get(t.Context(), client.ObjectKey{Name: "pr"}, pr); err != nil {
+			t.Fatal(err)
+		}
+		if !named {
+			if pr.Status.Phase != api.PullRequestPhaseFailed || pr.Status.Number != 0 {
+				t.Fatalf("a fork was adopted without being named: phase=%s number=%d", pr.Status.Phase, pr.Status.Number)
+			}
+			continue
+		}
+		if pr.Status.Phase != api.PullRequestPhaseOpen || pr.Status.Number != 42 || pr.Status.Head != headA {
+			t.Fatalf("fork adoption: phase=%s number=%d head=%s conditions=%+v", pr.Status.Phase, pr.Status.Number, pr.Status.Head, pr.Status.Conditions)
+		}
+		// The spec's text changes: the author's text on the forge stays.
+		pr.Spec.Title = "Another title"
+		pr.Spec.Body = "Another body"
+		if err := c.Update(t.Context(), pr); err != nil {
+			t.Fatal(err)
+		}
+		for range 2 {
+			if _, err := r.Reconcile(t.Context(), req); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := c.Get(t.Context(), client.ObjectKey{Name: "pr"}, pr); err != nil {
+			t.Fatal(err)
+		}
+		if host.updates != 0 || host.created != 0 || len(host.published) != 0 || pr.Status.Phase != api.PullRequestPhaseOpen {
+			t.Fatalf("a fork's pull request was written: updates=%d created=%d published=%d phase=%s", host.updates, host.created, len(host.published), pr.Status.Phase)
+		}
+		// The head branch moves to another repository under the same name:
+		// it is no longer the pull request this resource describes.
+		host.pr.HeadRepository = "mallory/product"
+		if _, err := r.Reconcile(t.Context(), req); err != nil {
+			t.Fatal(err)
+		}
+		if err := c.Get(t.Context(), client.ObjectKey{Name: "pr"}, pr); err != nil {
+			t.Fatal(err)
+		}
+		if pr.Status.Phase != api.PullRequestPhaseFailed {
+			t.Fatalf("another head repository was accepted: phase=%s", pr.Status.Phase)
+		}
+	}
+}

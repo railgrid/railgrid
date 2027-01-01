@@ -1,4 +1,4 @@
-export type ConnectionCreateMethod = 'token' | 'github'
+export type ConnectionCreateMethod = 'token' | 'github' | 'app'
 
 export interface CodeRoute {
   page: 'connections' | 'repositories' | 'packages'
@@ -48,7 +48,7 @@ export function parseCodeSubPath(subPath: string | null | undefined): CodeRoute 
   const parts = normalized.split('/')
   if (normalized === 'import/repository') return { page: 'repositories', create: { resource: 'repository', mode: 'import' } }
   if (parts[0] === 'create') {
-    if (parts[1] === 'connection' && (parts[2] === 'token' || parts[2] === 'github') && parts.length === 3) {
+    if (parts[1] === 'connection' && (parts[2] === 'token' || parts[2] === 'github' || parts[2] === 'app') && parts.length === 3) {
       return { page: 'connections', create: { resource: 'connection', method: parts[2] } }
     }
     if (parts[1] === 'repository' && parts.length === 2) {

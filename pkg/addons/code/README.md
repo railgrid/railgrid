@@ -99,7 +99,8 @@ console loads it from its own path, `/addons/code/main.js`.
 The pages read and write the workspace's objects in kcp through the console's
 `fetch`, as the signed-in user, like `kubectl` does: the server has no API of
 its own for them. A Connection is a pasted token (a PAT), a token from
-"Connect with GitHub", or a GitHub App's installation.
+"Connect with GitHub", or a GitHub App's installation, which the page can
+create.
 
 ### Connect with GitHub
 
@@ -124,6 +125,33 @@ token with the app's refresh grant ahead of the expiry, writes the new pair
 back and records the expiry on `status.credentialExpiresAt`; everything else
 reads the Secret.
 
+### Create a GitHub App
+
+**Connections → Use a GitHub App** creates an App with GitHub's App manifest
+flow, in a popup, and needs no configuration: the App belongs to the account or
+organization of the person who confirms it, not to the platform.
+
+1. The page posts the manifest (`portal/src/githubApp.ts`: the name, the
+   permissions, the addresses below) to GitHub, which asks the person to
+   confirm the App.
+2. GitHub sends the popup to `github-app-created`, an object of the `ui`
+   resource like the sign-in's. It exchanges the one-time code for the App's ID
+   and private key and answers a page that holds them as inert JSON. The page
+   that opened the popup reads them, checks the state, and moves the popup on
+   to the App's install page.
+3. After the install GitHub sends the popup to `github-app-installed`, with the
+   installation's ID.
+4. The person reviews the connection and creates it: a Connection of
+   `type: github-app` and a Secret with `appID`, `installationID` and
+   `privateKey`, written as the signed-in user.
+
+The server keeps nothing between the steps. The private key is only in the page
+until the connection is created; if the page is closed first, generate a new key
+on GitHub and use **I already have an App**, which takes the three values by
+hand. One installation is one Connection, and its owner must be the account the
+App is installed on. The App has no webhook. The flow is for github.com only; an
+App on GitHub Enterprise Server is entered by hand.
+
 The shared components are the console's (`portal/src/portalkit`), imported
 from source. The pages are those of the earlier code provider: connections,
 repositories with their deploy keys, collaborators and packages, and the two
@@ -146,12 +174,38 @@ workspace's RBAC, and forwards the request to the server. The body is
 the server pins against its own read before opening any credential.
 
 On `repositories`: `branches`, `branch-head`, `find-pull-request`,
-`pull-request`, `create-pull-request`, `feedback`, `comments`,
+`pull-request`, `pull-request-list`, `create-pull-request`, `feedback`, `comments`,
 `prepare-snapshot`, `publish-snapshot`, `stage-snapshot`, `commit`,
 `stage-commit-bundle`, `checkout`, `mint-clone-token`. On `connections`:
-`mint-registry-token`. On `pullrequests`: `submit-review`, `upsert-comment`,
+`mint-registry-token`, `repository-list`. On `pullrequests`: `submit-review`, `upsert-comment`,
 `ready`. What each does is in `virtual-workspaces/actions/`; `verbs_test.go`
 keeps this list and the APIExport together.
+
+`pull-request-list` lists the repository's open pull requests, newest
+first, 50 a page. The answer is shaped like a Kubernetes list,
+`{metadata: {continue}, items}`: `metadata.continue`, when set, is sent back
+as the input's `continue` for the next page; `base` narrows to one base
+branch. Each entry is what `pull-request` answers, with
+the `title` and the `author` the forge shows and without `merged` and
+`mergeableState`, which only a read of the one pull request computes. Pull
+requests from forks are listed too: `headRepository` differs from
+`repository`.
+
+A PullRequest adopts an existing pull request with `spec.number`. When its
+head branch is in another repository (a fork), `spec.headRepository` names
+that repository as owner/name, and the PullRequest is observe-and-review
+only: Code reads its head, state, checks and conversation and posts the
+reviews and comments asked for, and never moves the branch or writes the
+title and body (`desiredHead` and `publication` are refused, and the field
+does not change). Without `headRepository` a fork's pull request is not
+adopted, so nothing that pushes takes a fork's branch for its own. The
+`ready` verb still refuses a fork's pull request.
+
+`repository-list` is what the Connection's credential reaches on the git host,
+whether or not it is imported: a GitHub App's installation answers what it was
+granted, a token everything its account can see. Its input is `connectionUID`
+and `continue`, and the answer is shaped like a Kubernetes list. The import page
+offers it as a checklist.
 
 `submit-review` and `upsert-comment` do not write the forge: they record the
 review or comment on the PullRequest (`spec.reviewRequests`,

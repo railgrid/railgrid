@@ -34,6 +34,18 @@ export interface KubernetesListPage<T> {
   resourceVersion?: string
 }
 
+/** A repository a connection reaches on GitHub, imported or not. */
+export interface AvailableRepository {
+  /** owner/name. */
+  fullName: string
+  owner: string
+  name: string
+  private: boolean
+  archived: boolean
+  fork: boolean
+  description: string
+}
+
 export interface Connection {
   name: string
   uid?: string

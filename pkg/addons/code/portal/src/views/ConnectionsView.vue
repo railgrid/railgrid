@@ -6,6 +6,7 @@ import { api, watchSource } from '../api'
 import { createWatchedRefreshTimer } from '@portal/portalkit/watchRefresh'
 import { codeFirstRunModel } from '../journey'
 import type { Connection, ErrorResponse } from '../types'
+import type { ConnectionCreateMethod } from '../routes'
 import FirstRunGuide from '@portal/portalkit/FirstRunGuide.vue'
 import InlineNotification from '@portal/portalkit/InlineNotification.vue'
 import ResourceTable from '@portal/portalkit/ResourceTable.vue'
@@ -28,7 +29,7 @@ import {
 const props = defineProps<{ deletions: ResourceDeletions }>()
 const emit = defineEmits<{
   (e: 'open', name: string): void
-  (e: 'create', method: 'token' | 'github'): void
+  (e: 'create', method: ConnectionCreateMethod): void
 }>()
 const deletionScope = 'connection'
 
@@ -127,11 +128,11 @@ function openConnectionLink(event: MouseEvent, row: Record<string, unknown>): vo
   openConnection(row)
 }
 
-function createConnectionHref(method: 'token' | 'github'): string {
+function createConnectionHref(method: ConnectionCreateMethod): string {
   return addonHref(`create/connection/${method}`)
 }
 
-function followCreateLink(event: MouseEvent, method: 'token' | 'github'): void {
+function followCreateLink(event: MouseEvent, method: ConnectionCreateMethod): void {
   if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return
   event.preventDefault()
   emit('create', method)
@@ -233,6 +234,10 @@ onUnmounted(() => {
           Add token manually
         </a>
         <button v-else class="k-btn" :class="oauthEnabled ? 'k-btn--ghost' : 'k-btn--primary'" type="button" disabled>Add token manually</button>
+        <a v-if="loaded" class="k-btn k-btn--ghost" :href="createConnectionHref('app')" @click="followCreateLink($event, 'app')">
+          Use a GitHub App
+        </a>
+        <button v-else class="k-btn k-btn--ghost" type="button" disabled>Use a GitHub App</button>
       </div>
     </header>
 
@@ -259,6 +264,7 @@ onUnmounted(() => {
       <template #actions>
         <a class="k-btn k-btn--primary" :href="createConnectionHref(oauthEnabled ? 'github' : 'token')" @click="followCreateLink($event, oauthEnabled ? 'github' : 'token')">{{ firstRun.primary.label }} <ArrowRight :stroke-width="1.75" aria-hidden="true" /></a>
         <a v-if="firstRun.secondary" class="k-btn k-btn--ghost" :href="createConnectionHref('token')" @click="followCreateLink($event, 'token')">{{ firstRun.secondary.label }}</a>
+        <a class="k-btn k-btn--ghost" :href="createConnectionHref('app')" @click="followCreateLink($event, 'app')">Use a GitHub App</a>
       </template>
     </FirstRunGuide>
 
