@@ -62,6 +62,8 @@ const filter = ref('')
 const typing = ref(false)
 const picking = computed(() => importing.value && !typing.value)
 let availableGeneration = 0
+// The uid of the connection the listing was read through.
+let availableUID: string | undefined
 
 const repositoryFullRead = createFullListReadCoordinator(() => api.listRepositories())
 const operations = createOperationLocks()
@@ -73,7 +75,7 @@ let mutationGeneration = 0
 const connectionChoices = computed(() => connections.value.filter(connection => (
   !connection.deletionTimestamp && !props.deletions.has('connection', connection.name, connection.uid)
 )))
-const registered = computed(() => registeredRepositories(repositories.value, connections.value))
+const registered = computed(() => registeredRepositories(repositories.value, connections.value, connectionRef.value))
 const shown = computed(() => filterAvailable(available.value, filter.value))
 const importable = computed(() => shown.value.filter(item => !registered.value.has(item.fullName.toLowerCase())))
 const allSelected = computed(() => importable.value.length > 0 && importable.value.every(item => selected.value.includes(item.fullName)))
@@ -248,6 +250,7 @@ async function loadAvailable(): Promise<void> {
   try {
     const listing = await api.listAvailableRepositories(connection)
     if (!isCurrent()) return
+    availableUID = connection.uid
     available.value = listing.repositories.sort((a, b) => a.fullName.localeCompare(b.fullName))
     availableComplete.value = listing.complete
     selected.value = selected.value.filter(fullName => available.value.some(item => item.fullName === fullName))
@@ -261,6 +264,7 @@ async function loadAvailable(): Promise<void> {
 
 function resetAvailable(): void {
   availableGeneration += 1
+  availableUID = undefined
   available.value = []
   selected.value = []
   availableLoaded.value = false
@@ -289,9 +293,19 @@ async function importSelected(): Promise<void> {
     repositories.value = allRepositories
     reconcileRepositories(allRepositories)
     connections.value = currentConnections
-    if (!connectionChoices.value.some(item => item.name === connection)) {
+    const current = connectionChoices.value.find(item => item.name === connection)
+    if (!current) {
       reconcileConnections(currentConnections)
       setFieldError('connection', `Connection "${connection}" is no longer active. Select another connection and retry.`)
+      return
+    }
+    // The selection was made from what one connection reached. A connection
+    // deleted and made again under the name is another credential: what it
+    // reaches is listed again before anything is imported through it.
+    if (current.uid !== availableUID) {
+      resetAvailable()
+      setFieldError('connection', `Connection "${connection}" was replaced since its repositories were listed. They are listed again: select what to import and retry.`)
+      void loadAvailable()
       return
     }
     const pending = picked.filter(item => !importedAs(item))

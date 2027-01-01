@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { filterAvailable, importNames, registeredRepositories } from './repositoryImport'
+import { connectionHost, filterAvailable, importNames, registeredRepositories } from './repositoryImport'
 import type { AvailableRepository, Repository } from './types'
 
 function item(fullName: string, description = ''): AvailableRepository {
@@ -13,8 +13,25 @@ describe('registeredRepositories', () => {
       { name: 'one', repo: 'App', owner: 'Partner', connectionRef: 'git' },
       { name: 'two', repo: 'site', connectionRef: 'git' },
       { name: 'three', repo: 'lost', connectionRef: 'gone' },
-    ] as Repository[], [{ name: 'git', owner: 'acme' }])
+    ] as Repository[], [{ name: 'git', owner: 'acme', provider: 'github' }], 'git')
     expect([...registered]).toEqual([['partner/app', 'one'], ['acme/site', 'two']])
+  })
+
+  it('does not take the same owner/name on another git host for the repository', () => {
+    const repositories = [
+      { name: 'public-api', repo: 'api', connectionRef: 'dotcom' },
+      { name: 'mirror-api', repo: 'api', connectionRef: 'mirror' },
+    ] as Repository[]
+    const connections = [
+      { name: 'dotcom', owner: 'acme', provider: 'github' },
+      { name: 'mirror', owner: 'acme', provider: 'github' },
+      { name: 'ghes', owner: 'acme', provider: 'github', baseURL: 'https://github.example.com/api/v3/' },
+    ]
+    expect([...registeredRepositories(repositories, connections, 'ghes')]).toEqual([])
+    // Two connections to one host reach the same repository: the last registration names it.
+    expect([...registeredRepositories(repositories, connections, 'mirror')]).toEqual([['acme/api', 'mirror-api']])
+    expect([...registeredRepositories(repositories, connections, 'gone')]).toEqual([])
+    expect(connectionHost({ provider: 'GitHub', baseURL: 'https://GitHub.example.com/api/v3/' })).toBe(connectionHost({ provider: 'github', baseURL: 'https://github.example.com/api/v3' }))
   })
 })
 

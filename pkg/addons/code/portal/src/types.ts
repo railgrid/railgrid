@@ -55,6 +55,8 @@ export interface Connection {
   provider: string
   type: string
   owner: string
+  /** The git host's API endpoint when it is not the provider's public one. */
+  baseURL?: string
   secretName: string
   login?: string
   scopes: string[]
@@ -78,7 +80,6 @@ export interface ConditionInfo {
 // points at, and observed-vs-current generation (a lag means the controller has
 // not reconciled the latest spec yet).
 export interface ConnectionDetail extends Connection {
-  baseURL?: string
   secretNamespace?: string
   secretKey?: string
   creationTimestamp?: string

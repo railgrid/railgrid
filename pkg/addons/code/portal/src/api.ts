@@ -483,6 +483,7 @@ function connFromCR(cr: RawCR): Connection {
     provider: String(spec.provider ?? ''),
     type: String(spec.type ?? ''),
     owner: String(spec.owner ?? ''),
+    baseURL: spec.baseURL ? String(spec.baseURL) : undefined,
     secretName: String((spec.secretRef as Record<string, unknown> | undefined)?.name ?? ''),
     login: status.login ? String(status.login) : undefined,
     scopes: Array.isArray(status.scopes) ? (status.scopes as string[]) : [],
@@ -500,7 +501,6 @@ function connDetailFromCR(cr: RawCR): ConnectionDetail {
   const secretRef = (spec.secretRef as Record<string, unknown> | undefined) ?? {}
   return {
     ...connFromCR(cr),
-    baseURL: spec.baseURL ? String(spec.baseURL) : undefined,
     secretNamespace: secretRef.namespace ? String(secretRef.namespace) : undefined,
     secretKey: secretRef.key ? String(secretRef.key) : undefined,
     creationTimestamp: cr.metadata.creationTimestamp ?? undefined,
