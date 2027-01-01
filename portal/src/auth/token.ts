@@ -1,11 +1,46 @@
-import { STORAGE_KEYS } from '@/lib/constants'
+import { API_PATHS, STORAGE_KEYS } from '@/lib/constants'
+import { apiUrl } from '@/lib/apiOrigin'
 import type { StoredAuth } from './types'
 
 const EXPIRY_BUFFER_SECONDS = 30
 const REFRESH_TIMEOUT_MS = 15_000
+const REFRESH_LOCK_NAME = 'railgrid-oidc-refresh'
 // Login/logout replace the stored session; ordinary bearer refresh does not.
 // Fence async work even when an account logs out and immediately logs back in.
 let sessionRevision = 0
+
+// TokenRefreshTransientError signals that refreshing an expired token failed
+// due to a temporary outage (network error, timeout, 429, or 5xx). Callers
+// should keep the stored session intact and retry later instead of signing out.
+export class TokenRefreshTransientError extends Error {
+  readonly transient = true
+
+  constructor(message = 'Temporary error refreshing session') {
+    super(message)
+    this.name = 'TokenRefreshTransientError'
+  }
+}
+
+export function isTransientRefreshError(err: unknown): boolean {
+  return err instanceof TokenRefreshTransientError ||
+    (typeof err === 'object' && err !== null && (err as { transient?: unknown }).transient === true)
+}
+
+function isSameAccount(a: StoredAuth, b: StoredAuth): boolean {
+  return (
+    a.userId === b.userId &&
+    a.email === b.email &&
+    a.issuerUrl === b.issuerUrl &&
+    a.clientId === b.clientId
+  )
+}
+
+async function withCrossTabRefreshLock<T>(fn: () => Promise<T>): Promise<T> {
+  if (typeof navigator !== 'undefined' && typeof navigator.locks?.request === 'function') {
+    return await navigator.locks.request(REFRESH_LOCK_NAME, fn)
+  }
+  return await fn()
+}
 
 export function authSessionRevision(): number {
   return sessionRevision
@@ -67,7 +102,7 @@ export async function refreshToken(
   options?: { signal?: AbortSignal },
 ): Promise<StoredAuth | null> {
   const revision = sessionRevision
-  if (!auth.refreshToken || !auth.issuerUrl || !auth.clientId) return null
+  if (!auth.refreshToken) return null
   if (options?.signal?.aborted) return null
 
   const key = `${revision}:${auth.refreshToken}`
@@ -75,78 +110,104 @@ export async function refreshToken(
   if (inFlightRefresh && inFlightRefresh.key === key) {
     shared = inFlightRefresh.promise
   } else {
-    // Run the underlying IdP refresh without tying it to one caller's signal so
-    // an aborted route probe cannot cancel another active caller's refresh, and
-    // concurrent callers on rotating-refresh-token IdPs never double-spend.
-    const promise = (async (): Promise<StoredAuth | null> => {
-      const timeoutController = new AbortController()
-      const timer = setTimeout(() => timeoutController.abort(), REFRESH_TIMEOUT_MS)
+    // Run the refresh without tying it to one caller's signal so an aborted
+    // route probe cannot cancel another active caller's refresh, and coalesce
+    // concurrent callers (within a tab via inFlightRefresh, across tabs via
+    // Web Locks when available) so rotating-refresh-token IdPs never
+    // double-spend.
+    const entry: { key: string; promise: Promise<StoredAuth | null> } = {
+      key,
+      promise: Promise.resolve(null),
+    }
+    entry.promise = (async (): Promise<StoredAuth | null> => {
       try {
-        const discoveryRes = await fetch(`${auth.issuerUrl}/.well-known/openid-configuration`, {
-          signal: timeoutController.signal,
+        return await withCrossTabRefreshLock(async (): Promise<StoredAuth | null> => {
+          assertAuthSession(revision)
+          const latest = loadAuth()
+          if (!latest) return null
+          if (!isSameAccount(latest, auth)) {
+            throw new DOMException('The account has changed', 'AbortError')
+          }
+          if (!isExpired(latest)) {
+            // Another tab refreshed the session while we waited.
+            return latest
+          }
+          const tokenToUse = latest.refreshToken || auth.refreshToken!
+
+          const timeoutController = new AbortController()
+          const timer = setTimeout(() => timeoutController.abort(), REFRESH_TIMEOUT_MS)
+          try {
+            let res: Response
+            try {
+              res = await fetch(apiUrl(API_PATHS.oidcRefresh), {
+                method: 'POST',
+                headers: {
+                  'Content-Type': 'application/json',
+                  Accept: 'application/json',
+                },
+                body: JSON.stringify({ refreshToken: tokenToUse }),
+                signal: timeoutController.signal,
+              })
+            } catch (err) {
+              assertAuthSession(revision)
+              if (err instanceof DOMException && err.name === 'AbortError' && !timeoutController.signal.aborted) {
+                throw err
+              }
+              throw new TokenRefreshTransientError(
+                err instanceof Error ? err.message : 'Network error refreshing session',
+              )
+            }
+
+            if (res.status === 400 || res.status === 401) return null
+            if (!res.ok) {
+              throw new TokenRefreshTransientError(`Refresh failed with status ${res.status}`)
+            }
+
+            let data: Record<string, unknown>
+            try {
+              data = (await res.json()) as Record<string, unknown>
+            } catch {
+              throw new TokenRefreshTransientError('Invalid refresh response')
+            }
+            assertAuthSession(revision)
+            const idTokenRaw = typeof data.idToken === 'string' && data.idToken
+              ? data.idToken
+              : (typeof data.id_token === 'string' && data.id_token ? data.id_token : '')
+            if (!idTokenRaw) return null
+            const refreshTokenNew = (typeof data.refreshToken === 'string' && data.refreshToken)
+              ? data.refreshToken
+              : ((typeof data.refresh_token === 'string' && data.refresh_token) ? data.refresh_token : tokenToUse)
+            const expiresAt = typeof data.expiresAt === 'number' && Number.isFinite(data.expiresAt) && data.expiresAt > 0
+              ? Math.floor(data.expiresAt)
+              : (typeof data.expires_in === 'number' && Number.isFinite(data.expires_in) && data.expires_in > 0
+                  ? Math.floor(Date.now() / 1000) + Math.floor(data.expires_in)
+                  : jwtExpirySeconds(idTokenRaw))
+
+            const current = loadAuth()
+            if (!current) return null
+            if (!isSameAccount(current, auth)) {
+              throw new DOMException('The account has changed', 'AbortError')
+            }
+
+            const updated: StoredAuth = {
+              ...auth,
+              idToken: idTokenRaw,
+              refreshToken: refreshTokenNew,
+              expiresAt,
+              clusterName: current.clusterName,
+            }
+            localStorage.setItem(STORAGE_KEYS.auth, JSON.stringify(updated))
+            return updated
+          } finally {
+            clearTimeout(timer)
+          }
         })
-        if (!discoveryRes.ok) return null
-        const discovery = await discoveryRes.json()
-        assertAuthSession(revision)
-        const tokenEndpoint = typeof discovery?.token_endpoint === 'string' && discovery.token_endpoint
-          ? discovery.token_endpoint
-          : ''
-        if (!tokenEndpoint) return null
-
-        const body = new URLSearchParams({
-          grant_type: 'refresh_token',
-          refresh_token: auth.refreshToken!,
-          client_id: auth.clientId!,
-          scope: 'openid profile email offline_access',
-        })
-
-        const res = await fetch(tokenEndpoint, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-          body,
-          signal: timeoutController.signal,
-        })
-        if (!res.ok) return null
-
-        const data = await res.json()
-        assertAuthSession(revision)
-        const idToken = typeof data.id_token === 'string' && data.id_token ? data.id_token : ''
-        if (!idToken) return null
-        const refreshTokenNew = (data.refresh_token as string) || auth.refreshToken
-        const expiresIn = typeof data.expires_in === 'number' && Number.isFinite(data.expires_in) ? data.expires_in : 0
-        const current = loadAuth()
-        if (!current) return null
-        if (
-          current.userId !== auth.userId ||
-          current.email !== auth.email ||
-          current.issuerUrl !== auth.issuerUrl ||
-          current.clientId !== auth.clientId
-        ) {
-          throw new DOMException('The account has changed', 'AbortError')
-        }
-
-        const updated: StoredAuth = {
-          ...auth,
-          idToken,
-          refreshToken: refreshTokenNew,
-          expiresAt: expiresIn > 0 ? Math.floor(Date.now() / 1000) + expiresIn : jwtExpirySeconds(idToken),
-          clusterName: current.clusterName,
-        }
-        localStorage.setItem(STORAGE_KEYS.auth, JSON.stringify(updated))
-        return updated
-      } catch (err) {
-        assertAuthSession(revision)
-        if (err instanceof DOMException && err.name === 'AbortError' && !timeoutController.signal.aborted) {
-          throw err
-        }
-        return null
       } finally {
-        clearTimeout(timer)
-        if (inFlightRefresh?.key === key) inFlightRefresh = null
+        if (inFlightRefresh === entry) inFlightRefresh = null
       }
     })()
-    inFlightRefresh = { key, promise }
-    shared = promise
+    inFlightRefresh = entry
+    shared = entry.promise
   }
 
   if (!options?.signal) return shared

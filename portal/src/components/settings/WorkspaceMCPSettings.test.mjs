@@ -431,6 +431,37 @@ test('copySnippet aborts if user switches client tab while fetching bearer token
   }
 })
 
+test('copySnippet falls back to placeholder on transient refresh error and aborts on AbortError', async () => {
+  const transientErr = Object.assign(new Error('Refresh failed with status 503'), {
+    name: 'TokenRefreshTransientError',
+    transient: true,
+  })
+  const fTransient = mcpFixture({
+    getBearerToken: async () => { throw transientErr },
+  })
+  try {
+    await flush()
+    await fTransient.api.copySnippet()
+    assert.equal(fTransient.copyCalls.length, 1)
+    assert.ok(fTransient.copyCalls[0].includes(mcpApiExports.TOKEN_PLACEHOLDER))
+    assert.equal(fTransient.tracked.length, 1)
+  } finally {
+    fTransient.close()
+  }
+
+  const fAbort = mcpFixture({
+    getBearerToken: async () => { throw new DOMException('The account has changed', 'AbortError') },
+  })
+  try {
+    await flush()
+    await fAbort.api.copySnippet()
+    assert.equal(fAbort.copyCalls.length, 0)
+    assert.equal(fAbort.tracked.length, 0)
+  } finally {
+    fAbort.close()
+  }
+})
+
 test('add-ons can be collapsed during active search and reset when search changes', async () => {
   const f = mcpFixture({
     authFetch: async (url, init) => {

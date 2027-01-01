@@ -72,7 +72,13 @@ async function copySnippet() {
   const targetClient = selectedClient.value
   const targetEndpoint = endpoint.value
   const scope = scopeKey()
-  const token = (await getBearerToken()) ?? TOKEN_PLACEHOLDER
+  let token: string
+  try {
+    token = (await getBearerToken()) ?? TOKEN_PLACEHOLDER
+  } catch (err) {
+    if (err instanceof DOMException && err.name === 'AbortError') return
+    token = TOKEN_PLACEHOLDER
+  }
   if (disposed || scope !== scopeKey() || selectedClient.value !== targetClient || !targetEndpoint) return
   if (await copy(snippet(targetClient, targetEndpoint, token), 'snippet', 'Could not copy. Copy the snippet shown and put your token in.')) {
     trackEvent('mcp_config_copied', { client: targetClient })

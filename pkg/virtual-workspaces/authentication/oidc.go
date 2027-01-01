@@ -62,6 +62,8 @@ type Handler struct {
 	deviceLimiter            *ratelimit.IPRateLimiter
 	deviceStartLimiter       *ratelimit.IPRateLimiter
 	deviceGlobalStartLimiter *ratelimit.IPRateLimiter
+	refreshLimiter           *ratelimit.IPRateLimiter
+	refreshHTTPClient        *http.Client
 	telemetry                telemetry.Recorder
 }
 
@@ -76,14 +78,26 @@ func NewHandler(ctx context.Context, config *OIDCConfig, railgridClient tenancyc
 		return nil, fmt.Errorf("OIDC issuer URL is required")
 	}
 
-	// In dev mode, skip TLS verification for OIDC discovery (self-signed certs).
+	// In dev mode, skip TLS verification for OIDC discovery and token/JWKS
+	// requests (self-signed certs). Clone DefaultTransport once to preserve
+	// dial/keepalive/proxy settings and avoid leaking transports per request.
 	providerCtx := ctx
+	var refreshClient *http.Client
 	if devMode {
-		tr := &http.Transport{
-			TLSClientConfig: &tls.Config{InsecureSkipVerify: true}, //nolint:gosec // dev mode only
+		var tr *http.Transport
+		if base, ok := http.DefaultTransport.(*http.Transport); ok {
+			tr = base.Clone()
+		} else {
+			tr = &http.Transport{}
 		}
-		httpClient := &http.Client{Transport: tr}
-		providerCtx = oidc.ClientContext(ctx, httpClient)
+		if tr.TLSClientConfig == nil {
+			tr.TLSClientConfig = &tls.Config{}
+		}
+		tr.TLSClientConfig.InsecureSkipVerify = true //nolint:gosec // dev mode only
+		refreshClient = &http.Client{Transport: tr}
+		providerCtx = oidc.ClientContext(ctx, refreshClient)
+	} else {
+		refreshClient = &http.Client{Transport: http.DefaultTransport}
 	}
 
 	provider, err := oidc.NewProvider(providerCtx, config.IssuerURL)
@@ -105,14 +119,16 @@ func NewHandler(ctx context.Context, config *OIDCConfig, railgridClient tenancyc
 	}
 
 	handler := &Handler{
-		oidcProvider:   provider,
-		oauth2Config:   oauth2Config,
-		oidcConfig:     config,
-		railgridClient: railgridClient,
-		hubExternalURL: hubExternalURL,
-		apiURL:         apiURL,
-		devMode:        devMode,
-		logger:         klog.Background().WithName("auth-handler"),
+		oidcProvider:      provider,
+		oauth2Config:      oauth2Config,
+		oidcConfig:        config,
+		railgridClient:    railgridClient,
+		hubExternalURL:    hubExternalURL,
+		apiURL:            apiURL,
+		devMode:           devMode,
+		refreshLimiter:    ratelimit.NewIPRateLimiter(time.Second, refreshRateLimitBurst),
+		refreshHTTPClient: refreshClient,
+		logger:            klog.Background().WithName("auth-handler"),
 	}
 
 	return handler, nil
@@ -465,6 +481,11 @@ func (h *Handler) clearPortalOnboardingPending(ctx context.Context, userID strin
 func (h *Handler) RegisterRoutes(router *mux.Router) {
 	router.HandleFunc(PathAuthorize, h.HandleAuthorize).Methods(http.MethodGet)
 	router.HandleFunc(PathCallback, h.HandleCallback).Methods(http.MethodGet)
+	// PathRefresh is intentionally not wrapped with http.NewCrossOriginProtection:
+	// the console calls the API origin cross-origin (governed by kcp's CORS
+	// allowlist) and authenticates with the refresh token in the JSON body, not
+	// ambient cookies.
+	router.HandleFunc(PathRefresh, h.HandleRefresh).Methods(http.MethodPost)
 	if h.deviceLoginEnabled() {
 		h.registerDeviceLoginLimits()
 		sameOrigin := http.NewCrossOriginProtection()
