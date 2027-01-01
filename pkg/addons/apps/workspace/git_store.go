@@ -389,7 +389,7 @@ func (g *GitFileStore) attachUnbornHeadLocked(ctx context.Context, dir string, c
 	for i := 0; i < len(missing); i += batchSize {
 		end := min(i+batchSize, len(missing))
 		args := append([]string{"checkout", upstream, "--"}, missing[i:end]...)
-		if _, _, err := g.runGit(ctx, dir, creds, args...); err != nil {
+		if _, _, err := g.runGitWithEnv(ctx, dir, creds, []string{"GIT_LITERAL_PATHSPECS=1"}, args...); err != nil {
 			return fmt.Errorf("materialize remote files: %w", err)
 		}
 	}
@@ -717,7 +717,7 @@ func (g *GitFileStore) stagePathsBatchedLocked(ctx context.Context, dir string, 
 			end = len(paths)
 		}
 		args := append([]string{"add", "-A", "--"}, paths[i:end]...)
-		if _, _, err := g.runGit(ctx, dir, nil, args...); err != nil {
+		if _, _, err := g.runGitWithEnv(ctx, dir, nil, []string{"GIT_LITERAL_PATHSPECS=1"}, args...); err != nil {
 			return fmt.Errorf("stage chunk paths: %w", err)
 		}
 	}
@@ -765,33 +765,19 @@ func (g *GitFileStore) CommitLocal(ctx context.Context, scope SourceWorkspaceSco
 		maxEntries   int
 		hasMore      bool
 	)
-	if len(opts.CommitPaths) > 0 {
-		cleanPaths := make([]string, 0, len(opts.CommitPaths))
-		for _, raw := range opts.CommitPaths {
-			cp, err := NormalizeRepoPath(raw)
-			if err != nil {
-				return PublishResult{}, err
-			}
-			cleanPaths = append(cleanPaths, cp)
+	entries, totalBytes, derr := g.dirtyEntriesLocked(ctx, dir)
+	if derr == nil && totalBytes > maxCommitChunkBytes && len(entries) > 1 {
+		chunkEntries = entries
+		chunkMode = true
+		selected, remaining := selectDirtyChunk(chunkEntries, chunkLimit, 0)
+		maxEntries = len(chunkEntries) - remaining
+		if err := g.stagePathsBatchedLocked(ctx, dir, selected); err != nil {
+			return PublishResult{}, err
 		}
-		if err := g.stagePathsBatchedLocked(ctx, dir, cleanPaths); err != nil {
-			return PublishResult{}, fmt.Errorf("stage paths: %w", err)
-		}
+		hasMore = remaining > 0
 	} else {
-		entries, totalBytes, derr := g.dirtyEntriesLocked(ctx, dir)
-		if derr == nil && totalBytes > maxCommitChunkBytes && len(entries) > 1 {
-			chunkEntries = entries
-			chunkMode = true
-			selected, remaining := selectDirtyChunk(chunkEntries, chunkLimit, 0)
-			maxEntries = len(chunkEntries) - remaining
-			if err := g.stagePathsBatchedLocked(ctx, dir, selected); err != nil {
-				return PublishResult{}, err
-			}
-			hasMore = remaining > 0
-		} else {
-			if _, _, err := g.runGit(ctx, dir, nil, "add", "-A"); err != nil {
-				return PublishResult{}, fmt.Errorf("stage workspace changes: %w", err)
-			}
+		if _, _, err := g.runGit(ctx, dir, nil, "add", "-A"); err != nil {
+			return PublishResult{}, fmt.Errorf("stage workspace changes: %w", err)
 		}
 	}
 
@@ -858,7 +844,10 @@ func (g *GitFileStore) CommitLocal(ctx context.Context, scope SourceWorkspaceSco
 			return PublishResult{}, nil
 		}
 		tree, _ := g.revParse(ctx, dir, head+"^{tree}")
-		subject, _, _ := g.runGit(ctx, dir, nil, "log", "-1", "--format=%s", "--", head)
+		subject := ""
+		if validateCommitSHA(head) == nil {
+			subject, _, _ = g.runGit(ctx, dir, nil, "log", "-1", "--format=%s", head, "--")
+		}
 		subject = sanitizeCommitSubject(subject)
 		if expectedHead != "" && head != expectedHead {
 			_ = ensureBaseAvailable(expectedHead)
@@ -2008,8 +1997,33 @@ func (g *GitFileStore) runGitRaw(ctx context.Context, dir string, creds *CloneCr
 	cmd := exec.CommandContext(ctx, "git", args...)
 	cmd.Dir = dir
 
+	env, authUser, token := HardenedGitEnv(creds, g.AllowFileProtocol, extraEnv)
+	cmd.Env = env
+
+	stdout := NewBoundedBuffer(maxGitOutputBytes)
+	stderr := NewBoundedBuffer(1 << 20)
+	cmd.Stdout = stdout
+	cmd.Stderr = stderr
+	err := cmd.Run()
+	cleanStderr := RedactGitToken(stderr.String(), authUser, token)
+	if err != nil {
+		if cleanStderr != "" {
+			return nil, cleanStderr, fmt.Errorf("git %s: %w: %s", args[0], err, strings.TrimSpace(cleanStderr))
+		}
+		return nil, cleanStderr, fmt.Errorf("git %s: %w", args[0], err)
+	}
+	if stdout.Overflow() {
+		return nil, cleanStderr, fmt.Errorf("git %s: output exceeded %d bytes", args[0], maxGitOutputBytes)
+	}
+	return stdout.Bytes(), cleanStderr, nil
+}
+
+// HardenedGitEnv returns a minimal, hardened environment for invoking git with
+// optional Basic auth passed via GIT_CONFIG_* rather than argv or .git/config.
+// It also returns the auth username and raw token for redaction.
+func HardenedGitEnv(creds *CloneCredentials, allowFileProtocol bool, extraEnv []string) (env []string, authUser, token string) {
 	fileAllow := "never"
-	if g.AllowFileProtocol {
+	if allowFileProtocol {
 		fileAllow = "always"
 	}
 	configs := [][2]string{
@@ -2022,8 +2036,7 @@ func (g *GitFileStore) runGitRaw(ctx context.Context, dir string, creds *CloneCr
 		{"protocol.ext.allow", "never"},
 		{"http.followRedirects", "false"},
 	}
-	token := ""
-	authUser := "x-access-token"
+	authUser = "x-access-token"
 	if creds != nil && strings.TrimSpace(creds.Token) != "" {
 		if u := strings.TrimSpace(creds.Username); u != "" {
 			authUser = u
@@ -2034,16 +2047,21 @@ func (g *GitFileStore) runGitRaw(ctx context.Context, dir string, creds *CloneCr
 			"Authorization: Basic " + base64.StdEncoding.EncodeToString([]byte(authUser+":"+token)),
 		})
 	}
-	env := []string{
-		"PATH=" + os.Getenv("PATH"),
+	pathVal := os.Getenv("PATH")
+	if pathVal == "" {
+		pathVal = "/usr/local/bin:/usr/bin:/bin"
+	}
+	env = make([]string, 0, 8+len(configs)*2+len(extraEnv))
+	env = append(env,
+		"PATH="+pathVal,
 		"HOME=/nonexistent",
 		"XDG_CONFIG_HOME=/nonexistent",
 		"LANG=C",
 		"GIT_TERMINAL_PROMPT=0",
 		"GIT_CONFIG_NOSYSTEM=1",
 		"GIT_CONFIG_GLOBAL=/dev/null",
-		"GIT_CONFIG_COUNT=" + strconv.Itoa(len(configs)),
-	}
+		"GIT_CONFIG_COUNT="+strconv.Itoa(len(configs)),
+	)
 	for i, kv := range configs {
 		env = append(env,
 			fmt.Sprintf("GIT_CONFIG_KEY_%d=%s", i, kv[0]),
@@ -2051,35 +2069,24 @@ func (g *GitFileStore) runGitRaw(ctx context.Context, dir string, creds *CloneCr
 		)
 	}
 	env = append(env, extraEnv...)
-	cmd.Env = env
-
-	stdout := &boundedBuffer{limit: maxGitOutputBytes}
-	stderr := &boundedBuffer{limit: 1 << 20}
-	cmd.Stdout = stdout
-	cmd.Stderr = stderr
-	err := cmd.Run()
-	cleanStderr := redactToken(stderr.String(), authUser, token)
-	if err != nil {
-		if cleanStderr != "" {
-			return nil, cleanStderr, fmt.Errorf("git %s: %w: %s", args[0], err, strings.TrimSpace(cleanStderr))
-		}
-		return nil, cleanStderr, fmt.Errorf("git %s: %w", args[0], err)
-	}
-	if stdout.overflow {
-		return nil, cleanStderr, fmt.Errorf("git %s: output exceeded %d bytes", args[0], maxGitOutputBytes)
-	}
-	return stdout.Bytes(), cleanStderr, nil
+	return env, authUser, token
 }
 
-type boundedBuffer struct {
-	bytes.Buffer
+// BoundedBuffer captures up to limit bytes and tracks whether output overflowed.
+type BoundedBuffer struct {
+	buf      bytes.Buffer
 	limit    int
 	overflow bool
 }
 
-func (b *boundedBuffer) Write(p []byte) (int, error) {
+// NewBoundedBuffer returns a BoundedBuffer capped at limit bytes.
+func NewBoundedBuffer(limit int) *BoundedBuffer {
+	return &BoundedBuffer{limit: limit}
+}
+
+func (b *BoundedBuffer) Write(p []byte) (int, error) {
 	n := len(p)
-	remaining := b.limit - b.Len()
+	remaining := b.limit - b.buf.Len()
 	if remaining <= 0 {
 		b.overflow = true
 		return n, nil
@@ -2088,11 +2095,22 @@ func (b *boundedBuffer) Write(p []byte) (int, error) {
 		p = p[:remaining]
 		b.overflow = true
 	}
-	_, _ = b.Buffer.Write(p)
+	_, _ = b.buf.Write(p)
 	return n, nil
 }
 
-func redactToken(s, username, token string) string {
+// Bytes returns the captured bytes.
+func (b *BoundedBuffer) Bytes() []byte { return b.buf.Bytes() }
+
+// String returns the captured output as a string.
+func (b *BoundedBuffer) String() string { return b.buf.String() }
+
+// Overflow reports whether any written bytes were truncated.
+func (b *BoundedBuffer) Overflow() bool { return b.overflow }
+
+// RedactGitToken removes raw, URL-escaped, and base64 Basic-auth forms of token
+// from s so credentials cannot leak into errors or status fields.
+func RedactGitToken(s, username, token string) string {
 	if s == "" || token == "" {
 		return s
 	}
@@ -2105,6 +2123,10 @@ func redactToken(s, username, token string) string {
 	}
 	basic := base64.StdEncoding.EncodeToString([]byte(username + ":" + token))
 	return strings.ReplaceAll(s, basic, "[REDACTED]")
+}
+
+func redactToken(s, username, token string) string {
+	return RedactGitToken(s, username, token)
 }
 
 func sanitizeCommitSubject(msg string) string {
@@ -2136,7 +2158,8 @@ func truncateUTF8Bytes(s string, maxBytes int) string {
 	return s[:n]
 }
 
-func validateGitBranch(branch string) error {
+// ValidateGitBranch rejects unsafe or invalid git branch names.
+func ValidateGitBranch(branch string) error {
 	if branch == "" || strings.HasPrefix(branch, "-") || strings.HasPrefix(branch, ".") ||
 		strings.HasSuffix(branch, "/") || strings.HasSuffix(branch, ".lock") ||
 		strings.Contains(branch, "..") || strings.Contains(branch, "//") ||
@@ -2149,6 +2172,10 @@ func validateGitBranch(branch string) error {
 		}
 	}
 	return nil
+}
+
+func validateGitBranch(branch string) error {
+	return ValidateGitBranch(branch)
 }
 
 func validateGitRef(ref string) error {

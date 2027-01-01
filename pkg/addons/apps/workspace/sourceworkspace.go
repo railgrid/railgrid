@@ -21,6 +21,7 @@ import (
 	"errors"
 	"fmt"
 	"path"
+	"regexp"
 	"strings"
 	"time"
 	"unicode"
@@ -213,7 +214,6 @@ type PublishOptions struct {
 	PublishMode    string // "direct" | "pullRequest"
 	BaseBranch     string
 	Credentials    *CloneCredentials
-	CommitPaths    []string // optional subset; empty commits all dirty paths
 	AllowEmptyPush bool
 }
 
@@ -444,6 +444,50 @@ func NormalizeIncludeGlob(raw string) (string, error) {
 	return strings.Join(out, "/"), nil
 }
 
+var validWorkflowFilenameRE = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]*\.(ya?ml)$`)
+
+// ValidateWorkflowFile checks that raw names a safe direct YAML file under
+// .github/workflows/ and returns its canonical ".github/workflows/<name>" path.
+func ValidateWorkflowFile(raw string) (string, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return "", nil
+	}
+	if strings.ContainsRune(trimmed, '\\') {
+		return "", fmt.Errorf("workflowFile %q must use forward slashes", raw)
+	}
+	if strings.Contains(trimmed, "${{") {
+		return "", fmt.Errorf("workflowFile %q must not contain GitHub Actions expressions", raw)
+	}
+	for _, r := range trimmed {
+		if r < 0x20 || r == 0x7f || r == ' ' || r == '\t' {
+			return "", fmt.Errorf("workflowFile %q must not contain whitespace or control characters", raw)
+		}
+	}
+	norm, err := NormalizeRepoPath(trimmed)
+	if err != nil {
+		return "", fmt.Errorf("workflowFile: %w", err)
+	}
+	if norm == "." || norm == "" {
+		return "", fmt.Errorf("workflowFile %q must name a YAML file under .github/workflows/", raw)
+	}
+	name := norm
+	if strings.Contains(norm, "/") {
+		const prefix = ".github/workflows/"
+		if !strings.HasPrefix(norm, prefix) {
+			return "", fmt.Errorf("workflowFile %q must be inside .github/workflows/", raw)
+		}
+		name = strings.TrimPrefix(norm, prefix)
+		if name == "" || strings.Contains(name, "/") {
+			return "", fmt.Errorf("workflowFile %q must be a direct YAML file under .github/workflows/", raw)
+		}
+	}
+	if strings.Contains(name, "..") || !validWorkflowFilenameRE.MatchString(name) {
+		return "", fmt.Errorf("workflowFile %q must match <name>.yml or <name>.yaml", raw)
+	}
+	return ".github/workflows/" + name, nil
+}
+
 // ValidateIncludePaths validates every entry in an includePaths or watchPaths
 // slice using NormalizeIncludeGlob.
 func ValidateIncludePaths(paths []string) error {
@@ -457,20 +501,14 @@ func ValidateIncludePaths(paths []string) error {
 
 // ClassifyPathOwnership classifies relPath relative to a Project's owned path,
 // sibling Projects' owned paths, and shared includePaths/workflowFile.
-// Precedence is strictly: owned -> sibling -> workflowFile/includePaths -> workspace,
-// so a broad includePaths glob (like "**" or "apps/**") can never shadow a
-// sibling Project's owned path or bypass the write boundary.
+// Precedence is strictly: sibling -> owned -> workflowFile/includePaths -> workspace,
+// so neither a broad includePaths glob (like "**" or "apps/**") nor a direct CR
+// patch overlapping a sibling (like path: ".") can shadow a sibling Project's
+// owned path or bypass the write boundary.
 func ClassifyPathOwnership(relPath, ownedPath string, includePaths []string, workflowFile string, siblingPaths []string) OwnershipKind {
 	p, err := normalizeClosureFilePath(relPath)
 	if err != nil || p == "." {
 		return OwnershipWorkspace
-	}
-	owned, err := NormalizeRepoPath(ownedPath)
-	if err != nil {
-		return OwnershipWorkspace
-	}
-	if owned == "." || p == owned || strings.HasPrefix(p, owned+"/") {
-		return OwnershipOwned
 	}
 	for _, sib := range siblingPaths {
 		ns, err := NormalizeRepoPath(sib)
@@ -480,6 +518,13 @@ func ClassifyPathOwnership(relPath, ownedPath string, includePaths []string, wor
 		if ns == "." || p == ns || strings.HasPrefix(p, ns+"/") {
 			return OwnershipSibling
 		}
+	}
+	owned, err := NormalizeRepoPath(ownedPath)
+	if err != nil {
+		return OwnershipWorkspace
+	}
+	if owned == "." || p == owned || strings.HasPrefix(p, owned+"/") {
+		return OwnershipOwned
 	}
 	if wf := strings.TrimSpace(strings.ReplaceAll(workflowFile, "\\", "/")); wf != "" {
 		if nwf, err := NormalizeRepoPath(wf); err == nil && p == nwf {

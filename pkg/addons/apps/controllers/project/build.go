@@ -93,22 +93,9 @@ func (r *Reconciler) reconcileBuildInCluster(ctx context.Context, c client.Clien
 		return buildResult{set: true}, pruneBuildRequests(ctx, c, p, "")
 	}
 	branch := ""
-	closure := appsworkspace.ClosureSpec{Path: "."}
+	closure := bindings.EffectiveProjectClosure(p)
 	if p.Spec.Repository != nil {
 		branch = strings.TrimSpace(p.Spec.Repository.Branch)
-		normPath, normErr := appsworkspace.NormalizeRepoPath(p.Spec.Repository.Path)
-		if normErr != nil || normPath == "" {
-			normPath = "."
-		}
-		wf := strings.TrimSpace(p.Spec.Repository.WorkflowFile)
-		if wf == "" && normPath != "." {
-			wf = ".github/workflows/build-" + p.Name + ".yaml"
-		}
-		closure = appsworkspace.ClosureSpec{
-			Path:         normPath,
-			IncludePaths: p.Spec.Repository.IncludePaths,
-			WorkflowFile: wf,
-		}
 	}
 	commit, err := r.resolveCurrentCommitForClosure(ctx, c, cluster, p, repository, branch, closure)
 	if err != nil {

@@ -202,11 +202,12 @@ func TestDiscoverPartialCloneHardeningHelpers(t *testing.T) {
 		}
 	}
 	for _, bad := range []string{"--upload-pack=id", "-branch", "main..evil", "bad branch", "a:b"} {
-		if err := validateDiscoverBranch(bad); err == nil {
-			t.Errorf("validateDiscoverBranch(%q) expected error", bad)
+		if err := validateOptionalBranch(bad); err == nil {
+			t.Errorf("validateOptionalBranch(%q) expected error", bad)
 		}
 	}
-	env := strings.Join(discoverGitEnv("dXNlcjpzZWNyZXQ="), "\n")
+	envSlice, _, _ := workspace.HardenedGitEnv(&workspace.CloneCredentials{Username: "user", Token: "secret"}, false, nil)
+	env := strings.Join(envSlice, "\n")
 	for _, want := range []string{
 		"HOME=/nonexistent",
 		"XDG_CONFIG_HOME=/nonexistent",
@@ -220,10 +221,10 @@ func TestDiscoverPartialCloneHardeningHelpers(t *testing.T) {
 		"http.extraHeader",
 	} {
 		if !strings.Contains(env, want) {
-			t.Errorf("discoverGitEnv missing %q", want)
+			t.Errorf("HardenedGitEnv missing %q", want)
 		}
 	}
-	redacted := redactDiscoverSecrets("err raw=tok+1 enc=dXNlcjp0b2srMQ== url=tok%2B1", "tok+1", "dXNlcjp0b2srMQ==")
+	redacted := workspace.RedactGitToken("err raw=tok+1 enc=dXNlcjp0b2srMQ== url=tok%2B1", "user", "tok+1")
 	if strings.Contains(redacted, "tok+1") || strings.Contains(redacted, "dXNlcjp0b2srMQ==") || strings.Contains(redacted, "tok%2B1") {
 		t.Fatalf("secret not redacted: %s", redacted)
 	}

@@ -20,7 +20,6 @@ import (
 	"context"
 	"fmt"
 	"path"
-	"slices"
 	"strings"
 
 	apimeta "k8s.io/apimachinery/pkg/api/meta"
@@ -132,10 +131,7 @@ type projectClosure struct {
 }
 
 func projectPathOf(p *appsv1alpha1.Project) string {
-	if p == nil || p.Spec.Repository == nil {
-		return "."
-	}
-	norm, err := workspace.NormalizeRepoPath(p.Spec.Repository.Path)
+	norm, err := bindings.EffectiveProjectPath(p)
 	if err != nil || norm == "" {
 		return "."
 	}
@@ -150,20 +146,11 @@ func projectBranchOf(p *appsv1alpha1.Project) string {
 }
 
 func projectClosureOf(p *appsv1alpha1.Project) projectClosure {
-	if p == nil || p.Spec.Repository == nil {
-		return projectClosure{Path: "."}
-	}
-	sub := projectPathOf(p)
-	wf := strings.TrimSpace(p.Spec.Repository.WorkflowFile)
-	if wf != "" {
-		wf = effectiveWorkflowFile(wf, p.Name, sub)
-	} else if sub != "." && p.Name != "" {
-		wf = effectiveWorkflowFile("", p.Name, sub)
-	}
+	spec := bindings.EffectiveProjectClosure(p)
 	return projectClosure{
-		Path:         sub,
-		IncludePaths: p.Spec.Repository.IncludePaths,
-		WorkflowFile: wf,
+		Path:         spec.Path,
+		IncludePaths: spec.IncludePaths,
+		WorkflowFile: spec.WorkflowFile,
 	}
 }
 
@@ -214,25 +201,7 @@ func (c projectClosure) InClosure(filePath string) bool {
 
 // Patterns returns the git pathspec-style patterns representing this closure.
 func (c projectClosure) Patterns() []string {
-	var out []string
-	p := c.Path
-	if p == "" {
-		p = "."
-	}
-	if p == "." {
-		out = append(out, ".")
-	} else {
-		out = append(out, p+"/**")
-	}
-	for _, inc := range c.IncludePaths {
-		if inc != "" && !slices.Contains(out, inc) {
-			out = append(out, inc)
-		}
-	}
-	if c.WorkflowFile != "" && !slices.Contains(out, c.WorkflowFile) {
-		out = append(out, c.WorkflowFile)
-	}
-	return out
+	return bindings.ClosurePatterns(c.spec())
 }
 
 // siblingProject identifies another Project sharing the same (repositoryRef, branch).
@@ -260,19 +229,21 @@ func siblingOwnsWorkflow(sib siblingProject, filePath string) bool {
 	return clean == sibWF
 }
 
-// classifyOwnership determines a file's relationship to the active Project.
-// Sibling owned paths are checked BEFORE closure.Owns so direct CR patches
-// creating overlaps cannot bypass sibling ownership. When closure.IsWorkflow
-// matches filePath, sibling WorkflowFile matches are ignored so siblings
-// intentionally sharing one CI workflow file never deadlock each other.
+// classifyOwnership delegates to workspace.ClassifyPathOwnership (where
+// sibling owned paths precede owned/shared) while also checking sibling
+// WorkflowFile ownership unless filePath is this Project's own workflowFile.
 func classifyOwnership(closure projectClosure, siblings []siblingProject, filePath string) (ownership, ownerProject string) {
+	sibPaths := make([]string, 0, len(siblings))
 	for _, sib := range siblings {
-		if fileUnderPath(sib.Path, filePath) {
-			return ownershipSibling, sib.Name
-		}
+		sibPaths = append(sibPaths, sib.Path)
 	}
-	if closure.Owns(filePath) {
-		return ownershipOwned, ""
+	kind := workspace.ClassifyPathOwnership(filePath, closure.Path, closure.IncludePaths, closure.WorkflowFile, sibPaths)
+	if kind == workspace.OwnershipSibling {
+		for _, sib := range siblings {
+			if fileUnderPath(sib.Path, filePath) {
+				return ownershipSibling, sib.Name
+			}
+		}
 	}
 	if !closure.IsWorkflow(filePath) {
 		for _, sib := range siblings {
@@ -281,10 +252,7 @@ func classifyOwnership(closure projectClosure, siblings []siblingProject, filePa
 			}
 		}
 	}
-	if closure.Includes(filePath) || closure.IsWorkflow(filePath) {
-		return ownershipShared, ""
-	}
-	return ownershipWorkspace, ""
+	return string(kind), ""
 }
 
 // checkSiblingWriteOwner returns the owning sibling Project name if filePath
@@ -373,30 +341,8 @@ func isProjectSourceBlocked(p *appsv1alpha1.Project) bool {
 	return false
 }
 
-func projectPrecedes(a, b *appsv1alpha1.Project) bool {
-	at, bt := a.CreationTimestamp.Time, b.CreationTimestamp.Time
-	if !at.IsZero() && !bt.IsZero() && !at.Equal(bt) {
-		return at.Before(bt)
-	}
-	if !at.IsZero() && bt.IsZero() {
-		return true
-	}
-	if at.IsZero() && !bt.IsZero() {
-		return false
-	}
-	return a.Name < b.Name
-}
-
 func repoDefaultBranchFromObj(repo *unstructured.Unstructured) string {
-	if repo == nil {
-		return ""
-	}
-	for _, field := range [][]string{{"status", "defaultBranch"}, {"spec", "defaultBranch"}} {
-		if val, _, _ := unstructured.NestedString(repo.Object, field...); strings.TrimSpace(val) != "" {
-			return strings.TrimSpace(val)
-		}
-	}
-	return ""
+	return bindings.ResolveRepositoryBranch(nil, repo)
 }
 
 func listSiblingProjectsFromList(items []appsv1alpha1.Project, repo *unstructured.Unstructured, p *appsv1alpha1.Project) []siblingProject {
@@ -429,7 +375,7 @@ func listSiblingProjectsFromList(items []appsv1alpha1.Project, repo *unstructure
 		if pAttached && !otherAttached {
 			continue
 		}
-		if !pAttached && !otherAttached && projectPrecedes(p, other) {
+		if !pAttached && !otherAttached && bindings.ProjectPrecedes(p, other) {
 			continue
 		}
 		sub := projectPathOf(other)
@@ -532,13 +478,13 @@ func repoDefaultBranch(ctx context.Context, reader client.Reader, repoRef string
 
 func normalizeBranchForCompare(branch, defaultBranch string) string {
 	branch = strings.TrimSpace(branch)
-	if branch == "" {
-		if strings.TrimSpace(defaultBranch) != "" {
-			return strings.TrimSpace(defaultBranch)
-		}
-		return "main"
+	if branch != "" {
+		return branch
 	}
-	return branch
+	if db := strings.TrimSpace(defaultBranch); db != "" {
+		return db
+	}
+	return bindings.ResolveRepositoryBranch(nil, nil)
 }
 
 // checkPathOverlap rejects creating a Project whose (repoRef, branch, path)

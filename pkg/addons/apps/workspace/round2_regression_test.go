@@ -452,3 +452,68 @@ func TestHumanWriteOmitsEmptySourcePathAttributions(t *testing.T) {
 		t.Fatalf("expected 2 uncommitted paths, got %+v", rec.UncommittedPaths)
 	}
 }
+
+func TestLiteralPathspecsAndNoOpCommitSubject(t *testing.T) {
+	root := t.TempDir()
+	store := NewGitFileStore(root)
+	scope := SourceWorkspaceScope{Cluster: "ws1", Name: "sws-literal", UID: "uid-lit-1"}
+	dir, err := store.CheckoutDir(scope)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.EnsureCheckout(t.Context(), scope, CheckoutOptions{Branch: "main"}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Literal filenames with glob metacharacters must not match sibling files.
+	writeCheckoutFile(t, dir, "[ab].ts", "literal bracket\n")
+	writeCheckoutFile(t, dir, "a.ts", "should stay unstaged\n")
+	writeCheckoutFile(t, dir, "*.json", "literal star\n")
+	writeCheckoutFile(t, dir, "config.json", "should also stay unstaged\n")
+
+	if err := store.stagePathsBatchedLocked(t.Context(), dir, []string{"[ab].ts", "*.json"}); err != nil {
+		t.Fatalf("stagePathsBatchedLocked failed: %v", err)
+	}
+	staged, err := store.stagedPathsLocked(t.Context(), dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(staged, []string{"*.json", "[ab].ts"}) {
+		t.Fatalf("staged paths = %v, want [*.json [ab].ts] (glob must not match a.ts or config.json)", staged)
+	}
+
+	// Commit with a distinct subject, then verify the no-op CommitLocal path
+	// (when head != expectedHead) returns that real commit subject message.
+	const wantSubject = "Distinct snapshot subject"
+	pub1, err := store.CommitLocal(t.Context(), scope, PublishOptions{Message: wantSubject, Branch: "main"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Make a second commit so expectedHead != head with zero staged changes.
+	writeCheckoutFile(t, dir, "second.txt", "two\n")
+	pub2, err := store.CommitLocal(t.Context(), scope, PublishOptions{Message: "Second subject", Branch: "main", ExpectedHead: pub1.CommitSHA})
+	if err != nil {
+		t.Fatal(err)
+	}
+	noopPub, err := store.CommitLocal(t.Context(), scope, PublishOptions{
+		Message:      "fallback ignored",
+		Branch:       "main",
+		ExpectedHead: pub1.CommitSHA,
+		PublishMode:  "pullRequest",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if noopPub.CommitSHA != pub2.CommitSHA {
+		t.Fatalf("expected noop CommitSHA %q, got %q", pub2.CommitSHA, noopPub.CommitSHA)
+	}
+	if noopPub.Message != "Second subject" {
+		t.Fatalf("expected real commit subject %q, got %q", "Second subject", noopPub.Message)
+	}
+}
+
+func TestClassifyPathOwnershipSiblingPrecedesOverlappingOwned(t *testing.T) {
+	if got := ClassifyPathOwnership("apps/api/main.go", ".", nil, "", []string{"apps/api"}); got != OwnershipSibling {
+		t.Fatalf("overlapping owned path '.' must yield to sibling apps/api, got %q", got)
+	}
+}

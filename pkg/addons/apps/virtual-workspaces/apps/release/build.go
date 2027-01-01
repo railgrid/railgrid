@@ -34,7 +34,6 @@ import (
 	appsv1alpha1 "github.com/railgrid/railgrid/pkg/addons/apps/apis/v1alpha1"
 	"github.com/railgrid/railgrid/pkg/addons/apps/utils/bindings"
 	"github.com/railgrid/railgrid/pkg/addons/apps/utils/buildrun"
-	"github.com/railgrid/railgrid/pkg/addons/apps/utils/seed"
 	"github.com/railgrid/railgrid/pkg/addons/apps/utils/templateinfo"
 	"github.com/railgrid/railgrid/pkg/addons/apps/workspace"
 	codev1alpha1 "github.com/railgrid/railgrid/pkg/addons/code/apis/v1alpha1"
@@ -128,10 +127,7 @@ func projectBranch(p *appsv1alpha1.Project) string {
 }
 
 func projectPathOf(p *appsv1alpha1.Project) string {
-	if p == nil || p.Spec.Repository == nil {
-		return "."
-	}
-	norm, err := workspace.NormalizeRepoPath(p.Spec.Repository.Path)
+	norm, err := bindings.EffectiveProjectPath(p)
 	if err != nil || norm == "" {
 		return "."
 	}
@@ -139,51 +135,11 @@ func projectPathOf(p *appsv1alpha1.Project) string {
 }
 
 func projectClosureOf(p *appsv1alpha1.Project) workspace.ClosureSpec {
-	if p == nil || p.Spec.Repository == nil {
-		return workspace.ClosureSpec{Path: "."}
-	}
-	sub := projectPathOf(p)
-	wf := strings.TrimSpace(p.Spec.Repository.WorkflowFile)
-	if wf != "" || (sub != "." && strings.TrimSpace(p.Name) != "") {
-		wf = (seed.SubpathOptions{
-			ProjectName:  p.Name,
-			Path:         sub,
-			WorkflowFile: wf,
-		}).EffectiveWorkflowFile("")
-	}
-	return workspace.ClosureSpec{
-		Path:         sub,
-		IncludePaths: p.Spec.Repository.IncludePaths,
-		WorkflowFile: wf,
-	}
+	return bindings.EffectiveProjectClosure(p)
 }
 
 func closurePatterns(closure workspace.ClosureSpec) []string {
-	var out []string
-	seen := map[string]bool{}
-	add := func(s string) {
-		s = strings.TrimSpace(s)
-		if s != "" && !seen[s] {
-			seen[s] = true
-			out = append(out, s)
-		}
-	}
-	p := closure.Path
-	if p == "" {
-		p = "."
-	}
-	if p == "." {
-		add(".")
-	} else {
-		add(p + "/**")
-	}
-	for _, inc := range closure.IncludePaths {
-		add(inc)
-	}
-	if closure.WorkflowFile != "" {
-		add(closure.WorkflowFile)
-	}
-	return out
+	return bindings.ClosurePatterns(closure)
 }
 
 func publishedHistoryRef(sw *appsv1alpha1.SourceWorkspace) string {

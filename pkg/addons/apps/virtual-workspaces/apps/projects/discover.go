@@ -20,7 +20,6 @@ import (
 	"bufio"
 	"bytes"
 	"context"
-	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -67,7 +66,7 @@ func (s *Server) discoverMonorepo(w http.ResponseWriter, r *http.Request, call v
 		verbs.WriteError(w, r, call, verbs.BadRequest("existingRepositoryRef is required"))
 		return
 	}
-	if err := validateDiscoverBranch(strings.TrimSpace(req.Branch)); err != nil {
+	if err := validateOptionalBranch(strings.TrimSpace(req.Branch)); err != nil {
 		verbs.WriteError(w, r, call, verbs.BadRequest("%v", err))
 		return
 	}
@@ -190,94 +189,11 @@ const (
 	discoverMaxBlobBytes   = 2 << 20
 )
 
-type limitedBuffer struct {
-	buf       bytes.Buffer
-	limit     int
-	truncated bool
-}
-
-func (b *limitedBuffer) Write(p []byte) (int, error) {
-	origLen := len(p)
-	remaining := b.limit - b.buf.Len()
-	if remaining <= 0 {
-		b.truncated = true
-		return origLen, nil
-	}
-	if len(p) > remaining {
-		p = p[:remaining]
-		b.truncated = true
-	}
-	_, _ = b.buf.Write(p)
-	return origLen, nil
-}
-
-func (b *limitedBuffer) Bytes() []byte  { return b.buf.Bytes() }
-func (b *limitedBuffer) String() string { return b.buf.String() }
-
-func validateDiscoverBranch(branch string) error {
+func validateOptionalBranch(branch string) error {
 	if branch == "" {
 		return nil
 	}
-	if strings.HasPrefix(branch, "-") {
-		return fmt.Errorf("invalid branch name %q: must not start with '-'", branch)
-	}
-	if strings.Contains(branch, "..") || strings.Contains(branch, "@{") || strings.ContainsAny(branch, " \t\r\n:~^?*[]\\") {
-		return fmt.Errorf("invalid branch name %q", branch)
-	}
-	for _, r := range branch {
-		if r < 0x20 || r == 0x7f {
-			return fmt.Errorf("invalid branch name %q", branch)
-		}
-	}
-	return nil
-}
-
-func redactDiscoverSecrets(msg, rawToken, encodedAuth string) string {
-	if rawToken != "" {
-		msg = strings.ReplaceAll(msg, rawToken, "[REDACTED]")
-		msg = strings.ReplaceAll(msg, url.QueryEscape(rawToken), "[REDACTED]")
-	}
-	if encodedAuth != "" {
-		msg = strings.ReplaceAll(msg, encodedAuth, "[REDACTED]")
-	}
-	return msg
-}
-
-func discoverGitEnv(encodedAuth string) []string {
-	pathVal := os.Getenv("PATH")
-	if pathVal == "" {
-		pathVal = "/usr/local/bin:/usr/bin:/bin"
-	}
-	configs := [][2]string{
-		{"http.followRedirects", "false"},
-		{"core.symlinks", "false"},
-		{"core.hooksPath", "/dev/null"},
-		{"core.fsmonitor", "false"},
-		{"core.sshCommand", "false"},
-		{"protocol.file.allow", "never"},
-		{"protocol.ext.allow", "never"},
-		{"submodule.recurse", "false"},
-	}
-	if encodedAuth != "" {
-		configs = append(configs, [2]string{"http.extraHeader", "Authorization: Basic " + encodedAuth})
-	}
-	env := make([]string, 0, 7+len(configs)*2)
-	env = append(env,
-		"PATH="+pathVal,
-		"GIT_TERMINAL_PROMPT=0",
-		"HOME=/nonexistent",
-		"XDG_CONFIG_HOME=/nonexistent",
-		"GIT_CONFIG_GLOBAL=/dev/null",
-		"GIT_CONFIG_NOSYSTEM=1",
-		fmt.Sprintf("GIT_CONFIG_COUNT=%d", len(configs)),
-	)
-	for i, kv := range configs {
-		env = append(env,
-			fmt.Sprintf("GIT_CONFIG_KEY_%d=%s", i, kv[0]),
-			fmt.Sprintf("GIT_CONFIG_VALUE_%d=%s", i, kv[1]),
-		)
-	}
-	return env
+	return workspace.ValidateGitBranch(branch)
 }
 
 // discoverViaPartialClone performs a lightweight temporary partial clone with
@@ -346,7 +262,7 @@ func discoverViaPartialCloneWithCredsOpt(ctx context.Context, creds workspace.Cl
 		return nil, nil, fmt.Errorf("unsupported clone URL scheme (https required)")
 	}
 	br := strings.TrimSpace(branch)
-	if err := validateDiscoverBranch(br); err != nil {
+	if err := validateOptionalBranch(br); err != nil {
 		return nil, nil, err
 	}
 
@@ -359,15 +275,7 @@ func discoverViaPartialCloneWithCredsOpt(ctx context.Context, creds workspace.Cl
 	}
 	defer func() { _ = os.RemoveAll(tmpDir) }()
 
-	encodedAuth := ""
-	if creds.Token != "" {
-		username := strings.TrimSpace(creds.Username)
-		if username == "" {
-			username = "x-access-token"
-		}
-		encodedAuth = base64.StdEncoding.EncodeToString([]byte(username + ":" + creds.Token))
-	}
-	gitEnv := discoverGitEnv(encodedAuth)
+	gitEnv, authUser, rawToken := workspace.HardenedGitEnv(&creds, false, nil)
 
 	runGit := func(dir string, stdin io.Reader, args ...string) ([]byte, error) {
 		cmd := exec.CommandContext(cloneCtx, "git", args...)
@@ -384,15 +292,15 @@ func discoverViaPartialCloneWithCredsOpt(ctx context.Context, creds workspace.Cl
 			return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
 		}
 		cmd.WaitDelay = 2 * time.Second
-		stdout := &limitedBuffer{limit: discoverMaxStdoutBytes}
-		stderr := &limitedBuffer{limit: discoverMaxStderrBytes}
+		stdout := workspace.NewBoundedBuffer(discoverMaxStdoutBytes)
+		stderr := workspace.NewBoundedBuffer(discoverMaxStderrBytes)
 		cmd.Stdout = stdout
 		cmd.Stderr = stderr
 		if err := cmd.Run(); err != nil {
-			msg := redactDiscoverSecrets(strings.TrimSpace(stderr.String()), creds.Token, encodedAuth)
+			msg := workspace.RedactGitToken(strings.TrimSpace(stderr.String()), authUser, rawToken)
 			return nil, fmt.Errorf("git %s: %w: %s", args[0], err, msg)
 		}
-		if stdout.truncated {
+		if stdout.Overflow() {
 			return nil, fmt.Errorf("git %s: output exceeded %d-byte limit", args[0], discoverMaxStdoutBytes)
 		}
 		return stdout.Bytes(), nil

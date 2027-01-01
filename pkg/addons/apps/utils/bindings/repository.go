@@ -18,6 +18,7 @@ package bindings
 
 import (
 	"context"
+	"slices"
 	"strings"
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -158,7 +159,7 @@ func FindPathOverlap(projects []appsv1alpha1.Project, candidate *appsv1alpha1.Pr
 		}
 		// Break ties deterministically when both are unattached OR both are
 		// already attached (CreationTimestamp, Name): the earlier Project wins.
-		if candAttached == otherAttached && projectPrecedes(candidate, other) {
+		if candAttached == otherAttached && ProjectPrecedes(candidate, other) {
 			continue
 		}
 		return other.Name, otherPath, nil
@@ -166,9 +167,11 @@ func FindPathOverlap(projects []appsv1alpha1.Project, candidate *appsv1alpha1.Pr
 	return "", "", nil
 }
 
-// projectPrecedes reports whether a wins deterministic tie-breaking over b
+// ProjectPrecedes reports whether a wins deterministic tie-breaking over b
 // (older CreationTimestamp first, then lexicographically smaller Name).
-func projectPrecedes(a, b *appsv1alpha1.Project) bool {
+// ProjectPrecedes defines a deterministic tie-break ordering between two
+// Projects (earliest CreationTimestamp first, then lexicographical Name).
+func ProjectPrecedes(a, b *appsv1alpha1.Project) bool {
 	at, bt := a.CreationTimestamp.Time, b.CreationTimestamp.Time
 	if !at.IsZero() && !bt.IsZero() && !at.Equal(bt) {
 		return at.Before(bt)
@@ -180,6 +183,62 @@ func projectPrecedes(a, b *appsv1alpha1.Project) bool {
 		return false
 	}
 	return a.Name < b.Name
+}
+
+// EffectiveProjectClosure returns the canonical ClosureSpec for p, deriving
+// the default subpath workflow file when p owns a non-root subpath.
+func EffectiveProjectClosure(p *appsv1alpha1.Project) appsworkspace.ClosureSpec {
+	if p == nil || p.Spec.Repository == nil {
+		return appsworkspace.ClosureSpec{Path: "."}
+	}
+	sub, err := EffectiveProjectPath(p)
+	if err != nil || sub == "" {
+		sub = "."
+	}
+	rawWF := strings.TrimSpace(p.Spec.Repository.WorkflowFile)
+	wf := ""
+	if rawWF != "" {
+		if validated, err := appsworkspace.ValidateWorkflowFile(rawWF); err == nil && validated != "" {
+			wf = validated
+		}
+	}
+	if wf == "" && sub != "." && strings.TrimSpace(p.Name) != "" {
+		wf = ".github/workflows/build-" + strings.TrimSpace(p.Name) + ".yaml"
+	} else if wf == "" && rawWF != "" {
+		wf = ".github/workflows/build.yaml"
+	}
+	return appsworkspace.ClosureSpec{
+		Path:         sub,
+		IncludePaths: p.Spec.Repository.IncludePaths,
+		WorkflowFile: wf,
+	}
+}
+
+// ClosurePatterns returns the deduplicated git pathspec-style patterns for closure.
+func ClosurePatterns(closure appsworkspace.ClosureSpec) []string {
+	var out []string
+	add := func(s string) {
+		s = strings.TrimSpace(s)
+		if s != "" && !slices.Contains(out, s) {
+			out = append(out, s)
+		}
+	}
+	p := closure.Path
+	if p == "" {
+		p = "."
+	}
+	if p == "." {
+		add(".")
+	} else {
+		add(p + "/**")
+	}
+	for _, inc := range closure.IncludePaths {
+		add(inc)
+	}
+	if closure.WorkflowFile != "" {
+		add(closure.WorkflowFile)
+	}
+	return out
 }
 
 // ProjectsForRepository returns all non-deleting Projects referencing repoRef.

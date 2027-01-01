@@ -49,49 +49,12 @@ func (o SubpathOptions) IsSubpath() bool {
 // under .github/workflows/ (or a bare filename, which is prefixed with
 // .github/workflows/). Empty input returns "", nil.
 func ValidateWorkflowFile(raw string) (string, error) {
-	trimmed := strings.TrimSpace(raw)
-	if trimmed == "" {
-		return "", nil
-	}
-	if strings.ContainsRune(trimmed, '\\') {
-		return "", fmt.Errorf("workflowFile %q must use forward slashes", raw)
-	}
-	if strings.Contains(trimmed, "${{") {
-		return "", fmt.Errorf("workflowFile %q must not contain GitHub Actions expressions", raw)
-	}
-	for _, r := range trimmed {
-		if r < 0x20 || r == 0x7f || r == ' ' || r == '\t' {
-			return "", fmt.Errorf("workflowFile %q must not contain whitespace or control characters", raw)
-		}
-	}
-	norm, err := workspace.NormalizeRepoPath(trimmed)
-	if err != nil {
-		return "", fmt.Errorf("workflowFile: %w", err)
-	}
-	if norm == "." || norm == "" {
-		return "", fmt.Errorf("workflowFile %q must name a YAML file under .github/workflows/", raw)
-	}
-	name := norm
-	if strings.Contains(norm, "/") {
-		const prefix = ".github/workflows/"
-		if !strings.HasPrefix(norm, prefix) {
-			return "", fmt.Errorf("workflowFile %q must be inside .github/workflows/", raw)
-		}
-		name = strings.TrimPrefix(norm, prefix)
-		if name == "" || strings.Contains(name, "/") {
-			return "", fmt.Errorf("workflowFile %q must be a direct YAML file under .github/workflows/", raw)
-		}
-	}
-	if strings.Contains(name, "..") || !validWorkflowFilenameRE.MatchString(name) {
-		return "", fmt.Errorf("workflowFile %q must match <name>.yml or <name>.yaml", raw)
-	}
-	return ".github/workflows/" + name, nil
+	return workspace.ValidateWorkflowFile(raw)
 }
 
 var (
-	validWorkflowFilenameRE = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]*\.(ya?ml)$`)
-	validPackagePrefixRE    = regexp.MustCompile(`^[a-z0-9]+([._/-][a-z0-9]+)*$`)
-	invalidPkgSegmentChars  = regexp.MustCompile(`[^a-z0-9._/-]+`)
+	validPackagePrefixRE   = regexp.MustCompile(`^[a-z0-9]+([._/-][a-z0-9]+)*$`)
+	invalidPkgSegmentChars = regexp.MustCompile(`[^a-z0-9._/-]+`)
 )
 
 // ValidatePackagePrefix restricts packagePrefix strictly to lowercase

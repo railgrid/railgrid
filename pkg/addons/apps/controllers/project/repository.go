@@ -423,7 +423,7 @@ func siblingPublishSettingConflict(sws *appsv1alpha1.SourceWorkspace, projects [
 				continue
 			}
 			// If neither matches the established spec, break ties deterministically.
-			if (establishedPM == "" || otherPM != establishedPM) && projectPrecedes(candidate, other) {
+			if (establishedPM == "" || otherPM != establishedPM) && bindings.ProjectPrecedes(candidate, other) {
 				continue
 			}
 			return fmt.Sprintf("publishMode %q conflicts with sibling project %q (%q) on SourceWorkspace %s", wantPM, other.Name, otherPM, swsName)
@@ -433,27 +433,13 @@ func siblingPublishSettingConflict(sws *appsv1alpha1.SourceWorkspace, projects [
 			if establishedBB != "" && wantBB == establishedBB && otherBB != establishedBB {
 				continue
 			}
-			if (establishedBB == "" || otherBB != establishedBB) && projectPrecedes(candidate, other) {
+			if (establishedBB == "" || otherBB != establishedBB) && bindings.ProjectPrecedes(candidate, other) {
 				continue
 			}
 			return fmt.Sprintf("baseBranch %q conflicts with sibling project %q (%q) on SourceWorkspace %s", wantBB, other.Name, otherBB, swsName)
 		}
 	}
 	return ""
-}
-
-func projectPrecedes(a, b *appsv1alpha1.Project) bool {
-	at, bt := a.CreationTimestamp.Time, b.CreationTimestamp.Time
-	if !at.IsZero() && !bt.IsZero() && !at.Equal(bt) {
-		return at.Before(bt)
-	}
-	if !at.IsZero() && bt.IsZero() {
-		return true
-	}
-	if at.IsZero() && !bt.IsZero() {
-		return false
-	}
-	return a.Name < b.Name
 }
 
 func (r *Reconciler) bumpSourceWorkspaceRevision(ctx context.Context, c client.Client, sws *appsv1alpha1.SourceWorkspace, targetRev int64, changedPaths []string) error {

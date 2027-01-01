@@ -315,10 +315,10 @@ func (s *Server) create(ctx context.Context, call verbs.Call, req createProjectR
 	if err != nil {
 		return nil, verbs.BadRequest("%v", err)
 	}
-	if err := validateDiscoverBranch(req.Branch); err != nil {
+	if err := validateOptionalBranch(req.Branch); err != nil {
 		return nil, verbs.BadRequest("%v", err)
 	}
-	if err := validateDiscoverBranch(req.BaseBranch); err != nil {
+	if err := validateOptionalBranch(req.BaseBranch); err != nil {
 		return nil, verbs.BadRequest("baseBranch: %v", err)
 	}
 	switch req.PublishMode {
