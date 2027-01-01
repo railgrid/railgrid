@@ -196,8 +196,9 @@ type Engine struct {
 	running map[string]*runner
 	wg      sync.WaitGroup
 
-	// respondStaleLeaseWait bounds how long Respond waits on a non-supersede
-	// lease before falling through to ResolveRequest (default 2s).
+	// respondStaleLeaseWait bounds how long Respond and
+	// trySupersedeWaitingQuestion wait on a non-supersede/non-respond parking
+	// lease before falling through or returning ErrTurnActive (default 2s).
 	respondStaleLeaseWait time.Duration
 }
 
@@ -1045,27 +1046,54 @@ func (e *Engine) pendingWaitingRequest(ctx context.Context, scope assistant.Scop
 // cancellation or storage fails (fail-closed, leaving TurnWaiting intact).
 func (e *Engine) trySupersedeWaitingQuestion(ctx context.Context, session assistant.Session, actor string) (bool, error) {
 	scope := session.Scope
-	active, err := e.cfg.Store.ActiveTurn(ctx, scope.Cluster, session.ID)
-	if errors.Is(err, store.ErrNotFound) {
-		return true, nil
-	}
-	if err != nil {
-		return false, err
-	}
-	if active.Status != assistant.TurnWaiting || active.Trigger != "" || active.CancelRequested || e.runnerOf(scope.Cluster, active.ID) != nil {
-		return false, nil
-	}
-	req := e.pendingWaitingRequest(ctx, scope, active)
-	if req == nil || req.Kind != assistant.RequestInput {
-		return false, nil
-	}
 	leaseOwner := e.cfg.Worker + ":supersede:" + rand.Text()[:8]
-	leased, err := e.cfg.Store.AcquireLease(ctx, scope.Cluster, active.ID, leaseOwner, e.cfg.LeaseTTL)
-	if errors.Is(err, store.ErrLeaseHeld) || errors.Is(err, store.ErrTurnNotActive) {
-		return false, nil
+	waitDur := e.respondStaleLeaseWait
+	if waitDur <= 0 {
+		waitDur = 2 * time.Second
 	}
-	if err != nil {
-		return false, err
+	parkDeadline := time.Now().Add(waitDur)
+	var leased assistant.Turn
+	for {
+		active, err := e.cfg.Store.ActiveTurn(ctx, scope.Cluster, session.ID)
+		if errors.Is(err, store.ErrNotFound) {
+			return true, nil
+		}
+		if err != nil {
+			return false, err
+		}
+		if active.Status != assistant.TurnWaiting || active.Trigger != "" || active.CancelRequested {
+			return false, nil
+		}
+		req := e.pendingWaitingRequest(ctx, scope, active)
+		if req == nil || req.Kind != assistant.RequestInput {
+			return false, nil
+		}
+		if e.runnerOf(scope.Cluster, active.ID) == nil {
+			l, lerr := e.cfg.Store.AcquireLease(ctx, scope.Cluster, active.ID, leaseOwner, e.cfg.LeaseTTL)
+			if lerr == nil {
+				leased = l
+				break
+			}
+			if errors.Is(lerr, store.ErrTurnNotActive) {
+				continue
+			}
+			if !errors.Is(lerr, store.ErrLeaseHeld) {
+				return false, lerr
+			}
+			if cur, gerr := e.cfg.Store.GetTurn(ctx, scope.Cluster, active.ID); gerr == nil {
+				if strings.Contains(cur.LeaseOwner, ":respond:") || strings.Contains(cur.LeaseOwner, ":supersede:") {
+					return false, nil
+				}
+			}
+		}
+		if time.Now().After(parkDeadline) {
+			return false, nil
+		}
+		select {
+		case <-ctx.Done():
+			return false, ctx.Err()
+		case <-time.After(10 * time.Millisecond):
+		}
 	}
 	releaseLease := func() {
 		_, _ = e.cfg.Store.ReleaseLease(context.WithoutCancel(ctx), leased.Cluster, leased.ID, leaseOwner)
@@ -1074,7 +1102,7 @@ func (e *Engine) trySupersedeWaitingQuestion(ctx context.Context, session assist
 		releaseLease()
 		return false, nil
 	}
-	req = e.pendingWaitingRequest(ctx, scope, leased)
+	req := e.pendingWaitingRequest(ctx, scope, leased)
 	if req == nil || req.Kind != assistant.RequestInput {
 		releaseLease()
 		return false, nil

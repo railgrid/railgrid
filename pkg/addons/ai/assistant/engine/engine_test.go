@@ -2646,7 +2646,11 @@ func TestStartTurnSupersedeIdempotentRetry(t *testing.T) {
 
 func TestStartTurnAndRespondRaceOnWaitingQuestion(t *testing.T) {
 	h := newHarness(t, DefaultPolicy(assistant.VisibilityPrivate))
-	h.script.add(call("ask-1", tools.AskUserName, `{"question":"Which env?"}`), say("done"))
+	release := make(chan struct{})
+	var closeRelease sync.Once
+	unlock := func() { closeRelease.Do(func() { close(release) }) }
+	defer unlock()
+	h.script.add(call("ask-1", tools.AskUserName, `{"question":"Which env?"}`), block(release, say("done")))
 	s := h.session(h.a, alice)
 	t1 := h.wait(h.start(h.a, s, "deploy", "req-1"), assistant.TurnWaiting)
 	pending, err := h.a.Requests(h.ctx(), h.scope, alice, s.ID, assistant.RequestPending)
@@ -2671,12 +2675,16 @@ func TestStartTurnAndRespondRaceOnWaitingQuestion(t *testing.T) {
 	if startErr == nil && respondErr == nil {
 		t.Fatal("expected either StartTurn or Respond to lose the race")
 	}
+	if startErr != nil && respondErr != nil {
+		t.Fatalf("expected either StartTurn or Respond to win the race: startErr=%v respondErr=%v", startErr, respondErr)
+	}
 	if startErr != nil && !errors.Is(startErr, store.ErrTurnActive) {
 		t.Fatalf("unexpected StartTurn error: %v", startErr)
 	}
 	if respondErr != nil && !errors.Is(respondErr, store.ErrAlreadyResolved) {
 		t.Fatalf("unexpected Respond error: %v", respondErr)
 	}
+	unlock()
 	if startErr == nil {
 		h.wait(t2, assistant.TurnCompleted)
 	} else {
@@ -2760,8 +2768,12 @@ func TestRespondFallsThroughOnStaleNonSupersedeLease(t *testing.T) {
 		t.Fatalf("pending = %+v (err=%v)", pending, err)
 	}
 
-	// Simulate a parking worker that crashed after marking TurnWaiting but
-	// before releasing its non-supersede lease.
+	// Wait for the parking worker to release its lease before simulating a
+	// crashed worker holding a stale non-supersede lease.
+	waitFor(t, func() bool {
+		got, gerr := h.store.GetTurn(h.ctx(), h.scope.Cluster, t1.ID)
+		return gerr == nil && got.Status == assistant.TurnWaiting && got.LeaseOwner == ""
+	})
 	if _, err := h.store.AcquireLease(h.ctx(), h.scope.Cluster, t1.ID, "dead-worker", 30*time.Second); err != nil {
 		t.Fatalf("AcquireLease: %v", err)
 	}
@@ -2780,4 +2792,47 @@ func TestRespondFallsThroughOnStaleNonSupersedeLease(t *testing.T) {
 	if elapsed := time.Since(start); elapsed >= time.Second {
 		t.Fatalf("Respond waited too long on stale non-supersede lease: %v", elapsed)
 	}
+}
+
+func TestStartTurnSupersedeWaitsForParkingLease(t *testing.T) {
+	h := newHarness(t, DefaultPolicy(assistant.VisibilityPrivate))
+	h.script.add(call("ask-1", tools.AskUserName, `{"question":"Which env?"}`), say("done"))
+	s := h.session(h.a, alice)
+	t1 := h.wait(h.start(h.a, s, "deploy", "req-1"), assistant.TurnWaiting)
+
+	// Wait for the original worker to release its parking lease first.
+	waitFor(t, func() bool {
+		got, gerr := h.store.GetTurn(h.ctx(), h.scope.Cluster, t1.ID)
+		return gerr == nil && got.Status == assistant.TurnWaiting && got.LeaseOwner == ""
+	})
+
+	// While a :respond: lease is held, StartTurn fails fast instead of waiting.
+	if _, err := h.store.AcquireLease(h.ctx(), h.scope.Cluster, t1.ID, "b:respond:12345678", 30*time.Second); err != nil {
+		t.Fatalf("AcquireLease respond: %v", err)
+	}
+	h.a.respondStaleLeaseWait = 500 * time.Millisecond
+	start := time.Now()
+	if _, err := h.a.StartTurn(h.ctx(), h.scope, alice, s.ID, TurnRequest{Content: "prod", ClientRequestID: "req-fast-fail"}); !errors.Is(err, store.ErrTurnActive) {
+		t.Fatalf("StartTurn while respond holds lease = %v, want ErrTurnActive", err)
+	}
+	if elapsed := time.Since(start); elapsed >= 250*time.Millisecond {
+		t.Fatalf("StartTurn waited behind respond lease: %v", elapsed)
+	}
+	if _, err := h.store.ReleaseLease(h.ctx(), h.scope.Cluster, t1.ID, "b:respond:12345678"); err != nil {
+		t.Fatalf("ReleaseLease respond: %v", err)
+	}
+
+	// Re-acquire a parking worker lease and release it shortly after StartTurn begins.
+	if _, err := h.store.AcquireLease(h.ctx(), h.scope.Cluster, t1.ID, "parking-worker", 30*time.Second); err != nil {
+		t.Fatalf("AcquireLease parking: %v", err)
+	}
+	go func() {
+		time.Sleep(30 * time.Millisecond)
+		_, _ = h.store.ReleaseLease(context.Background(), h.scope.Cluster, t1.ID, "parking-worker")
+	}()
+	t2, err := h.a.StartTurn(h.ctx(), h.scope, alice, s.ID, TurnRequest{Content: "prod", ClientRequestID: "req-2"})
+	if err != nil {
+		t.Fatalf("StartTurn after parking lease release: %v", err)
+	}
+	h.wait(t2, assistant.TurnCompleted)
 }
