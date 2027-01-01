@@ -145,27 +145,29 @@ type RunState struct {
 	IsSilentToolCall func(name, toolKind string) bool
 	OnChildUpdate    func(s *RunState, sub *Subagent, update json.RawMessage) error
 
-	Text                 strings.Builder
-	PendingText          strings.Builder
-	MsgSeq               int
-	ActiveMsgID          string
-	ReasoningSeq         int
-	ActiveReasoningID    string
-	Usage                UsageCounts
-	lastSessionTitle     string
-	lastContextUsage     ContextUsage
-	lastFocus            string
-	HasExplicitFocus     bool
-	elicitationSeq       int
-	ToolNames            map[string]string
-	ToolOutputs          map[string]*strings.Builder
-	toolCalls            map[string]toolCallSnapshot
-	silentTools          map[string]bool
-	ManageSubagentInputs map[string]json.RawMessage
-	Subagents            map[string]*Subagent
-	SubagentOrder        []string
-	SubagentByConv       map[string]string
-	OutputImages         []harness.OutputImage
+	Text                       strings.Builder
+	PendingText                strings.Builder
+	MsgSeq                     int
+	ActiveMsgID                string
+	ReasoningSeq               int
+	ActiveReasoningID          string
+	Usage                      UsageCounts
+	lastSessionTitle           string
+	lastContextUsage           ContextUsage
+	lastFocus                  string
+	HasExplicitFocus           bool
+	subagentWaitFocusActive    bool
+	explicitFocusSinceSubagent bool
+	elicitationSeq             int
+	ToolNames                  map[string]string
+	ToolOutputs                map[string]*strings.Builder
+	toolCalls                  map[string]toolCallSnapshot
+	silentTools                map[string]bool
+	ManageSubagentInputs       map[string]json.RawMessage
+	Subagents                  map[string]*Subagent
+	SubagentOrder              []string
+	SubagentByConv             map[string]string
+	OutputImages               []harness.OutputImage
 }
 
 func (s *RunState) shortName() string {
@@ -364,6 +366,8 @@ func (s *RunState) HandleSessionUpdate(raw json.RawMessage) error {
 		return s.handleAvailableCommandsUpdate(params.Update)
 	case "subagent_update":
 		return s.handleRFDSubagentUpdate("", params.Update)
+	case "state_update":
+		return s.handleRootStateUpdate(params.Update)
 	case "compaction_update":
 		return s.handleCompactionUpdate(params.Update)
 	case "usage_update", "token_usage":
@@ -491,6 +495,7 @@ func (s *RunState) EmitFocus(focus string) error {
 	if clean == s.lastFocus {
 		return nil
 	}
+	s.subagentWaitFocusActive = false
 	s.lastFocus = clean
 	data, err := json.Marshal(map[string]any{
 		"type":  "railgrid.focus",
@@ -505,6 +510,116 @@ func (s *RunState) EmitFocus(focus string) error {
 		TurnID:    s.AttemptID,
 		Data:      BoundedData(data),
 	})
+}
+
+func (s *RunState) ClearFocus() error {
+	if s.lastFocus == "" && !s.subagentWaitFocusActive {
+		return nil
+	}
+	s.subagentWaitFocusActive = false
+	s.lastFocus = ""
+	data, err := json.Marshal(map[string]any{
+		"type":  "railgrid.focus",
+		"focus": "",
+		"clear": true,
+	})
+	if err != nil {
+		return err
+	}
+	return s.EmitEvent(harness.Event{
+		Type:      "progress",
+		SessionID: s.SessionID,
+		TurnID:    s.AttemptID,
+		Data:      BoundedData(data),
+	})
+}
+
+func (s *RunState) openSubagents() []*Subagent {
+	if len(s.SubagentOrder) == 0 || len(s.Subagents) == 0 {
+		return nil
+	}
+	seen := make(map[string]bool, len(s.SubagentOrder))
+	var open []*Subagent
+	for _, id := range s.SubagentOrder {
+		if seen[id] {
+			continue
+		}
+		sub := s.Subagents[id]
+		if sub == nil || sub.Closed || sub.ParentSubagentID != "" {
+			continue
+		}
+		seen[id] = true
+		if sub.AliasID != "" {
+			seen[sub.AliasID] = true
+		}
+		open = append(open, sub)
+	}
+	return open
+}
+
+func formatWaitingOnSubagentsFocus(open []*Subagent) string {
+	switch len(open) {
+	case 0:
+		return ""
+	case 1:
+		return "Waiting on " + FirstNonEmpty(open[0].Role, open[0].AgentType, "subagent")
+	default:
+		roles := make([]string, 0, min(len(open), 3))
+		limit := len(open)
+		if limit > 3 {
+			limit = 2
+		}
+		for i := 0; i < limit; i++ {
+			roles = append(roles, FirstNonEmpty(open[i].Role, open[i].AgentType, "Subagent"))
+		}
+		label := strings.Join(roles, ", ")
+		if len(open) > 3 {
+			label += fmt.Sprintf(", +%d more", len(open)-2)
+		}
+		return fmt.Sprintf("Waiting on %d subagents · %s", len(open), label)
+	}
+}
+
+func (s *RunState) handleRootStateUpdate(raw json.RawMessage) error {
+	var su struct {
+		State      json.RawMessage `json:"state"`
+		Status     string          `json:"status"`
+		StopReason string          `json:"stopReason"`
+		Error      json.RawMessage `json:"error"`
+	}
+	if json.Unmarshal(raw, &su) != nil {
+		return nil
+	}
+	stateName, stopReason, _ := parseRFDSubagentState(su.State, su.Status, su.Error)
+	if stopReason == "" {
+		stopReason = strings.ToLower(strings.TrimSpace(su.StopReason))
+	}
+	switch stateName {
+	case "running":
+		if s.subagentWaitFocusActive {
+			return s.ClearFocus()
+		}
+		return nil
+	case "waiting", "waiting_for_subagents", "idle":
+		if stateName == "idle" && stopReason != "" {
+			return nil
+		}
+		open := s.openSubagents()
+		if len(open) == 0 {
+			return nil
+		}
+		s.ActiveReasoningID = ""
+		if s.explicitFocusSinceSubagent {
+			return nil
+		}
+		if err := s.EmitFocus(formatWaitingOnSubagentsFocus(open)); err != nil {
+			return err
+		}
+		s.subagentWaitFocusActive = true
+		return nil
+	default:
+		return nil
+	}
 }
 
 func (s *RunState) handleCompactionUpdate(raw json.RawMessage) error {
@@ -1329,7 +1444,10 @@ func (s *RunState) handleToolCallUpdate(kind string, raw json.RawMessage) error 
 	}
 	if isFocusMeta {
 		s.HasExplicitFocus = true
+		s.explicitFocusSinceSubagent = true
+		s.subagentWaitFocusActive = false
 		if isPlatformMCPFocus {
+			s.lastFocus = ""
 			return nil
 		}
 		effectiveRawInput := tc.RawInput
@@ -1595,6 +1713,10 @@ func (s *RunState) EnsureSubagent(id string) *Subagent {
 
 // EmitSubagentEvent emits a normalized bounded harness.SubagentEvent.
 func (s *RunState) EmitSubagentEvent(ev harness.SubagentEvent) error {
+	switch ev.Action {
+	case harness.SubagentActionStarted, harness.SubagentActionCompleted, harness.SubagentActionFailed, harness.SubagentActionCancelled:
+		s.explicitFocusSinceSubagent = false
+	}
 	ev.Role = s.redactText(ev.Role)
 	ev.AgentType = s.redactText(ev.AgentType)
 	ev.Model = s.redactText(ev.Model)
@@ -1714,6 +1836,16 @@ func (s *RunState) CloseSubagentWithLinked(sub *Subagent, action, text string, i
 				return err
 			}
 		}
+	}
+	if s.subagentWaitFocusActive {
+		open := s.openSubagents()
+		if len(open) == 0 {
+			return s.ClearFocus()
+		}
+		if err := s.EmitFocus(formatWaitingOnSubagentsFocus(open)); err != nil {
+			return err
+		}
+		s.subagentWaitFocusActive = true
 	}
 	return nil
 }
@@ -2125,6 +2257,7 @@ func (s *RunState) CompletePrompt(raw json.RawMessage) (harness.Result, error) {
 }
 
 func (s *RunState) settleOpenSubagents(phase, blocker string) error {
+	s.subagentWaitFocusActive = false
 	for _, id := range s.SubagentOrder {
 		sub := s.Subagents[id]
 		if sub == nil || sub.Closed {

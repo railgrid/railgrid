@@ -1,8 +1,9 @@
 import ts from 'typescript'
 import { computed, effectScope, nextTick, reactive, ref, watch } from 'vue'
 import { describe, expect, it, vi } from 'vitest'
-import { aiTurnProgressLifecycleOverride, isAITurnProgressActive } from '@portal/agentkit/conversation'
+import { aiTurnProgressLifecycleOverride, isAITurnProgressActive, isAITurnProgressFocusActive } from '@portal/agentkit/conversation'
 import { presentToolActivity } from '../toolExecution'
+import { isSyntheticSubagentWaitFocus, subagentWaitingFocus } from '../subagentPresentation'
 import chatMessageSource from './ChatMessage.vue?raw'
 import { pendingIsQuestion, type ChatMessage } from '../types'
 
@@ -73,7 +74,7 @@ function setupReasoningRuntime(initialMessage: ChatMessage, options: {
     'useShowThinking', 'inlineHover', 'sanitizedMarkdown',
     'stoppedTurn', 'stoppedLabel', 'runFailurePresentation',
     'sanitizeTechnicalDiagnostic', 'useTurnWorkDuration',
-    'formatAIWorkedDuration', 'aiTurnProgressLabel', 'aiTurnProgressLifecycleOverride', 'isAITurnProgressActive', 'presentToolActivity', 'pendingIsQuestion', 'toolsByID', 'expanded', 'progressChoice',
+    'formatAIWorkedDuration', 'aiTurnProgressLabel', 'aiTurnProgressLifecycleOverride', 'isAITurnProgressActive', 'isAITurnProgressFocusActive', 'presentToolActivity', 'isSyntheticSubagentWaitFocus', 'subagentWaitingFocus', 'pendingIsQuestion', 'toolsByID', 'expanded', 'progressChoice',
     `${compiled}
     return {
       showThinking,
@@ -90,6 +91,8 @@ function setupReasoningRuntime(initialMessage: ChatMessage, options: {
       progressLabel,
       progressFocus,
       progressStatusAnnouncement,
+      showTrailingFocus,
+      trailingTimerLabel,
       editedDiffSummary,
     }`,
   )(
@@ -113,7 +116,10 @@ function setupReasoningRuntime(initialMessage: ChatMessage, options: {
     (status: string, duration?: string) => duration ? `${status} for ${duration}` : status,
     aiTurnProgressLifecycleOverride,
     isAITurnProgressActive,
+    isAITurnProgressFocusActive,
     presentToolActivity,
+    isSyntheticSubagentWaitFocus,
+    subagentWaitingFocus,
     pendingIsQuestion,
     computed(() => {
       const m = new Map<string, ChatMessage['tools'][number]>()
@@ -140,6 +146,8 @@ function setupReasoningRuntime(initialMessage: ChatMessage, options: {
     progressLabel: { value: string | undefined }
     progressFocus: { value: string }
     progressStatusAnnouncement: { value: string }
+    showTrailingFocus: { value: boolean }
+    trailingTimerLabel: { value: string }
     editedDiffSummary: { value: { files: number; additions: number; deletions: number } | null }
   }
 
@@ -771,5 +779,291 @@ describe('ChatMessage reasoning trace rendering', () => {
 
     // Avoid nested polite status-announcement inside an already-live message root.
     expect(chatMessageSource).toContain(':status-announcement="announce ? \'\' : progressStatusAnnouncement"')
+  })
+
+  it('derives subagent-aware waiting focus and moves active focus to the trailing line when body or subagents exist', () => {
+    const singleSub = setupReasoningRuntime({
+      id: 'm-sub-single',
+      role: 'assistant',
+      content: 'Waiting on Wave 1 now.',
+      tools: [],
+      streaming: true,
+      progress: {
+        status: 'running',
+        durationMS: 167_000,
+        focus: 'Scaffolding addons/notebook',
+        focusBeforeSubagents: true,
+        trace: [
+          {
+            id: 'sa-1',
+            kind: 'subagent',
+            subagent: {
+              itemID: 'sa-1',
+              seq: 2,
+              id: 'sub-1',
+              role: 'Vue 3 Portal Engineer',
+              status: 'running',
+              steps: [
+                { id: 't1', kind: 'tool', name: 'edit_file', args: JSON.stringify({ path: 'src/NotebookView.vue' }), status: 'in_progress' },
+              ],
+            },
+          },
+        ],
+      },
+    })
+    try {
+      expect(singleSub.progressFocus.value).toBe('Waiting on Vue 3 Portal Engineer · Editing NotebookView.vue')
+      expect(singleSub.showTrailingFocus.value).toBe(true)
+      expect(singleSub.trailingTimerLabel.value).toBe('running for 167s')
+    } finally {
+      singleSub.stop()
+    }
+
+    const multiSub = setupReasoningRuntime({
+      id: 'm-sub-multi',
+      role: 'assistant',
+      content: 'Wave 1 progress update.',
+      tools: [],
+      streaming: true,
+      progress: {
+        status: 'running',
+        focus: 'Waiting on 2 subagents',
+        trace: [
+          { id: 'sa-1', kind: 'subagent', subagent: { itemID: 'sa-1', seq: 2, id: 'sub-1', role: 'DAG Engineer', status: 'running', steps: [] } },
+          { id: 'sa-2', kind: 'subagent', subagent: { itemID: 'sa-2', seq: 3, id: 'sub-2', role: 'Portal Engineer', status: 'running', steps: [] } },
+          { id: 'sa-3', kind: 'subagent', subagent: { itemID: 'sa-3', seq: 4, id: 'sub-3', role: 'Sandbox Engineer', status: 'completed', steps: [] } },
+        ],
+      },
+    })
+    try {
+      expect(multiSub.progressFocus.value).toBe('Waiting on 2 subagents · DAG Engineer, Portal Engineer')
+      expect(multiSub.showTrailingFocus.value).toBe(true)
+    } finally {
+      multiSub.stop()
+    }
+
+    // Explicit post-subagent focus is preserved verbatim.
+    const explicitFresh = setupReasoningRuntime({
+      id: 'm-sub-fresh',
+      role: 'assistant',
+      content: 'Still watching.',
+      tools: [],
+      streaming: true,
+      progress: {
+        status: 'running',
+        focus: 'Reviewing Wave 1 outputs',
+        trace: [
+          { id: 'sa-1', kind: 'subagent', subagent: { itemID: 'sa-1', seq: 2, id: 'sub-1', role: 'Portal Engineer', status: 'running', steps: [] } },
+        ],
+      },
+    })
+    try {
+      expect(explicitFresh.progressFocus.value).toBe('Reviewing Wave 1 outputs')
+      expect(explicitFresh.showTrailingFocus.value).toBe(true)
+    } finally {
+      explicitFresh.stop()
+    }
+
+    // Active turn with no body/subagents keeps focus at the top header.
+    const noBody = setupReasoningRuntime({
+      id: 'm-no-body',
+      role: 'assistant',
+      content: '',
+      tools: [],
+      streaming: true,
+      progress: { status: 'running', focus: 'Inspecting files', trace: [] },
+    })
+    try {
+      expect(noBody.showTrailingFocus.value).toBe(false)
+    } finally {
+      noBody.stop()
+    }
+
+    // Waiting and completed turns never show trailing focus.
+    const waiting = setupReasoningRuntime({
+      id: 'm-sub-wait',
+      role: 'assistant',
+      content: 'Need approval.',
+      tools: [],
+      streaming: true,
+      progress: { status: 'waiting', focus: 'Waiting on Portal Engineer', trace: [] },
+    }, { waitingOn: 'approval' })
+    try {
+      expect(waiting.showTrailingFocus.value).toBe(false)
+    } finally {
+      waiting.stop()
+    }
+
+    const done = setupReasoningRuntime({
+      id: 'm-sub-done',
+      role: 'assistant',
+      content: 'All done.',
+      tools: [],
+      streaming: false,
+      progress: { status: 'completed', durationMS: 5_000, trace: [] },
+    })
+    try {
+      expect(done.showTrailingFocus.value).toBe(false)
+    } finally {
+      done.stop()
+    }
+
+    // Stopping and reconnecting overrides win and move to the trailing line when body exists.
+    const stopping = setupReasoningRuntime({
+      id: 'm-sub-stop',
+      role: 'assistant',
+      content: 'Wave 1 launched.',
+      tools: [],
+      streaming: true,
+      progress: {
+        status: 'running',
+        trace: [
+          { id: 'sa-1', kind: 'subagent', subagent: { itemID: 'sa-1', seq: 2, id: 'sub-1', role: 'Portal Engineer', status: 'running', steps: [] } },
+        ],
+      },
+    }, { stopping: true })
+    try {
+      expect(stopping.progressFocus.value).toBe('Stopping…')
+      expect(stopping.showTrailingFocus.value).toBe(true)
+    } finally {
+      stopping.stop()
+    }
+
+    const reconnecting = setupReasoningRuntime({
+      id: 'm-sub-recon',
+      role: 'assistant',
+      content: 'Wave 1 launched.',
+      tools: [],
+      streaming: true,
+      progress: {
+        status: 'running',
+        trace: [
+          { id: 'sa-1', kind: 'subagent', subagent: { itemID: 'sa-1', seq: 2, id: 'sub-1', role: 'Portal Engineer', status: 'running', steps: [] } },
+        ],
+      },
+    }, { reconnecting: true })
+    try {
+      expect(reconnecting.progressFocus.value).toBe('Reconnecting…')
+      expect(reconnecting.showTrailingFocus.value).toBe(true)
+    } finally {
+      reconnecting.stop()
+    }
+
+    // Stale focusBeforeSubagents never flickers back when a parent tool runs.
+    const staleWithTool = setupReasoningRuntime({
+      id: 'm-sub-stale-tool',
+      role: 'assistant',
+      content: 'Wave 1 running.',
+      tools: [{ id: 'tc-1', name: 'read_file', kind: 'read', args: JSON.stringify({ path: 'pkg/foo.go' }), pending: true }],
+      streaming: true,
+      progress: {
+        status: 'running',
+        focus: 'Scaffolding addons/notebook',
+        focusBeforeSubagents: true,
+        trace: [
+          { id: 'sa-1', kind: 'subagent', subagent: { itemID: 'sa-1', seq: 2, id: 'sub-1', role: 'Portal Engineer', status: 'running', steps: [] } },
+          { id: 't-1', kind: 'tool', tool: { id: 'tc-1', name: 'read_file', kind: 'read', args: JSON.stringify({ path: 'pkg/foo.go' }), pending: true } },
+        ],
+      },
+    })
+    try {
+      expect(staleWithTool.progressFocus.value).toBe('Reading foo.go')
+    } finally {
+      staleWithTool.stop()
+    }
+
+    // Active visible parent reasoning takes priority over subagent focus when showThinking is on.
+    const thinkingWithSub = setupReasoningRuntime({
+      id: 'm-sub-reasoning',
+      role: 'assistant',
+      content: 'Wave 1 running.',
+      tools: [],
+      streaming: true,
+      progress: {
+        status: 'running',
+        focus: 'Scaffolding addons/notebook',
+        focusBeforeSubagents: true,
+        trace: [
+          { id: 'sa-1', kind: 'subagent', subagent: { itemID: 'sa-1', seq: 2, id: 'sub-1', role: 'Portal Engineer', status: 'running', steps: [] } },
+          { id: 'r-1', kind: 'reasoning', content: 'Reviewing subagent output shape', pending: true },
+        ],
+      },
+    }, { showThinkingProp: true })
+    try {
+      expect(thinkingWithSub.progressFocus.value).toBe('Reviewing subagent output shape')
+    } finally {
+      thinkingWithSub.stop()
+    }
+
+    // After all subagents finish, leftover synthetic "Waiting on …" focus is suppressed.
+    const settledSingleSynthetic = setupReasoningRuntime({
+      id: 'm-sub-settled-single',
+      role: 'assistant',
+      content: 'All subagents completed; summarizing results.',
+      tools: [],
+      streaming: true,
+      progress: {
+        status: 'running',
+        focus: 'Waiting on Vue 3 Portal Engineer',
+        trace: [
+          { id: 'sa-1', kind: 'subagent', subagent: { itemID: 'sa-1', seq: 2, id: 'sub-1', role: 'Vue 3 Portal Engineer', status: 'completed', steps: [] } },
+        ],
+      },
+    })
+    try {
+      expect(settledSingleSynthetic.progressFocus.value).toBe('')
+      expect(settledSingleSynthetic.showTrailingFocus.value).toBe(false)
+    } finally {
+      settledSingleSynthetic.stop()
+    }
+
+    const settledPluralSyntheticWithTool = setupReasoningRuntime({
+      id: 'm-sub-settled-plural',
+      role: 'assistant',
+      content: 'All subagents completed; running final check.',
+      tools: [{ id: 'tc-final', name: 'read_file', kind: 'read', args: JSON.stringify({ path: 'pkg/final.go' }), pending: true }],
+      streaming: true,
+      progress: {
+        status: 'running',
+        focus: 'Waiting on 2 subagents · DAG Engineer, Portal Engineer',
+        trace: [
+          { id: 'sa-1', kind: 'subagent', subagent: { itemID: 'sa-1', seq: 2, id: 'sub-1', role: 'DAG Engineer', status: 'completed', steps: [] } },
+          { id: 'sa-2', kind: 'subagent', subagent: { itemID: 'sa-2', seq: 3, id: 'sub-2', role: 'Portal Engineer', status: 'completed', steps: [] } },
+          { id: 't-final', kind: 'tool', tool: { id: 'tc-final', name: 'read_file', kind: 'read', args: JSON.stringify({ path: 'pkg/final.go' }), pending: true } },
+        ],
+      },
+    })
+    try {
+      expect(settledPluralSyntheticWithTool.progressFocus.value).toBe('Reading final.go')
+    } finally {
+      settledPluralSyntheticWithTool.stop()
+    }
+
+    // Legitimate post-subagent explicit focus like "Waiting on CI approval" is preserved.
+    const settledLegitWait = setupReasoningRuntime({
+      id: 'm-sub-settled-legit',
+      role: 'assistant',
+      content: 'Subagents done; opened PR.',
+      tools: [],
+      streaming: true,
+      progress: {
+        status: 'running',
+        focus: 'Waiting on CI approval',
+        trace: [
+          { id: 'sa-1', kind: 'subagent', subagent: { itemID: 'sa-1', seq: 2, id: 'sub-1', role: 'Vue 3 Portal Engineer', status: 'completed', steps: [] } },
+        ],
+      },
+    })
+    try {
+      expect(settledLegitWait.progressFocus.value).toBe('Waiting on CI approval')
+    } finally {
+      settledLegitWait.stop()
+    }
+
+    expect(chatMessageSource).toContain('data-testid="trailing-turn-focus"')
+    expect(chatMessageSource).toContain(':quiet="showTrailingFocus"')
+    expect(chatMessageSource).toContain(":focus=\"showTrailingFocus ? '' : progressFocus\"")
+    expect(chatMessageSource).toContain("anchor.querySelector('.k-ai-turn-progress__header') ?? anchor")
+    expect(chatMessageSource).toContain('entry.boundingClientRect.height > 0')
   })
 })

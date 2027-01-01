@@ -37,6 +37,7 @@ import {
   aiTurnProgressLifecycleOverride,
   formatAIWorkedDuration,
   isAITurnProgressActive,
+  isAITurnProgressFocusActive,
   type AITurnProgressStatus,
   type AITurnWaitingOn,
 } from '@portal/agentkit/conversation'
@@ -53,6 +54,7 @@ import { ANNOTATION_FALLBACK_PROMPT, annotationSelectorLabel } from '../annotati
 import { runFailurePresentation, sanitizeTechnicalDiagnostic, type FailureRecoveryTarget, type RunFailurePhase } from '../failure-presentation'
 import { questionPresentation, skippedQuestionResponse } from '../question-presentation'
 import { presentToolActivity, toolOutcome, toolOutcomeLabel } from '../toolExecution'
+import { isSyntheticSubagentWaitFocus, subagentWaitingFocus } from '../subagentPresentation'
 import { fmtDuration, fmtTokens, fmtUSD, pendingIsQuestion, type ChatMessage, type ChatTraceBlock, type QuestionAnswers, type QuestionReply, type ToolCall } from '../types'
 import { attachCodeCopy, attachMarkdownImages, renderAssistantReply, stripFileLinks, type FileLinkIndex, type FileLinkTarget } from '../vue/chat'
 import { createAttachmentImageHydrator, createRichMarkdownHydrator, type AttachmentImageLoader } from '../vue/chat'
@@ -683,17 +685,49 @@ const progressLifecycle = computed(() =>
     waitingOn: effectiveWaitingOn.value,
   }),
 )
+const allSubagents = computed(() =>
+  progressTrace.value
+    .filter((block): block is Extract<ChatTraceBlock, { kind: 'subagent' }> => block.kind === 'subagent')
+    .map(block => block.subagent),
+)
+const runningSubagents = computed(() =>
+  allSubagents.value.filter(sub => sub.status === 'running'),
+)
 const progressFocus = computed(() => {
   if (!isAITurnProgressActive(progressStatus.value)) return ''
   if (progressLifecycle.value.focus !== undefined) return progressLifecycle.value.focus
   const explicit = props.message.progress?.focus?.trim()
-  if (explicit) return explicit
+  const isStaleWhileSubagentsRunning = Boolean(
+    runningSubagents.value.length > 0
+    && explicit
+    && (props.message.progress?.focusBeforeSubagents || /^Waiting on\b/i.test(explicit)),
+  )
+  const isStaleAfterSubagentsFinished = Boolean(
+    runningSubagents.value.length === 0
+    && allSubagents.value.length > 0
+    && isSyntheticSubagentWaitFocus(explicit, allSubagents.value),
+  )
+  const freshExplicit = (isStaleWhileSubagentsRunning || isStaleAfterSubagentsFinished) ? '' : explicit
+  if (freshExplicit) return freshExplicit
   for (let i = progressTrace.value.length - 1; i >= 0; i--) {
     const block = progressTrace.value[i]
     if (block.kind === 'tool' && block.tool.pending) {
       const presented = presentToolActivity(block.tool, 'running', 'Running')
       if (presented.title) return presented.title
     }
+  }
+  if (runningSubagents.value.length > 0) {
+    if (showThinking.value) {
+      for (let i = progressTrace.value.length - 1; i >= 0; i--) {
+        const block = progressTrace.value[i]
+        if (block.kind === 'reasoning' && block.pending && block.content.trim()) {
+          const preview = reasoningPreview(block.content)
+          if (preview) return preview
+        }
+      }
+    }
+    const subagentWaiting = subagentWaitingFocus(runningSubagents.value)
+    if (subagentWaiting) return subagentWaiting
   }
   for (let i = progressTrace.value.length - 1; i >= 0; i--) {
     const block = progressTrace.value[i]
@@ -710,6 +744,7 @@ const progressFocus = computed(() => {
       if (presented.title) return presented.title
     }
   }
+  if (explicit && !isStaleAfterSubagentsFinished) return explicit
   if (activeThinkingHidden.value) return 'Thinking…'
   if (!props.message.content.trim()) return 'Thinking…'
   return ''
@@ -748,6 +783,23 @@ const progressLabel = computed(() => {
   return failure.title
 })
 const progressStatusAnnouncement = computed(() => progressLifecycle.value.announcement)
+const hasVisibleBodyBelowProgress = computed(() =>
+  props.message.role === 'assistant'
+  && Boolean(
+    props.message.content.trim()
+    || progressTrace.value.some(block => block.kind === 'subagent')
+    || (props.message.progress?.markdownPlans?.length ?? 0) > 0,
+  ),
+)
+const showTrailingFocus = computed(() =>
+  progressVisible.value
+  && isAITurnProgressFocusActive(progressStatus.value)
+  && hasVisibleBodyBelowProgress.value
+  && Boolean(progressFocus.value),
+)
+const trailingTimerLabel = computed(() =>
+  progressLabel.value || aiTurnProgressLabel(progressStatus.value, progressDuration.value),
+)
 
 let mounted = false
 
@@ -1012,9 +1064,43 @@ function syncRenderedMarkdownDom(): void {
 
 watch(effectiveAttachmentLoader, syncRenderedMarkdownDom, { flush: 'post' })
 
+const topProgressAnchor = ref<HTMLElement | null>(null)
+const topProgressOutOfView = ref(false)
+let topProgressObserver: IntersectionObserver | null = null
+
+function syncTopProgressObserver(): void {
+  topProgressObserver?.disconnect()
+  topProgressObserver = null
+  if (!mounted || !showTrailingFocus.value || !topProgressAnchor.value || typeof IntersectionObserver === 'undefined') {
+    topProgressOutOfView.value = false
+    return
+  }
+  const anchor = topProgressAnchor.value
+  const target = anchor.querySelector('.k-ai-turn-progress__header') ?? anchor
+  const scrollRoot = anchor.closest('.k-ai-transcript-scroll')
+  topProgressObserver = new IntersectionObserver(
+    (entries) => {
+      const entry = entries[0]
+      if (!entry) return
+      const rootTop = entry.rootBounds ? entry.rootBounds.top : 0
+      topProgressOutOfView.value = !entry.isIntersecting
+        && entry.boundingClientRect.height > 0
+        && entry.boundingClientRect.bottom <= rootTop + 8
+    },
+    { root: scrollRoot, threshold: 0 },
+  )
+  topProgressObserver.observe(target)
+}
+
+watch(() => props.message.id, () => {
+  topProgressOutOfView.value = false
+})
+watch([showTrailingFocus, topProgressAnchor], syncTopProgressObserver, { flush: 'post' })
+
 onMounted(() => {
   mounted = true
   syncRenderedMarkdownDom()
+  syncTopProgressObserver()
 })
 watch(
   [
@@ -1031,6 +1117,8 @@ const addonEventExpanded = ref(false)
 
 onBeforeUnmount(() => {
   mounted = false
+  topProgressObserver?.disconnect()
+  topProgressObserver = null
   attachmentHydrator.dispose()
   richMarkdownHydrator.dispose()
 })
@@ -1110,13 +1198,15 @@ onBeforeUnmount(() => {
         />
       </template>
       <template v-if="progressVisible" #progress>
+        <div ref="topProgressAnchor" class="agents-progress-anchor">
         <span v-if="failurePresentation" class="sr-only" :role="failurePhase === 'failed' ? 'alert' : 'status'">{{ failurePresentation.title }}</span>
         <AITurnProgress
           :turn-id="message.id"
           :status="progressStatus"
           :duration="progressDuration"
           :label="progressLabel"
-          :focus="progressFocus"
+          :focus="showTrailingFocus ? '' : progressFocus"
+          :quiet="showTrailingFocus"
           :status-announcement="announce ? '' : progressStatusAnnouncement"
           :announce="stoppedTurn"
           :expanded="progressExpanded"
@@ -1235,6 +1325,7 @@ onBeforeUnmount(() => {
             </AITranscriptActivity>
           </template>
         </AITurnProgress>
+        </div>
       </template>
 
       <div v-if="message.role === 'assistant' && subagentBlocks.length" class="agents-subagent-list">
@@ -1353,6 +1444,16 @@ onBeforeUnmount(() => {
         @proceed="emit('plan-proceed')"
         @exit="emit('plan-exit')"
       />
+
+      <div
+        v-if="showTrailingFocus"
+        class="agents-trailing-focus"
+        data-testid="trailing-turn-focus"
+      >
+        <span v-if="topProgressOutOfView" class="agents-trailing-focus__timer">{{ trailingTimerLabel }}</span>
+        <span v-if="topProgressOutOfView" class="agents-trailing-focus__sep" aria-hidden="true">·</span>
+        <span class="agents-trailing-focus__text k-ai-shimmer-text">{{ progressFocus }}</span>
+      </div>
 
       <template v-if="message.approval" #interrupt>
         <AgentQuestionCard

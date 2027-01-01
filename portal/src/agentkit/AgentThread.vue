@@ -36,6 +36,7 @@ import { CITATION_LINK_PREFIX, stripResourceCitations, type CitedObject, type Ci
 import type { AddonResourceRoutes } from '../addons/addonResourceRoutes'
 import { ensureAgentUIStyles } from './styles'
 import { toolCallToActivityRow, toolCallToExecutionView } from './thread/activity'
+import { formatSubagentWaitingFocus, isSyntheticSubagentWaitFocus } from './thread/subagentFocus'
 import { isWaitingOnQuestion, pendingIsQuestion, type ChatMessage, type QuestionReply, type ToolCall } from './thread/types'
 import type { AgentThreadController } from './thread/useAgentThread'
 import { enrichUserWithDirectory, isOwnMessageAuthor } from './thread/view'
@@ -274,7 +275,21 @@ function progressFocusFor(message: ChatMessage): string | undefined {
   const override = progressLifecycleFor(message).focus
   if (override !== undefined) return override || undefined
   const explicit = message.progress?.focus?.trim()
-  if (explicit) return explicit
+  const allSubs = (message.progress?.trace ?? [])
+    .filter((block): block is Extract<NonNullable<ChatMessage['progress']>['trace'][number], { kind: 'subagent' }> => block.kind === 'subagent')
+    .map(block => block.subagent)
+  const runningSubs = allSubs.filter(sub => sub.status === 'running')
+  const staleAfterFinish = runningSubs.length === 0
+    && allSubs.length > 0
+    && isSyntheticSubagentWaitFocus(explicit, allSubs)
+  if (
+    runningSubs.length > 0
+    && !message.tools.some(t => t.pending)
+    && (!explicit || message.progress?.focusBeforeSubagents || /^Waiting on\b/i.test(explicit))
+  ) {
+    return formatSubagentWaitingFocus(runningSubs) || undefined
+  }
+  if (explicit && !staleAfterFinish) return explicit
   if (props.showActivity) {
     for (let i = message.tools.length - 1; i >= 0; i--) {
       const tool = message.tools[i]

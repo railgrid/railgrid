@@ -979,6 +979,32 @@ func TestACPPlanModeAndToolMetaForwardedToSink(t *testing.T) {
 	}
 }
 
+func TestACPFocusAndClearForwardedToSink(t *testing.T) {
+	f := &fakeRunner{
+		receipt: runner.Receipt{AttemptID: "t1", AttemptEpoch: 1, Phase: runner.PhaseCompleted, SessionID: "sess-1"},
+		events: []runner.Event{
+			event(1, runner.EventProgress, "", `{"type":"railgrid.focus","focus":"Running tests"}`),
+			event(2, runner.EventProgress, "", `{"type":"railgrid.focus","focus":"","clear":true}`),
+			event(3, runner.EventProgress, "Done.", `{"type":"result","result":"Done."}`),
+			event(4, runner.EventCompleted, "", ""),
+		},
+	}
+	s := &sink{}
+	out, err := newRuntime(f).Start(context.Background(), turnOf("t1"), input("hi", nil), s)
+	if err != nil || out.Status != runtime.StatusCompleted {
+		t.Fatalf("Start = %+v, %v", out, err)
+	}
+	if len(s.events) != 2 || s.events[0].typ != FocusEvent || s.events[1].typ != FocusEvent {
+		t.Fatalf("unexpected focus events: %+v", s.events)
+	}
+	if string(s.events[0].data) != `{"focus":"Running tests"}` {
+		t.Fatalf("focus set payload = %s, want {\"focus\":\"Running tests\"}", string(s.events[0].data))
+	}
+	if string(s.events[1].data) != `{"focus":"","clear":true}` {
+		t.Fatalf("focus clear payload = %s, want {\"focus\":\"\",\"clear\":true}", string(s.events[1].data))
+	}
+}
+
 func TestACPSessionTitleInvokesCallbackWithoutExtraEventsOrProse(t *testing.T) {
 	f := &fakeRunner{
 		receipt: runner.Receipt{AttemptID: "t1", AttemptEpoch: 1, Phase: runner.PhaseCompleted, SessionID: "sess-1"},

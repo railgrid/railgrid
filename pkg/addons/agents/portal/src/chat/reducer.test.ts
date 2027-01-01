@@ -1786,6 +1786,88 @@ describe('reducer', () => {
     expect(availableCommandsOf(state).map(c => c.name)).toEqual(['compact', 'review'])
   })
 
+  it('tracks focusBeforeSubagents for pre-subagent focus, ignores child item.updated, and refreshes on completion/snapshot', () => {
+    const state = emptyChatState(S)
+    applySnapshot(state, {
+      turns: [turn('t1', 'running')],
+      items: [item('u1', 't1', 'user_message', 'completed', { seq: 1, content: 'go' })],
+      requests: [],
+      eventSeq: 1,
+    })
+
+    // Pre-subagent focus becomes stale once subagents start.
+    applyEvent(state, { sessionID: S, seq: 2, turnID: 't1', type: 'x.agents.focus', data: { focus: 'Scaffolding' }, createdAt: at(2) })
+    applyEvent(state, {
+      sessionID: S,
+      seq: 3,
+      turnID: 't1',
+      itemID: 'sa-1',
+      type: 'item.started',
+      data: { item: item('sa-1', 't1', 'subagent', 'in_progress', { seq: 2, data: { id: 'sub-1', role: 'Portal Engineer', status: 'running', steps: [] }, createdAt: at(3), updatedAt: at(3) }) },
+      createdAt: at(3),
+    })
+    applyEvent(state, {
+      sessionID: S,
+      seq: 4,
+      turnID: 't1',
+      itemID: 'sa-2',
+      type: 'item.started',
+      data: { item: item('sa-2', 't1', 'subagent', 'in_progress', { seq: 3, data: { id: 'sub-2', role: 'Store Engineer', status: 'running', steps: [] }, createdAt: at(4), updatedAt: at(4) }) },
+      createdAt: at(4),
+    })
+    let msg = project(state).find(m => m.role === 'assistant')!
+    expect(msg.progress?.focus).toBe('Scaffolding')
+    expect(msg.progress?.focusBeforeSubagents).toBe(true)
+
+    // Post-subagent explicit focus stays fresh across child item.updated ticks.
+    applyEvent(state, { sessionID: S, seq: 5, turnID: 't1', type: 'x.agents.focus', data: { focus: 'Monitoring Wave 1' }, createdAt: at(5) })
+    applyEvent(state, {
+      sessionID: S,
+      seq: 6,
+      turnID: 't1',
+      itemID: 'sa-1',
+      type: 'item.updated',
+      data: { item: item('sa-1', 't1', 'subagent', 'in_progress', { seq: 2, data: { id: 'sub-1', role: 'Portal Engineer', status: 'running', steps: [{ id: 'st-1', kind: 'tool', name: 'edit_file', status: 'in_progress' }] }, createdAt: at(3), updatedAt: at(6) }) },
+      createdAt: at(6),
+    })
+    msg = project(state).find(m => m.role === 'assistant')!
+    expect(msg.progress?.focus).toBe('Monitoring Wave 1')
+    expect(msg.progress?.focusBeforeSubagents).toBeUndefined()
+
+    // Completing one subagent refreshes staleness so the earlier explicit focus yields.
+    applyEvent(state, {
+      sessionID: S,
+      seq: 7,
+      turnID: 't1',
+      itemID: 'sa-2',
+      type: 'item.completed',
+      data: { item: item('sa-2', 't1', 'subagent', 'completed', { seq: 3, data: { id: 'sub-2', role: 'Store Engineer', status: 'completed', steps: [] }, createdAt: at(4), updatedAt: at(7) }) },
+      createdAt: at(7),
+    })
+    msg = project(state).find(m => m.role === 'assistant')!
+    expect(msg.progress?.focusBeforeSubagents).toBe(true)
+
+    // Snapshot reload without live subagentLifecycleMeta falls back to timestamps.
+    const snapState = emptyChatState(S)
+    applySnapshot(snapState, {
+      turns: [turn('t1', 'running')],
+      items: [
+        item('u1', 't1', 'user_message', 'completed', { seq: 1, content: 'go' }),
+        item('sa-1', 't1', 'subagent', 'in_progress', { seq: 2, data: { id: 'sub-1', role: 'Portal Engineer', status: 'running', steps: [] }, createdAt: at(5), updatedAt: at(5) }),
+      ],
+      events: [{ sessionID: S, seq: 0, turnID: 't1', type: 'x.agents.focus', data: { focus: 'Scaffolding' }, createdAt: at(2) }],
+      requests: [],
+      eventSeq: 10,
+    })
+    expect(project(snapState).find(m => m.role === 'assistant')?.progress?.focusBeforeSubagents).toBe(true)
+
+    // x.agents.focus with clear:true removes focus and focusBeforeSubagents.
+    applyEvent(state, { sessionID: S, seq: 8, turnID: 't1', type: 'x.agents.focus', data: { focus: '', clear: true }, createdAt: at(8) })
+    msg = project(state).find(m => m.role === 'assistant')!
+    expect(msg.progress?.focus).toBeUndefined()
+    expect(msg.progress?.focusBeforeSubagents).toBeUndefined()
+  })
+
   it('dedupes optionId in approvals and parses/clamps MCP-wrapped railgrid.plan_review results', () => {
     seq = 0
     itemSeq = 0

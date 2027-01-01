@@ -380,8 +380,8 @@ func (s *stream) progress(event runner.Event) {
 		}
 		return
 	}
-	if focus, ok := focusUpdate(event.Data); ok {
-		if focus != "" {
+	if focus, clear, ok := focusUpdate(event.Data); ok {
+		if focus != "" || clear {
 			if fo, ok := s.obs.(FocusObserver); ok {
 				fo.Focus(focus)
 			}
@@ -628,18 +628,19 @@ func sessionTitleUpdate(data json.RawMessage) (string, bool) {
 	return strings.TrimSpace(rec.Title), true
 }
 
-func focusUpdate(data json.RawMessage) (string, bool) {
+func focusUpdate(data json.RawMessage) (string, bool, bool) {
 	if len(data) == 0 {
-		return "", false
+		return "", false, false
 	}
 	var rec struct {
 		Type  string `json:"type"`
 		Focus string `json:"focus"`
+		Clear bool   `json:"clear"`
 	}
 	if json.Unmarshal(data, &rec) != nil || rec.Type != "railgrid.focus" {
-		return "", false
+		return "", false, false
 	}
-	return strings.TrimSpace(rec.Focus), true
+	return strings.TrimSpace(rec.Focus), rec.Clear, true
 }
 
 func contextUsageUpdate(data json.RawMessage) (ContextUsage, bool) {
