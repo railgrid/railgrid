@@ -109,6 +109,9 @@ func project(items []assistant.Item) []runtime.Message {
 			out = append(out, runtime.Message{Role: runtime.RoleAssistant, Content: it.Content, ToolCalls: toolCalls})
 			for _, call := range d.ToolCalls {
 				content := unfinished
+				if isToolNamed(call.Name, tools.AskUserName) {
+					content = supersededQuestionToolResult
+				}
 				if result, ok := results[it.TurnID+"/"+call.ID]; ok && result.Status != assistant.ItemInProgress {
 					content = result.Content
 					if isToolNamed(call.Name, tools.ReadUIName) {

@@ -59,6 +59,9 @@ type fakeRunner struct {
 
 	startErr   error
 	inspectErr error
+	cancelErr  error
+	onStart    func(runner.StartRequest) (runner.Receipt, []runner.Event)
+	onCancel   func(context.Context, runner.CancelRequest) (runner.Receipt, error)
 	// eventsErrorAfter fails a stream after the event with that cursor.
 	eventsErrorAfter uint64
 	inspects         int
@@ -70,6 +73,11 @@ func (f *fakeRunner) Start(_ context.Context, req runner.StartRequest) (runner.R
 	f.starts = append(f.starts, req)
 	if f.startErr != nil {
 		return runner.Receipt{}, f.startErr
+	}
+	if f.onStart != nil {
+		r, evs := f.onStart(req)
+		f.receipt = r
+		f.events = evs
 	}
 	return f.current(), nil
 }
@@ -86,10 +94,20 @@ func (f *fakeRunner) Resume(_ context.Context, req runner.ResumeRequest) (runner
 	return f.current(), nil
 }
 
-func (f *fakeRunner) Cancel(_ context.Context, req runner.CancelRequest) (runner.Receipt, error) {
+func (f *fakeRunner) Cancel(ctx context.Context, req runner.CancelRequest) (runner.Receipt, error) {
+	f.mu.Lock()
+	f.cancels = append(f.cancels, req)
+	hook := f.onCancel
+	cancelErr := f.cancelErr
+	f.mu.Unlock()
+	if hook != nil {
+		return hook(ctx, req)
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.cancels = append(f.cancels, req)
+	if cancelErr != nil {
+		return runner.Receipt{}, cancelErr
+	}
 	f.receipt.Phase, f.phases = runner.PhaseCancelled, nil
 	return f.current(), nil
 }

@@ -2516,3 +2516,323 @@ func TestRunnerInputTurnSystemAndCacheKey(t *testing.T) {
 		t.Fatalf("expected empty CacheKey for empty session ID, got %q", inEmpty.CacheKey)
 	}
 }
+
+func TestStartTurnSupersedesWaitingQuestion(t *testing.T) {
+	h := newHarness(t, DefaultPolicy(assistant.VisibilityPrivate))
+	var secondReq llm.Request
+	h.script.add(
+		call("ask-1", tools.AskUserName, `{"question":"Which storage bucket?"}`),
+		func(_ context.Context, req llm.Request, _ func(llm.Delta)) (llm.Response, error) {
+			secondReq = req
+			return llm.Response{Content: "got it"}, nil
+		},
+	)
+	s := h.session(h.a, alice)
+	t1 := h.wait(h.start(h.a, s, "set up exports", "req-1"), assistant.TurnWaiting)
+
+	// StartTurn supersedes the waiting question and starts turn 2 cleanly.
+	t2, err := h.a.StartTurn(h.ctx(), h.scope, alice, s.ID, TurnRequest{Content: "Use S3 with 90-day retention", ClientRequestID: "req-2"})
+	if err != nil {
+		t.Fatalf("StartTurn over waiting question: %v", err)
+	}
+	done2 := h.wait(t2, assistant.TurnCompleted)
+	if answer(done2) != "got it" {
+		t.Fatalf("turn 2 answer = %q, want 'got it'", answer(done2))
+	}
+
+	// Turn 1 finished cleanly as TurnCompleted with superseded result.
+	got1, err := h.store.GetTurn(h.ctx(), h.scope.Cluster, t1.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got1.Status != assistant.TurnCompleted || !strings.Contains(string(got1.Result), `"superseded":true`) {
+		t.Fatalf("turn 1 = %+v, want completed with superseded:true", got1)
+	}
+
+	// Pending request was canceled with superseded:true.
+	pending, err := h.a.Requests(h.ctx(), h.scope, alice, s.ID, assistant.RequestPending)
+	if err != nil || len(pending) != 0 {
+		t.Fatalf("expected 0 pending requests, got %+v (err=%v)", pending, err)
+	}
+	canceled, err := h.a.Requests(h.ctx(), h.scope, alice, s.ID, assistant.RequestCanceled)
+	if err != nil || len(canceled) != 1 || !strings.Contains(string(canceled[0].Response), `"superseded":true`) {
+		t.Fatalf("canceled requests = %+v (err=%v), want 1 with superseded:true", canceled, err)
+	}
+
+	// Transcript sent to turn 2 pairs assistant[tool_use: ask_user] -> tool[superseded] -> user[turn 2].
+	n := len(secondReq.Messages)
+	if n < 3 {
+		t.Fatalf("turn 2 messages = %+v, want at least 3", secondReq.Messages)
+	}
+	if secondReq.Messages[n-3].Role != runtime.RoleAssistant || len(secondReq.Messages[n-3].ToolCalls) != 1 || secondReq.Messages[n-3].ToolCalls[0].ID != "ask-1" {
+		t.Fatalf("expected ask_user tool call before tool result, got %+v", secondReq.Messages[n-3:])
+	}
+	if secondReq.Messages[n-2].Role != runtime.RoleTool || secondReq.Messages[n-2].ToolCallID != "ask-1" || secondReq.Messages[n-2].Content != supersededQuestionToolResult {
+		t.Fatalf("expected superseded tool result, got %+v", secondReq.Messages[n-2])
+	}
+	if secondReq.Messages[n-1].Role != runtime.RoleUser || secondReq.Messages[n-1].Content != "Use S3 with 90-day retention" {
+		t.Fatalf("expected turn 2 user message last, got %+v", secondReq.Messages[n-1])
+	}
+}
+
+func TestStartTurnDoesNotSupersedeApproval(t *testing.T) {
+	h := newHarness(t, DefaultPolicy(assistant.VisibilityPrivate))
+	h.script.add(call("d1", "deploy", `{}`), say("deployed"))
+	s := h.session(h.a, alice)
+	h.wait(h.start(h.a, s, "deploy it", "req-1"), assistant.TurnWaiting)
+
+	if _, err := h.a.StartTurn(h.ctx(), h.scope, alice, s.ID, TurnRequest{Content: "also check logs", ClientRequestID: "req-2"}); !errors.Is(err, store.ErrTurnActive) {
+		t.Fatalf("StartTurn over approval = %v, want ErrTurnActive", err)
+	}
+	// Steer during approval still works.
+	if _, err := h.a.Steer(h.ctx(), h.scope, alice, s.ID, SteerRequest{Content: "be careful"}); err != nil {
+		t.Fatalf("Steer during approval: %v", err)
+	}
+}
+
+func TestStartTurnDoesNotSupersedeTriggeredTurn(t *testing.T) {
+	h := newHarness(t, DefaultPolicy(assistant.VisibilityPrivate))
+	h.script.add(call("ask-1", tools.AskUserName, `{"question":"Which cluster?"}`), say("ok"))
+	s := h.session(h.a, alice)
+	t1, err := h.a.StartTurn(h.ctx(), h.scope, alice, s.ID, TurnRequest{Content: "deploy", Trigger: "channel", ClientRequestID: "req-1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.wait(t1, assistant.TurnWaiting)
+	if _, err := h.a.StartTurn(h.ctx(), h.scope, alice, s.ID, TurnRequest{Content: "staging", ClientRequestID: "req-2"}); !errors.Is(err, store.ErrTurnActive) {
+		t.Fatalf("interactive StartTurn over triggered waiting question = %v, want ErrTurnActive", err)
+	}
+
+	// Triggered StartTurn also must not supersede an interactive waiting question.
+	h2 := newHarness(t, DefaultPolicy(assistant.VisibilityPrivate))
+	h2.script.add(call("ask-2", tools.AskUserName, `{"question":"Which env?"}`), say("ok"))
+	s2 := h2.session(h2.a, alice)
+	h2.wait(h2.start(h2.a, s2, "check env", "req-a"), assistant.TurnWaiting)
+	if _, err := h2.a.StartTurn(h2.ctx(), h2.scope, alice, s2.ID, TurnRequest{Content: "event", Trigger: "event", ClientRequestID: "req-b"}); !errors.Is(err, store.ErrTurnActive) {
+		t.Fatalf("triggered StartTurn over interactive waiting question = %v, want ErrTurnActive", err)
+	}
+}
+
+func TestSteerRejectedWhileWaitingOnQuestion(t *testing.T) {
+	h := newHarness(t, DefaultPolicy(assistant.VisibilityPrivate))
+	h.script.add(call("ask-1", tools.AskUserName, `{"question":"Which env?"}`), say("ok"))
+	s := h.session(h.a, alice)
+	h.wait(h.start(h.a, s, "deploy", "req-1"), assistant.TurnWaiting)
+
+	if _, err := h.a.Steer(h.ctx(), h.scope, alice, s.ID, SteerRequest{Content: "staging"}); !errors.Is(err, ErrTurnWaitingInput) {
+		t.Fatalf("Steer while waiting on question = %v, want ErrTurnWaitingInput", err)
+	}
+}
+
+func TestStartTurnSupersedeIdempotentRetry(t *testing.T) {
+	h := newHarness(t, DefaultPolicy(assistant.VisibilityPrivate))
+	h.script.add(call("ask-1", tools.AskUserName, `{"question":"Which env?"}`), say("done"))
+	s := h.session(h.a, alice)
+	h.wait(h.start(h.a, s, "deploy", "req-1"), assistant.TurnWaiting)
+
+	t2a, err := h.a.StartTurn(h.ctx(), h.scope, alice, s.ID, TurnRequest{Content: "staging", ClientRequestID: "req-2"})
+	if err != nil {
+		t.Fatalf("first StartTurn: %v", err)
+	}
+	t2b, err := h.a.StartTurn(h.ctx(), h.scope, alice, s.ID, TurnRequest{Content: "staging", ClientRequestID: "req-2"})
+	if err != nil {
+		t.Fatalf("retry StartTurn: %v", err)
+	}
+	if t2a.ID != t2b.ID {
+		t.Fatalf("retry created different turn: %s vs %s", t2a.ID, t2b.ID)
+	}
+	h.wait(t2a, assistant.TurnCompleted)
+}
+
+func TestStartTurnAndRespondRaceOnWaitingQuestion(t *testing.T) {
+	h := newHarness(t, DefaultPolicy(assistant.VisibilityPrivate))
+	release := make(chan struct{})
+	var closeRelease sync.Once
+	unlock := func() { closeRelease.Do(func() { close(release) }) }
+	defer unlock()
+	h.script.add(call("ask-1", tools.AskUserName, `{"question":"Which env?"}`), block(release, say("done")))
+	s := h.session(h.a, alice)
+	t1 := h.wait(h.start(h.a, s, "deploy", "req-1"), assistant.TurnWaiting)
+	pending, err := h.a.Requests(h.ctx(), h.scope, alice, s.ID, assistant.RequestPending)
+	if err != nil || len(pending) != 1 {
+		t.Fatalf("pending = %+v (err=%v)", pending, err)
+	}
+
+	var wg sync.WaitGroup
+	var startErr, respondErr error
+	var t2 assistant.Turn
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		t2, startErr = h.a.StartTurn(h.ctx(), h.scope, alice, s.ID, TurnRequest{Content: "use prod", ClientRequestID: "req-2"})
+	}()
+	go func() {
+		defer wg.Done()
+		_, respondErr = h.a.Respond(h.ctx(), h.scope, alice, s.ID, pending[0].ID, Response{Answer: "staging"})
+	}()
+	wg.Wait()
+
+	if startErr == nil && respondErr == nil {
+		t.Fatal("expected either StartTurn or Respond to lose the race")
+	}
+	if startErr != nil && respondErr != nil {
+		t.Fatalf("expected either StartTurn or Respond to win the race: startErr=%v respondErr=%v", startErr, respondErr)
+	}
+	if startErr != nil && !errors.Is(startErr, store.ErrTurnActive) {
+		t.Fatalf("unexpected StartTurn error: %v", startErr)
+	}
+	if respondErr != nil && !errors.Is(respondErr, store.ErrAlreadyResolved) {
+		t.Fatalf("unexpected Respond error: %v", respondErr)
+	}
+	unlock()
+	if startErr == nil {
+		h.wait(t2, assistant.TurnCompleted)
+	} else {
+		h.wait(t1, assistant.TurnCompleted)
+	}
+}
+
+func TestStartTurnSupersedeSettlesOpenSubagents(t *testing.T) {
+	h := newHarness(t, DefaultPolicy(assistant.VisibilityPrivate))
+	h.script.add(call("ask-1", tools.AskUserName, `{"question":"Which env?"}`), say("done"))
+	s := h.session(h.a, alice)
+	t1 := h.wait(h.start(h.a, s, "deploy", "req-1"), assistant.TurnWaiting)
+
+	subID := "sub-" + t1.ID + "-1"
+	subData := mustJSON(runtime.Subagent{
+		ID:     subID,
+		Role:   "Explorer",
+		Status: "running",
+		Steps: []runtime.SubagentStep{
+			{ID: "step-1", Kind: "tool", Name: "read_file", Status: "in_progress"},
+		},
+	})
+	if _, err := h.store.AppendItem(h.ctx(), assistant.Item{
+		Cluster:   h.scope.Cluster,
+		SessionID: s.ID,
+		ID:        subID,
+		TurnID:    t1.ID,
+		Type:      assistant.ItemSubagent,
+		Status:    assistant.ItemInProgress,
+		Data:      subData,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	t2 := h.start(h.a, s, "use prod", "req-2")
+	h.wait(t2, assistant.TurnCompleted)
+
+	subItem, err := h.store.GetItem(h.ctx(), h.scope.Cluster, s.ID, subID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if subItem.Status != assistant.ItemCompleted {
+		t.Fatalf("subagent item status = %s, want completed", subItem.Status)
+	}
+	var sub runtime.Subagent
+	if err := json.Unmarshal(subItem.Data, &sub); err != nil {
+		t.Fatal(err)
+	}
+	if sub.Status != "completed" || !sub.Inferred {
+		t.Fatalf("subagent = %+v, want status=completed inferred=true", sub)
+	}
+	if len(sub.Steps) != 1 || sub.Steps[0].Status != "completed" {
+		t.Fatalf("subagent steps = %+v, want step completed", sub.Steps)
+	}
+
+	events, err := h.store.ListEvents(h.ctx(), h.scope.Cluster, s.ID, 0, 200)
+	if err != nil {
+		t.Fatal(err)
+	}
+	subCompletedIdx, turnCompletedIdx := -1, -1
+	for i, ev := range events {
+		if ev.Type == assistant.EventItemCompleted && ev.ItemID == subID {
+			subCompletedIdx = i
+		}
+		if ev.Type == assistant.EventTurnCompleted && ev.TurnID == t1.ID {
+			turnCompletedIdx = i
+		}
+	}
+	if subCompletedIdx == -1 || turnCompletedIdx == -1 || subCompletedIdx > turnCompletedIdx {
+		t.Fatalf("expected subagent EventItemCompleted (%d) before t1 EventTurnCompleted (%d)", subCompletedIdx, turnCompletedIdx)
+	}
+}
+
+func TestRespondFallsThroughOnStaleNonSupersedeLease(t *testing.T) {
+	h := newHarness(t, DefaultPolicy(assistant.VisibilityPrivate))
+	h.script.add(call("ask-1", tools.AskUserName, `{"question":"Which env?"}`), say("done"))
+	s := h.session(h.a, alice)
+	t1 := h.wait(h.start(h.a, s, "deploy", "req-1"), assistant.TurnWaiting)
+	pending, err := h.a.Requests(h.ctx(), h.scope, alice, s.ID, assistant.RequestPending)
+	if err != nil || len(pending) != 1 {
+		t.Fatalf("pending = %+v (err=%v)", pending, err)
+	}
+
+	// Wait for the parking worker to release its lease before simulating a
+	// crashed worker holding a stale non-supersede lease.
+	waitFor(t, func() bool {
+		got, gerr := h.store.GetTurn(h.ctx(), h.scope.Cluster, t1.ID)
+		return gerr == nil && got.Status == assistant.TurnWaiting && got.LeaseOwner == ""
+	})
+	if _, err := h.store.AcquireLease(h.ctx(), h.scope.Cluster, t1.ID, "dead-worker", 30*time.Second); err != nil {
+		t.Fatalf("AcquireLease: %v", err)
+	}
+	h.a.respondStaleLeaseWait = 50 * time.Millisecond
+
+	ctx, cancel := context.WithTimeout(h.ctx(), 2*time.Second)
+	defer cancel()
+	start := time.Now()
+	resolved, err := h.a.Respond(ctx, h.scope, alice, s.ID, pending[0].ID, Response{Answer: "staging"})
+	if err != nil {
+		t.Fatalf("Respond failed on stale non-supersede lease: %v", err)
+	}
+	if resolved.State != assistant.RequestResolved {
+		t.Fatalf("resolved state = %s, want resolved", resolved.State)
+	}
+	if elapsed := time.Since(start); elapsed >= time.Second {
+		t.Fatalf("Respond waited too long on stale non-supersede lease: %v", elapsed)
+	}
+}
+
+func TestStartTurnSupersedeWaitsForParkingLease(t *testing.T) {
+	h := newHarness(t, DefaultPolicy(assistant.VisibilityPrivate))
+	h.script.add(call("ask-1", tools.AskUserName, `{"question":"Which env?"}`), say("done"))
+	s := h.session(h.a, alice)
+	t1 := h.wait(h.start(h.a, s, "deploy", "req-1"), assistant.TurnWaiting)
+
+	// Wait for the original worker to release its parking lease first.
+	waitFor(t, func() bool {
+		got, gerr := h.store.GetTurn(h.ctx(), h.scope.Cluster, t1.ID)
+		return gerr == nil && got.Status == assistant.TurnWaiting && got.LeaseOwner == ""
+	})
+
+	// While a :respond: lease is held, StartTurn fails fast instead of waiting.
+	if _, err := h.store.AcquireLease(h.ctx(), h.scope.Cluster, t1.ID, "b:respond:12345678", 30*time.Second); err != nil {
+		t.Fatalf("AcquireLease respond: %v", err)
+	}
+	h.a.respondStaleLeaseWait = 500 * time.Millisecond
+	start := time.Now()
+	if _, err := h.a.StartTurn(h.ctx(), h.scope, alice, s.ID, TurnRequest{Content: "prod", ClientRequestID: "req-fast-fail"}); !errors.Is(err, store.ErrTurnActive) {
+		t.Fatalf("StartTurn while respond holds lease = %v, want ErrTurnActive", err)
+	}
+	if elapsed := time.Since(start); elapsed >= 250*time.Millisecond {
+		t.Fatalf("StartTurn waited behind respond lease: %v", elapsed)
+	}
+	if _, err := h.store.ReleaseLease(h.ctx(), h.scope.Cluster, t1.ID, "b:respond:12345678"); err != nil {
+		t.Fatalf("ReleaseLease respond: %v", err)
+	}
+
+	// Re-acquire a parking worker lease and release it shortly after StartTurn begins.
+	if _, err := h.store.AcquireLease(h.ctx(), h.scope.Cluster, t1.ID, "parking-worker", 30*time.Second); err != nil {
+		t.Fatalf("AcquireLease parking: %v", err)
+	}
+	go func() {
+		time.Sleep(30 * time.Millisecond)
+		_, _ = h.store.ReleaseLease(context.Background(), h.scope.Cluster, t1.ID, "parking-worker")
+	}()
+	t2, err := h.a.StartTurn(h.ctx(), h.scope, alice, s.ID, TurnRequest{Content: "prod", ClientRequestID: "req-2"})
+	if err != nil {
+		t.Fatalf("StartTurn after parking lease release: %v", err)
+	}
+	h.wait(t2, assistant.TurnCompleted)
+}

@@ -231,6 +231,7 @@ function createSelectionHarness(overrides: {
       'agentReady',
       'sending',
       'steerUnsupported',
+      'effectiveSteerUnsupported',
       'composer',
       'contentParts',
       'draft',
@@ -246,6 +247,7 @@ function createSelectionHarness(overrides: {
     sessionInputReady,
     agentReady,
     sending,
+    steerUnsupported,
     steerUnsupported,
     composer,
     contentParts,
@@ -504,7 +506,11 @@ describe('AgentChat quote selection and side-question behavior', () => {
     const runSteer = async (opts: {
       steerUnsupported?: boolean
       steerImpl?: () => Promise<unknown>
-      turnStatusImpl?: () => Promise<{ turn: { id: string; status: string } }>
+      turnStatusImpl?: () => Promise<{ turn: { id: string; status: string; trigger?: string }; requests?: unknown[] }>
+    waitingOnInteractiveQuestion?: { value: boolean }
+    waitingOnRunQuestion?: { value: boolean }
+    pendingRequests?: () => Array<{ id: string; kind: string; turnID: string }>
+    resolveApproval?: ReturnType<typeof vi.fn>
       draftAttachments?: unknown[]
       attachmentsPending?: boolean
       pendingAnnotations?: { drafts: unknown[] }
@@ -547,6 +553,12 @@ describe('AgentChat quote selection and side-question behavior', () => {
         `${steerSource}\nreturn steer`,
         [
           'steerUnsupported',
+          'effectiveSteerUnsupported',
+          'waitingOnInteractiveQuestion',
+          'waitingOnRunQuestion',
+          'pendingRequests',
+          'applyRequests',
+          'resolveApproval',
           'captureAuthority',
           'authorityIsCurrent',
           'sessionID',
@@ -576,6 +588,12 @@ describe('AgentChat quote selection and side-question behavior', () => {
           'typingController',
         ],
         steerUnsupported,
+        steerUnsupported,
+        opts.waitingOnInteractiveQuestion ?? { value: false },
+        opts.waitingOnRunQuestion ?? { value: false },
+        opts.pendingRequests ?? (() => []),
+        vi.fn(),
+        opts.resolveApproval ?? vi.fn(async () => {}),
         () => ({ api: { steer: apiSteer, turnStatus: apiTurnStatus } }),
         () => true,
         sessionID,
@@ -677,10 +695,40 @@ describe('AgentChat quote selection and side-question behavior', () => {
     expect(stillActive.draft.value).toBe('follow up')
     expect(stillActive.toast).toHaveBeenCalledWith('info', 'That turn already finished. Send again to continue.')
     expect(stillActive.sending.value).toBe(false)
+
+    // Race: steer hits 409 turn_waiting_input on an interactive question -> reconciles & falls back to submitMessage.
+    const waitingInteractive = { value: false }
+    const raceInteractive = await runSteer({
+      steerImpl: () => Promise.reject(new ApiError(409, 'the turn is waiting for user input', 'turn_waiting_input')),
+      turnStatusImpl: () => {
+        waitingInteractive.value = true
+        return Promise.resolve({ turn: { id: 'turn-1', status: 'waiting' }, requests: [{ id: 'req-1', kind: 'input', turnID: 'turn-1' }] })
+      },
+      waitingOnInteractiveQuestion: waitingInteractive,
+    })
+    expect(raceInteractive.submitMessage).toHaveBeenCalledWith()
+    expect(raceInteractive.toast).not.toHaveBeenCalled()
+
+    // Race: steer hits 409 turn_waiting_input on a Run-backed question -> reconciles & falls back to resolveApproval.
+    const waitingRun = { value: false }
+    const resolveApproval = vi.fn(async () => {})
+    const raceRun = await runSteer({
+      steerImpl: () => Promise.reject(new ApiError(409, 'the turn is waiting for user input', 'turn_waiting_input')),
+      turnStatusImpl: () => {
+        waitingRun.value = true
+        return Promise.resolve({ turn: { id: 'turn-1', status: 'waiting', trigger: 'channel' }, requests: [{ id: 'req-run', kind: 'input', turnID: 'turn-1' }] })
+      },
+      waitingOnRunQuestion: waitingRun,
+      pendingRequests: () => [{ id: 'req-run', kind: 'input', turnID: 'turn-1' }],
+      resolveApproval,
+    })
+    expect(resolveApproval).toHaveBeenCalledWith('req-run', 'answer', 'follow up')
+    expect(raceRun.submitMessage).not.toHaveBeenCalled()
+    expect(raceRun.toast).not.toHaveBeenCalled()
   })
 
   it('wires AITextSelectionMenu sending gate and centers Side Question empty-state layout', () => {
-    expect(agentChatSource).toContain(':can-quote="sessionInputReady && agentReady && !sending && !steerUnsupported"')
+    expect(agentChatSource).toContain(':can-quote="sessionInputReady && agentReady && !sending && !effectiveSteerUnsupported"')
     expect(agentChatSource).toContain(':can-side-question="Boolean(allowBtw && !sideQuestion && sessionID)"')
 
     const baseIdx = styleSource.indexOf('railgrid-addon-agents .agents-chat-welcome {')

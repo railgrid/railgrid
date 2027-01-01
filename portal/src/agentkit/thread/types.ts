@@ -118,7 +118,7 @@ export interface Request {
   prompt?: string
   payload?: unknown
   state: 'pending' | 'resolved' | 'canceled'
-  response?: { approved?: boolean; answer?: string; note?: string } | null
+  response?: { approved?: boolean; answer?: string; note?: string; superseded?: boolean } | null
   resolvedBy?: string
   createdAt: string
   resolvedAt?: string
@@ -399,6 +399,7 @@ export interface ChatMessage {
   actorID?: string
   questionPrompt?: string
   questions?: AgentQuestion[]
+  supersededQuestions?: readonly string[]
   addonEvent?: AddonEventMeta
   id: string
   role: 'user' | 'assistant'

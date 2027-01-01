@@ -52,9 +52,17 @@ var (
 	// ErrNoActiveTurn is a steer, interrupt or answer for a session with no
 	// turn to take it.
 	ErrNoActiveTurn = errors.New("no active turn")
+	// ErrTurnWaitingInput is a steer attempted while the active turn is parked
+	// waiting on a user question (RequestInput).
+	ErrTurnWaitingInput = errors.New("turn is waiting for user input")
+	// ErrCancelParked is returned when a parked remote turn (e.g. a coding
+	// harness waiting on input) cannot be canceled before superseding it.
+	ErrCancelParked = errors.New("could not cancel the open question on the edge runner")
 	// ErrInvalid is a request the engine refuses before touching anything.
 	ErrInvalid = errors.New("invalid request")
 )
+
+const supersededQuestionToolResult = "[The user did not submit the question form and instead sent the next message in chat.]"
 
 // Config configures an Engine.
 type Config struct {
@@ -187,6 +195,11 @@ type Engine struct {
 	mu      sync.Mutex
 	running map[string]*runner
 	wg      sync.WaitGroup
+
+	// respondStaleLeaseWait bounds how long Respond and
+	// trySupersedeWaitingQuestion wait on a non-supersede/non-respond parking
+	// lease before falling through or returning ErrTurnActive (default 2s).
+	respondStaleLeaseWait time.Duration
 }
 
 // errShutdown cancels the turns of an Engine that is closing. Their leases
@@ -212,7 +225,7 @@ func New(cfg Config) (*Engine, error) {
 		cfg.CoalesceBytes = 2 << 10
 	}
 	base, stop := context.WithCancelCause(context.Background())
-	return &Engine{cfg: cfg, base: base, stop: stop, running: map[string]*runner{}}, nil
+	return &Engine{cfg: cfg, base: base, stop: stop, running: map[string]*runner{}, respondStaleLeaseWait: 2 * time.Second}, nil
 }
 
 // Close stops this Engine's turns without finishing them, for another
@@ -951,11 +964,23 @@ func (e *Engine) startTurn(ctx context.Context, scope assistant.Scope, viewer as
 	if err != nil {
 		return assistant.Turn{}, nil, err
 	}
-	turn, created, err := e.cfg.Store.CreateTurn(ctx, assistant.Turn{
-		Cluster: scope.Cluster, SessionID: sessionID, Actor: actor, Trigger: req.Trigger,
-		ClientRequestID: req.ClientRequestID, Mode: req.Mode,
-		Status: assistant.TurnQueued, Checkpoint: ck,
-	})
+	createTurn := func() (assistant.Turn, bool, error) {
+		return e.cfg.Store.CreateTurn(ctx, assistant.Turn{
+			Cluster: scope.Cluster, SessionID: sessionID, Actor: actor, Trigger: req.Trigger,
+			ClientRequestID: req.ClientRequestID, Mode: req.Mode,
+			Status: assistant.TurnQueued, Checkpoint: ck,
+		})
+	}
+	turn, created, err := createTurn()
+	if errors.Is(err, store.ErrTurnActive) && req.Trigger == "" {
+		superseded, serr := e.trySupersedeWaitingQuestion(ctx, session, actor)
+		if serr != nil {
+			return assistant.Turn{}, nil, serr
+		}
+		if superseded {
+			turn, created, err = createTurn()
+		}
+	}
 	if err != nil || !created {
 		if err != nil {
 			return assistant.Turn{}, nil, err
@@ -997,12 +1022,191 @@ func (e *Engine) startTurn(ctx context.Context, scope assistant.Scope, viewer as
 	return view(turn), &item, nil
 }
 
+// pendingWaitingRequest returns the pending Request referenced by a waiting
+// turn's checkpoint, or nil when none matches.
+func (e *Engine) pendingWaitingRequest(ctx context.Context, scope assistant.Scope, turn assistant.Turn) *assistant.Request {
+	if turn.Status != assistant.TurnWaiting {
+		return nil
+	}
+	ck, err := readCheckpoint(turn.Checkpoint)
+	if err != nil || ck.RequestID == "" {
+		return nil
+	}
+	req, err := e.cfg.Store.GetRequest(ctx, scope, ck.RequestID)
+	if err != nil || req.State != assistant.RequestPending || req.TurnID != turn.ID {
+		return nil
+	}
+	return &req
+}
+
+// trySupersedeWaitingQuestion cancels a parked interactive RequestInput turn
+// and finishes it cleanly so a new interactive StartTurn can take over the
+// session slot. Returns (false, nil) when the active turn is not eligible or
+// lost a race to Respond/Interrupt; returns an error only when remote
+// cancellation or storage fails (fail-closed, leaving TurnWaiting intact).
+func (e *Engine) trySupersedeWaitingQuestion(ctx context.Context, session assistant.Session, actor string) (bool, error) {
+	scope := session.Scope
+	leaseOwner := e.cfg.Worker + ":supersede:" + rand.Text()[:8]
+	waitDur := e.respondStaleLeaseWait
+	if waitDur <= 0 {
+		waitDur = 2 * time.Second
+	}
+	parkDeadline := time.Now().Add(waitDur)
+	var leased assistant.Turn
+	for {
+		active, err := e.cfg.Store.ActiveTurn(ctx, scope.Cluster, session.ID)
+		if errors.Is(err, store.ErrNotFound) {
+			return true, nil
+		}
+		if err != nil {
+			return false, err
+		}
+		if active.Status != assistant.TurnWaiting || active.Trigger != "" || active.CancelRequested {
+			return false, nil
+		}
+		req := e.pendingWaitingRequest(ctx, scope, active)
+		if req == nil || req.Kind != assistant.RequestInput {
+			return false, nil
+		}
+		if e.runnerOf(scope.Cluster, active.ID) == nil {
+			l, lerr := e.cfg.Store.AcquireLease(ctx, scope.Cluster, active.ID, leaseOwner, e.cfg.LeaseTTL)
+			if lerr == nil {
+				leased = l
+				break
+			}
+			if errors.Is(lerr, store.ErrTurnNotActive) {
+				continue
+			}
+			if !errors.Is(lerr, store.ErrLeaseHeld) {
+				return false, lerr
+			}
+			if cur, gerr := e.cfg.Store.GetTurn(ctx, scope.Cluster, active.ID); gerr == nil {
+				if strings.Contains(cur.LeaseOwner, ":respond:") || strings.Contains(cur.LeaseOwner, ":supersede:") {
+					return false, nil
+				}
+			}
+		}
+		if time.Now().After(parkDeadline) {
+			return false, nil
+		}
+		select {
+		case <-ctx.Done():
+			return false, ctx.Err()
+		case <-time.After(10 * time.Millisecond):
+		}
+	}
+	releaseLease := func() {
+		_, _ = e.cfg.Store.ReleaseLease(context.WithoutCancel(ctx), leased.Cluster, leased.ID, leaseOwner)
+	}
+	if leased.Status != assistant.TurnWaiting || leased.Trigger != "" || leased.CancelRequested {
+		releaseLease()
+		return false, nil
+	}
+	req := e.pendingWaitingRequest(ctx, scope, leased)
+	if req == nil || req.Kind != assistant.RequestInput {
+		releaseLease()
+		return false, nil
+	}
+	ck, err := readCheckpoint(leased.Checkpoint)
+	if err != nil {
+		releaseLease()
+		return false, err
+	}
+
+	r := e.newRunner(session, leased)
+	defer r.close()
+
+	if e.needsRemoteCancel(session, leased) {
+		name := ck.Runtime
+		if name == "" {
+			name = session.Runtime
+		}
+		pc, ok := e.cfg.Runtimes[name].(runtime.ParkedCanceler)
+		if !ok {
+			releaseLease()
+			return false, nil
+		}
+		opening, err := r.findInput(ctx)
+		if err != nil {
+			releaseLease()
+			return false, err
+		}
+		plan, err := e.cfg.Hooks.PrepareTurn(ctx, TurnContext{
+			Session: session, Turn: view(leased), Input: opening, Resuming: true, HasCheckpoint: len(ck.State) > 0,
+		})
+		if err != nil {
+			releaseLease()
+			return false, fmt.Errorf("preparing parked cancel: %w", err)
+		}
+		in, closeSources, err := r.inputWithOptions(ctx, plan, true)
+		defer closeSources()
+		if err != nil {
+			releaseLease()
+			return false, err
+		}
+		if err := pc.CancelParked(ctx, r.rtTurn, ck.State, in); err != nil {
+			releaseLease()
+			return false, fmt.Errorf("%w: %w", ErrCancelParked, err)
+		}
+	}
+
+	commitCtx := context.WithoutCancel(ctx)
+	supersededData := mustJSON(map[string]any{"superseded": true})
+	resolved, err := e.cfg.Store.ResolveRequest(commitCtx, scope, req.ID, store.Resolution{
+		State: assistant.RequestCanceled, Response: supersededData, ResolvedBy: actor,
+	})
+	if errors.Is(err, store.ErrAlreadyResolved) {
+		releaseLease()
+		return false, nil
+	}
+	if err != nil {
+		releaseLease()
+		return false, err
+	}
+	_ = e.settleRequest(commitCtx, resolved)
+
+	if resolved.CallID != "" {
+		if toolItem, gerr := e.cfg.Store.GetItem(commitCtx, scope.Cluster, session.ID, toolItemID(leased.ID, resolved.CallID)); gerr == nil && toolItem.Status == assistant.ItemInProgress {
+			if updated, uerr := e.cfg.Store.UpdateItem(commitCtx, assistant.Item{
+				Cluster: scope.Cluster, SessionID: session.ID, ID: toolItem.ID,
+				TurnID: toolItem.TurnID, Type: toolItem.Type, Role: toolItem.Role, Phase: toolItem.Phase,
+				Status: assistant.ItemCompleted, Content: supersededQuestionToolResult, Data: toolItem.Data,
+			}); uerr == nil {
+				_ = e.event(commitCtx, scope.Cluster, session.ID, leased.ID, updated.ID, assistant.EventItemCompleted, map[string]any{"item": updated})
+			}
+		}
+	}
+
+	r.settleOpenSubagents(commitCtx, assistant.TurnCompleted)
+	if err := r.update(commitCtx, func(t *assistant.Turn) {
+		t.Status = assistant.TurnCompleted
+		t.FinishedAt = time.Now()
+		t.RunningSince = time.Time{}
+		t.Result = supersededData
+	}); err != nil {
+		releaseLease()
+		return false, err
+	}
+	turn := view(r.current())
+	_ = e.event(commitCtx, scope.Cluster, session.ID, turn.ID, "", assistant.EventUsage, map[string]any{"usage": turn.Usage})
+	_ = e.event(commitCtx, scope.Cluster, session.ID, turn.ID, "", assistant.EventTurnCompleted, map[string]any{"turn": turn})
+	recordTurnMetric(r.runtimeName(), turn.Status, turnDuration(turn))
+	if hook := e.cfg.Hooks.OnTurnEnd; hook != nil {
+		hook(commitCtx, session, turn)
+	}
+	return true, nil
+}
+
 // SteerRequest is a user message sent into a running turn.
 type SteerRequest struct {
 	// TurnID, when set, must be the active turn.
 	TurnID          string
 	Content         string
 	ClientRequestID string
+	// AllowWaitingInput lets programmatic callers (such as a parent agent
+	// steering a delegated subagent) queue a steer item while the turn is
+	// parked on a RequestInput instead of rejecting with ErrTurnWaitingInput.
+	AllowWaitingInput bool
 }
 
 // Steer queues a message for the active turn, which takes it before its
@@ -1020,6 +1224,11 @@ func (e *Engine) Steer(ctx context.Context, scope assistant.Scope, viewer assist
 	}
 	if err != nil {
 		return assistant.Item{}, err
+	}
+	if !req.AllowWaitingInput && active.Status == assistant.TurnWaiting {
+		if req := e.pendingWaitingRequest(ctx, scope, active); req != nil && req.Kind == assistant.RequestInput {
+			return assistant.Item{}, ErrTurnWaitingInput
+		}
 	}
 	id := "s-" + active.ID + "-" + rand.Text()[:10]
 	if req.ClientRequestID != "" {
@@ -1185,6 +1394,54 @@ func (e *Engine) Respond(ctx context.Context, scope assistant.Scope, viewer assi
 	if resolvedBy == "" {
 		resolvedBy = "system"
 	}
+	var heldLease, leaseTimedOut bool
+	leaseOwner := e.cfg.Worker + ":respond:" + rand.Text()[:8]
+	releaseLease := func() {
+		if heldLease {
+			heldLease = false
+			_, _ = e.cfg.Store.ReleaseLease(context.WithoutCancel(ctx), scope.Cluster, request.TurnID, leaseOwner)
+		}
+	}
+	defer releaseLease()
+	if request.Kind == assistant.RequestInput {
+		if turn, terr := e.cfg.Store.GetTurn(ctx, scope.Cluster, request.TurnID); terr == nil && turn.Status == assistant.TurnWaiting {
+			waitDur := e.respondStaleLeaseWait
+			if waitDur <= 0 {
+				waitDur = 2 * time.Second
+			}
+			staleDeadline := time.Now().Add(waitDur)
+			for {
+				_, lerr := e.cfg.Store.AcquireLease(ctx, scope.Cluster, turn.ID, leaseOwner, e.cfg.LeaseTTL)
+				if lerr == nil {
+					heldLease = true
+					break
+				}
+				if errors.Is(lerr, store.ErrTurnNotActive) {
+					break
+				}
+				if !errors.Is(lerr, store.ErrLeaseHeld) {
+					return assistant.Request{}, lerr
+				}
+				if curReq, rerr := e.cfg.Store.GetRequest(ctx, scope, requestID); rerr == nil && curReq.State != assistant.RequestPending {
+					return assistant.Request{}, store.ErrAlreadyResolved
+				}
+				if curTurn, gerr := e.cfg.Store.GetTurn(ctx, scope.Cluster, request.TurnID); gerr == nil {
+					if !curTurn.Status.Active() || curTurn.Status != assistant.TurnWaiting {
+						break
+					}
+					if !strings.Contains(curTurn.LeaseOwner, ":supersede:") && time.Now().After(staleDeadline) {
+						leaseTimedOut = true
+						break
+					}
+				}
+				select {
+				case <-ctx.Done():
+					return assistant.Request{}, ctx.Err()
+				case <-time.After(25 * time.Millisecond):
+				}
+			}
+		}
+	}
 	request, err = e.cfg.Store.ResolveRequest(ctx, scope, requestID, store.Resolution{State: assistant.RequestResolved, Response: data, ResolvedBy: resolvedBy})
 	if err != nil {
 		return assistant.Request{}, err
@@ -1196,7 +1453,8 @@ func (e *Engine) Respond(ctx context.Context, scope assistant.Scope, viewer assi
 	if err != nil {
 		return request, err
 	}
-	if turn.Status == assistant.TurnWaiting {
+	releaseLease()
+	if !leaseTimedOut && turn.Status == assistant.TurnWaiting {
 		e.resume(ctx, turn, decisionOf(request))
 	}
 	return request, nil

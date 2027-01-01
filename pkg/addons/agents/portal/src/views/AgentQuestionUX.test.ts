@@ -336,3 +336,65 @@ describe('AgentQuestionCard prompt shown once', () => {
     expect(style).toMatch(/\.agents-question-card__sr-only \{[^}]*position: absolute;[^}]*clip: rect\(0 0 0 0\);/)
   })
 })
+
+describe('ChatMessage superseded question record', () => {
+  it('renders a compact muted block outside the v-if/v-else-if chain when supersededQuestions is set', () => {
+    expect(chatMessageSource).toContain('data-testid="superseded-question"')
+    expect(chatMessageSource).toContain('Asked earlier · replied in chat')
+    expect(chatMessageSource).toContain('v-if="message.role === \'assistant\' && message.supersededQuestions?.length"')
+    expect(chatMessageSource).toContain('CircleHelp')
+  })
+})
+
+describe('AgentChat waiting question safety guards', () => {
+  const fsSpec = ['node', 'fs'].join(':')
+  it('restores draft on failed waitingOnRunQuestion reply, scopes dockedInterrupt to active turn, and locks harness ACP toggles and /plan while parked', async () => {
+    const { readFileSync } = await import(/* @vite-ignore */ fsSpec) as { readFileSync: (p: URL, enc: string) => string }
+    const agentChatSource = readFileSync(new URL('./AgentChat.vue', import.meta.url), 'utf8')
+
+    // Finding #3: submitMessage behavioral test for failed waitingOnRunQuestion resolveApproval
+    const runQBlock = agentChatSource.match(/if \(waitingOnRunQuestion\.value && dockedQuestion\.value\) \{[\s\S]*?\n    \}/)?.[0] ?? ''
+    expect(runQBlock).toContain('const ok = await resolveApproval(dockedQuestion.value.inboxID, \'answer\', content)')
+    const draft = ref('keep me')
+    const contentParts = ref([{ type: 'text', text: 'keep me' }])
+    const written: Array<{ key: string; val: { content: string; contentParts: unknown[] } }> = []
+    const runFn = new Function(
+      'waitingOnRunQuestion', 'dockedQuestion', 'captureAuthority', 'props', 'sessionID',
+      'currentDraftKey', 'draft', 'contentParts', 'resolveApproval', 'content',
+      'writeChatDraft', 'authorityIsCurrent',
+      `return (async () => {\n${ts.transpileModule(runQBlock, { compilerOptions: { target: ts.ScriptTarget.ES2020 } }).outputText}\n})()`,
+    )
+    const result = await runFn(
+      ref(true), ref({ inboxID: 'q-99' }), () => ({}), { name: 'a' }, ref('s-1'),
+      ref('d-1'), draft, contentParts, async () => false, 'keep me',
+      (key: string, val: { content: string; contentParts: unknown[] }) => { written.push({ key, val }) },
+      () => true,
+    )
+    expect(result).toBe(false)
+    expect(draft.value).toBe('keep me')
+    expect(contentParts.value).toEqual([{ type: 'text', text: 'keep me' }])
+    expect(written).toEqual([{ key: 'd-1', val: { content: 'keep me', contentParts: [{ type: 'text', text: 'keep me' }] } }])
+
+    // Finding #5: dockedInterrupt ignores stale unresolved approvals from an earlier turn
+    const dockedSlice = agentChatSource.match(/const dockedInterrupt = computed\(\(\) => \{[\s\S]*?\n\}\)/)?.[0] ?? ''
+    expect(dockedSlice).toContain('pending.turnID === activeTurnID')
+    const turn = ref<{ id: string } | undefined>({ id: 't-2' })
+    const messages = ref([
+      { id: 'm-1', approval: { inboxID: 'q-1', turnID: 't-1', kind: 'question' } },
+    ])
+    const dockedInterrupt = new Function(
+      'computed', 'turn', 'messages',
+      `${ts.transpileModule(dockedSlice, { compilerOptions: { target: ts.ScriptTarget.ES2020 } }).outputText}; return dockedInterrupt`,
+    )(computed, turn, messages) as { value: unknown }
+    expect(dockedInterrupt.value).toBeUndefined()
+    turn.value = { id: 't-1' }
+    expect(dockedInterrupt.value).toEqual({ inboxID: 'q-1', turnID: 't-1', kind: 'question' })
+
+    // Finding #5: activeRequestKind cleared when applying newly started turn
+    expect(agentChatSource).toContain('activeTurnID: started.id,\n          activeTurnStatus: started.status,\n          activeRequestKind: undefined,')
+
+    // Finding #6: harness ACP toggles and harness /plan stay locked during composerHasActiveRun
+    expect(agentChatSource).toContain(':disabled="configOptionSaving || sending || composerHasActiveRun"')
+    expect(agentChatSource).toContain('if (composerSteerMode.value || (harnessBacked.value && composerHasActiveRun.value))')
+  })
+})

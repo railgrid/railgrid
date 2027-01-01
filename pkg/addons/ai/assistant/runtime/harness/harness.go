@@ -232,6 +232,7 @@ type Runtime struct {
 var (
 	_ runtime.Runtime        = (*Runtime)(nil)
 	_ runtime.RemoteCanceler = (*Runtime)(nil)
+	_ runtime.ParkedCanceler = (*Runtime)(nil)
 )
 
 // New is a Runtime.
@@ -262,6 +263,40 @@ func (e *entry) stopped() bool {
 // edge machine while parked or after a worker dies, so interrupting an
 // unleased turn must still run through the runtime to cancel it on the edge.
 func (*Runtime) NeedsRemoteCancel() bool { return true }
+
+// CancelParked synchronously cancels a parked remote attempt before a
+// superseding turn claims the session slot.
+func (r *Runtime) CancelParked(ctx context.Context, turn runtime.Turn, rawState json.RawMessage, in runtime.Input) error {
+	var st state
+	if err := json.Unmarshal(rawState, &st); err != nil {
+		return fmt.Errorf("harness runtime: reading the turn's state: %w", err)
+	}
+	if st.Snapshot.Position.AttemptID == "" {
+		return nil
+	}
+	t, runCtx, done, err := r.prepare(ctx, turn, in, nil)
+	if err != nil {
+		return err
+	}
+	defer done()
+	if st.Address != "" && st.Address != t.address {
+		return fmt.Errorf("harness runtime: the turn's attempt runs on %s, and the plan now names %s", st.Address, t.address)
+	}
+	t.pos = st.Snapshot.Position
+	timeout := min(10*time.Second, r.opts.CancelTimeout)
+	cancelCtx, cancel := context.WithTimeout(runCtx, timeout)
+	defer cancel()
+	_, err = dispatch.Cancel(cancelCtx, t.runner, runner.CancelRequest{
+		RequestID:    newID(),
+		TaskID:       t.pos.TaskID,
+		AttemptID:    t.pos.AttemptID,
+		AttemptEpoch: t.pos.Epoch,
+	})
+	if err == nil || dispatch.IsAttemptUnknown(err) {
+		return nil
+	}
+	return dispatch.Describe("cancelling the parked harness attempt", err)
+}
 
 // Stop stops a turn running here: the follow ends at once, and the turn,
 // before it returns, cancels the attempt on the edge and waits up to

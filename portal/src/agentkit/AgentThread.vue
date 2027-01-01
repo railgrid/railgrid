@@ -8,6 +8,7 @@
 -->
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, useSlots, watch } from 'vue'
+import { CircleHelp } from 'lucide-vue-next'
 import type { AddonContext } from '../addons/addonContext'
 import { followAddonTarget } from '../addons/addonLinks'
 import { createAgentChatClient } from './agentClient'
@@ -35,7 +36,7 @@ import { CITATION_LINK_PREFIX, stripResourceCitations, type CitedObject, type Ci
 import type { AddonResourceRoutes } from '../addons/addonResourceRoutes'
 import { ensureAgentUIStyles } from './styles'
 import { toolCallToActivityRow, toolCallToExecutionView } from './thread/activity'
-import { pendingIsQuestion, type ChatMessage, type QuestionReply, type ToolCall } from './thread/types'
+import { isWaitingOnQuestion, pendingIsQuestion, type ChatMessage, type QuestionReply, type ToolCall } from './thread/types'
 import type { AgentThreadController } from './thread/useAgentThread'
 import { enrichUserWithDirectory, isOwnMessageAuthor } from './thread/view'
 import { useWorkspaceDirectory } from '../portalkit/workspaceDirectory'
@@ -112,6 +113,34 @@ let themeObserver: MutationObserver | null = null
 
 const isStreaming = computed(() => Boolean(props.thread.activeTurn.value))
 const isStopping = computed(() => Boolean(props.thread.activeTurn.value?.cancelRequested))
+const activePendingRequest = computed(() => {
+  const tid = props.thread.activeTurn.value?.id
+  return tid ? props.thread.pendingRequests.value.find(r => r.turnID === tid) : undefined
+})
+const waitingOnQuestion = computed(() =>
+  isWaitingOnQuestion(props.thread.activeTurn.value?.status, activePendingRequest.value?.kind),
+)
+const waitingOnInteractiveQuestion = computed(() =>
+  waitingOnQuestion.value && !props.thread.activeTurn.value?.trigger,
+)
+const waitingOnRunQuestion = computed(() =>
+  waitingOnQuestion.value && Boolean(props.thread.activeTurn.value?.trigger),
+)
+const waitingOnApproval = computed(() =>
+  props.thread.activeTurn.value?.status === 'waiting' && activePendingRequest.value?.kind === 'approval',
+)
+const effectivePlaceholder = computed(() => {
+  if (waitingOnInteractiveQuestion.value) {
+    const name = props.thread.agentName.value
+    return name ? `Reply to ${name} or answer above…` : 'Reply or answer above…'
+  }
+  if (waitingOnRunQuestion.value) return 'Answer above or reply here to resume this run…'
+  if (waitingOnApproval.value) {
+    const name = props.thread.agentName.value
+    return name ? `Message ${name} after approval…` : 'Message after approval…'
+  }
+  return props.placeholder
+})
 const isEmpty = computed(() => !props.thread.messages.value.length && !props.thread.loading.value)
 const isFramed = computed(() => (props.fullBleed ? false : props.framed))
 const shouldHideHostOverlay = computed(() => props.hideHostOverlay ?? props.fullBleed)
@@ -300,7 +329,7 @@ function uiToolsFor(message: ChatMessage): ToolCall[] {
 
 function hasAssistantContent(message: ChatMessage): boolean {
   if (slots['assistant-message'] || slots['message-actions']) return true
-  if (message.streaming || message.content || message.error || message.approval) return true
+  if (message.streaming || message.content || message.error || message.approval || message.supersededQuestions?.length) return true
   if (props.showActivity && message.tools.length) return true
   if (uiToolsFor(message).length) return true
   if (props.showReferences && refsFor(message).length) return true
@@ -350,7 +379,11 @@ async function sendFromSlot(
   const trimmed = content.trim()
   if (!trimmed) return
   pinnedToBottom.value = true
-  if (isStreaming.value) {
+  if (waitingOnInteractiveQuestion.value) {
+    await props.thread.send(trimmed, opts)
+  } else if (waitingOnRunQuestion.value && activePendingRequest.value) {
+    await props.thread.respond(activePendingRequest.value.id, { answer: trimmed })
+  } else if (isStreaming.value) {
     await props.thread.steer(trimmed)
   } else {
     await props.thread.send(trimmed, opts)
@@ -362,7 +395,13 @@ async function submitDraft(): Promise<void> {
   const text = draft.value.trim()
   draft.value = ''
   pinnedToBottom.value = true
-  if (isStreaming.value) {
+  if (waitingOnInteractiveQuestion.value) {
+    const turn = await props.thread.send(text)
+    if ((!turn || props.thread.error.value) && !draft.value) draft.value = text
+  } else if (waitingOnRunQuestion.value && activePendingRequest.value) {
+    await props.thread.respond(activePendingRequest.value.id, { answer: text })
+    if (props.thread.error.value && !draft.value) draft.value = text
+  } else if (isStreaming.value) {
     await props.thread.steer(text)
     if (props.thread.error.value && !draft.value) draft.value = text
   } else {
@@ -593,6 +632,21 @@ onBeforeUnmount(() => {
                   />
                 </slot>
 
+                <div
+                  v-if="message.supersededQuestions?.length"
+                  class="k-ai-superseded-question"
+                  data-testid="superseded-question"
+                >
+                  <div class="k-ai-superseded-question__label">
+                    <CircleHelp :size="13" :stroke-width="1.75" aria-hidden="true" />
+                    <span>Asked earlier · replied in chat</span>
+                  </div>
+                  <ul v-if="message.supersededQuestions.length > 1" class="k-ai-superseded-question__list">
+                    <li v-for="(q, idx) in message.supersededQuestions" :key="idx">{{ q }}</li>
+                  </ul>
+                  <p v-else class="k-ai-superseded-question__prompt">{{ message.supersededQuestions[0] }}</p>
+                </div>
+
                 <template v-for="tool in uiToolsFor(message)" :key="`ui:${tool.ui!.itemID}:${tool.ui!.seq}`">
                   <slot name="tool-ui" :ui="tool.ui!" :tool="tool" :message="message">
                     <AgentGenerativeUIView :ui="tool.ui!" :theme="resolvedTheme" mode="inline" />
@@ -659,15 +713,15 @@ onBeforeUnmount(() => {
           :steer="thread.steer"
           :interrupt="thread.interrupt"
           :busy="thread.busy.value"
-          :streaming="isStreaming"
+          :streaming="isStreaming && !waitingOnInteractiveQuestion"
           :disabled="composerDisabled"
-          :placeholder="placeholder"
+          :placeholder="effectivePlaceholder"
         >
           <AIComposer :disabled="composerDisabled">
             <template #editor>
               <textarea
                 v-model="draft"
-                :placeholder="placeholder"
+                :placeholder="effectivePlaceholder"
                 :disabled="composerDisabled"
                 rows="2"
                 aria-label="Message"

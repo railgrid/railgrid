@@ -419,6 +419,8 @@ func classify(err error) (status int, code, message string) {
 		return http.StatusForbidden, "forbidden", "not permitted in this session"
 	case errors.Is(err, engine.ErrNoActiveTurn):
 		return http.StatusConflict, "no_active_turn", "the session has no active turn"
+	case errors.Is(err, engine.ErrTurnWaitingInput):
+		return http.StatusConflict, "turn_waiting_input", "the turn is waiting for user input"
 	case errors.Is(err, store.ErrTurnActive):
 		return http.StatusConflict, "turn_active", "the session already has an active turn"
 	case errors.Is(err, store.ErrAlreadyResolved):
@@ -427,6 +429,8 @@ func classify(err error) (status int, code, message string) {
 		return http.StatusConflict, "conflict", "conflict"
 	case errors.Is(err, engine.ErrInvalid), errors.Is(err, store.ErrInvalid):
 		return http.StatusBadRequest, "invalid_input", err.Error()
+	case errors.Is(err, engine.ErrCancelParked):
+		return http.StatusServiceUnavailable, "cancel_parked_failed", "could not reach the edge runner to cancel the open question; try again or answer above"
 	case errors.Is(err, context.DeadlineExceeded):
 		return http.StatusGatewayTimeout, "timeout", "the verb did not finish in time"
 	}

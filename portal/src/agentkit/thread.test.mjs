@@ -13,12 +13,15 @@ async function load(file, modules = {}) {
   })
   const mod = { exports: {} }
   const require = name => {
-    if (!(name in modules)) throw new Error(`unexpected import ${name}`)
-    return modules[name]
+    if (name in modules) return modules[name]
+    if (file === 'thread/reducer.ts' && name === './question') return questionMod
+    throw new Error(`unexpected import ${name}`)
   }
   new Function('module', 'exports', 'require', outputText)(mod, mod.exports, require)
   return mod.exports
 }
+
+const questionMod = await load('thread/question.ts')
 
 const links = await load('../addons/addonLinks.ts')
 const nav = await load('../portalkit/navigation.ts')
@@ -1832,4 +1835,52 @@ test('mergeOptimistic skips collaborator streaming tail turns in shared sessions
     view.mergeOptimistic(aliceTail, pending, { turns, user: alice, visibility: 'shared' }).map(m => m.id),
     ['opt-1', 'turn:t-alice'],
   )
+})
+
+test('reducer attaches supersededQuestions only when input is canceled with superseded: true', async () => {
+  const [composer, conversation, pullRequests, sessionFreshness, question] = await Promise.all([
+    load('composer.ts', {}),
+    load('conversation.ts', {}),
+    load('thread/pullRequests.ts', {}),
+    load('thread/sessionFreshness.ts', {}),
+    load('thread/question.ts', {}),
+  ])
+  const reducer = await load('thread/reducer.ts', { '../composer': composer, '../conversation': conversation, './pullRequests': pullRequests, './sessionFreshness': sessionFreshness, './question': question })
+  const baseReq = {
+    id: 'q1', sessionID: 's-sup', turnID: 't1', kind: 'input', prompt: 'Which env?',
+    payload: { questions: [{ id: 'env', prompt: 'Which env?' }] },
+    state: 'pending', createdAt: '2026-12-31T21:00:01Z',
+  }
+  const supReq = { ...baseReq, state: 'canceled', response: { superseded: true }, resolvedAt: '2026-12-31T21:00:05Z' }
+  const state = reducer.emptyChatState('s-sup')
+  reducer.applySnapshot(state, {
+    eventSeq: 4,
+    turns: [{ id: 't1', sessionID: 's-sup', actor: 'alice', status: 'completed', result: { superseded: true }, createdAt: '2026-12-31T21:00:00Z' }],
+    items: [
+      { sessionID: 's-sup', seq: 1, id: 'u1', turnID: 't1', type: 'user_message', role: 'user', status: 'completed', content: 'deploy', createdAt: '2026-12-31T21:00:00Z', updatedAt: '2026-12-31T21:00:00Z' },
+      { sessionID: 's-sup', seq: 2, id: 'q-item', turnID: 't1', type: 'input', status: 'completed', content: 'Which env?', data: supReq, createdAt: '2026-12-31T21:00:01Z', updatedAt: '2026-12-31T21:00:05Z' },
+    ],
+    requests: [supReq],
+  })
+  const msgs = reducer.project(state)
+  assert.equal(msgs.length, 2)
+  assert.equal(msgs[1].role, 'assistant')
+  assert.equal(msgs[1].approval, undefined)
+  assert.equal(msgs[1].progress.status, 'completed')
+  assert.deepEqual(msgs[1].supersededQuestions, ['Which env?'])
+
+  // Regular canceled input (Stop) does NOT attach supersededQuestions.
+  const stopReq = { ...baseReq, state: 'canceled', response: null, resolvedAt: '2026-12-31T21:00:05Z' }
+  const stopState = reducer.emptyChatState('s-stop')
+  reducer.applySnapshot(stopState, {
+    eventSeq: 2,
+    turns: [{ id: 't1', sessionID: 's-stop', actor: 'alice', status: 'interrupted', createdAt: '2026-12-31T21:00:00Z' }],
+    items: [
+      { sessionID: 's-stop', seq: 1, id: 'u1', turnID: 't1', type: 'user_message', role: 'user', status: 'completed', content: 'deploy', createdAt: '2026-12-31T21:00:00Z', updatedAt: '2026-12-31T21:00:00Z' },
+      { sessionID: 's-stop', seq: 2, id: 'q-item', turnID: 't1', type: 'input', status: 'completed', content: 'Which env?', data: stopReq, createdAt: '2026-12-31T21:00:01Z', updatedAt: '2026-12-31T21:00:05Z' },
+    ],
+    requests: [stopReq],
+  })
+  const stopAssistant = reducer.project(stopState).find(m => m.role === 'assistant')
+  assert.equal(stopAssistant?.supersededQuestions, undefined)
 })

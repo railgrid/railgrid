@@ -1271,4 +1271,88 @@ describe('useAgentThread composable', () => {
 
     scope.stop()
   })
+
+  it('recovers from 409 turn_waiting_input in steer() by starting a turn for interactive questions and responding for run-backed questions', async () => {
+    for (const mode of ['interactive', 'run'] as const) {
+      const scope = effectScope()
+      const calls: Array<{ url: string; input?: Record<string, unknown> }> = []
+      const turnRecord = {
+        id: 't-wait',
+        sessionID: 's-race',
+        actor: 'user-1',
+        status: 'waiting',
+        ...(mode === 'run' ? { trigger: 'run-123' } : {}),
+        createdAt: '2026-12-12T00:00:00Z',
+      }
+      const reqRecord = {
+        id: 'q-1',
+        sessionID: 's-race',
+        turnID: 't-wait',
+        kind: 'input',
+        prompt: 'Which env?',
+        state: 'pending',
+        createdAt: '2026-12-12T00:00:01Z',
+      }
+      const ctxRef = ref<AddonContext>(makeCtx(async (input, init) => {
+        const url = String(input)
+        const body = init?.body ? JSON.parse(String(init.body)) as { input?: Record<string, unknown> } : null
+        calls.push({ url, input: body?.input })
+        if (url.endsWith('/sessions')) {
+          return jsonResponse({ result: { items: [{ id: 's-race', title: 'Race' }] } })
+        }
+        if (url.endsWith('/items')) {
+          const afterHydrate = calls.some(c => c.url.endsWith('/steer'))
+          return jsonResponse({
+            result: {
+              session: { id: 's-race', createdBy: 'user-1', visibility: 'private', eventSeq: 1, itemSeq: 1, createdAt: 'x', updatedAt: 'x' },
+              turns: afterHydrate ? [turnRecord] : [{ ...turnRecord, status: 'running' }],
+              items: [],
+              requests: afterHydrate ? [reqRecord] : [],
+              eventSeq: 1,
+            },
+          })
+        }
+        if (url.includes('/events')) {
+          return sseResponse([], true)
+        }
+        if (url.endsWith('/steer')) {
+          return jsonResponse({ error: { code: 'turn_waiting_input', message: 'waiting for input' } }, 409)
+        }
+        if (url.endsWith('/turn')) {
+          return jsonResponse({
+            result: {
+              id: 't-2',
+              sessionID: 's-race',
+              actor: 'user-1',
+              status: 'running',
+              itemSeq: 2,
+              createdAt: '2026-12-12T00:00:02Z',
+            },
+          })
+        }
+        if (url.endsWith('/respond')) {
+          return jsonResponse({ result: { ...reqRecord, state: 'resolved', response: { answer: 'use prod' } } })
+        }
+        throw new Error(`unexpected URL ${url}`)
+      }))
+
+      const thread = scope.run(() => useAgentThread(ctxRef, { agent: 'bi-analyst', autoSelectLatest: true }))!
+      await flushMicrotasks()
+      await nextTick()
+
+      await thread.steer('use prod')
+
+      if (mode === 'interactive') {
+        const turnCall = calls.find(c => c.url.endsWith('/turn'))
+        expect(turnCall?.input?.content).toBe('use prod')
+        expect(calls.some(c => c.url.endsWith('/respond'))).toBe(false)
+      } else {
+        const respondCall = calls.find(c => c.url.endsWith('/respond'))
+        expect(respondCall?.input).toMatchObject({ sessionID: 's-race', requestID: 'q-1', answer: 'use prod' })
+        expect(calls.some(c => c.url.endsWith('/turn'))).toBe(false)
+      }
+      expect(thread.error.value).toBe('')
+      scope.stop()
+    }
+  })
 })
