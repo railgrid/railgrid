@@ -31,6 +31,7 @@ import (
 	"sync"
 	"time"
 
+	"golang.org/x/sync/singleflight"
 	utilcache "k8s.io/apimachinery/pkg/util/cache"
 	"k8s.io/client-go/rest"
 	"k8s.io/klog/v2"
@@ -41,6 +42,8 @@ import (
 	"github.com/railgrid/railgrid/pkg/addons/ai/assistant"
 	"github.com/railgrid/railgrid/pkg/addons/ai/assistant/tools"
 	appsv1alpha1 "github.com/railgrid/railgrid/pkg/addons/apps/apis/v1alpha1"
+	"github.com/railgrid/railgrid/pkg/addons/sdk/turnauth"
+	"github.com/railgrid/railgrid/pkg/addons/sdk/workloadidentity"
 )
 
 // The tools of the other add-ons bound in an Agent's workspace.
@@ -87,6 +90,7 @@ type addonEndpoints struct {
 	instructionsCache *utilcache.LRUExpireCache
 	catalogCache      *utilcache.LRUExpireCache
 	skillsCache       *utilcache.LRUExpireCache
+	turnSigner        turnauth.Signer
 }
 
 type addonCatalogCache struct {
@@ -196,13 +200,201 @@ func (d *addonEndpoints) workspaceWithToken(cluster string, mint func(context.Co
 	return cfg
 }
 
-// sources is one Source per bound add-on endpoint of the cluster, found as
-// the Agent. What cannot be found is a Source that says why, so the turn runs
+// agentIdentityPrefix matches controllers.IdentityPrefix ("agent") without
+// creating an import cycle between engine and controllers.
+const agentIdentityPrefix = "agent"
+
+// turnAssertionParams describes the turn identity encoded into X-Railgrid-Turn-Assertion.
+type turnAssertionParams struct {
+	signer       turnauth.Signer
+	agentSA      string
+	turn         assistant.Turn
+	visibility   assistant.Visibility
+	visibilityFn func(context.Context) (assistant.Visibility, error)
+	background   bool
+}
+
+// isHumanChatTrigger reports whether trigger represents an interactive human
+// chat turn (never RunTriggerAddonEvent or background triggers).
+func isHumanChatTrigger(trigger string) bool {
+	return trigger == "" || trigger == "chat"
+}
+
+func isInteractiveTurnAssertion(p turnAssertionParams) (actor string, ok bool) {
+	if p.background || !isHumanChatTrigger(p.turn.Trigger) {
+		return "", false
+	}
+	actor = strings.TrimSpace(p.turn.Actor)
+	if actor == "" || actor == "system" || strings.HasPrefix(actor, "system:") {
+		return "", false
+	}
+	return actor, true
+}
+
+func agentServiceAccount(agent *agentsv1alpha1.Agent) string {
+	if agent == nil {
+		return ""
+	}
+	if agent.UID != "" && strings.TrimSpace(agent.Name) != "" {
+		return "system:serviceaccount:" + workloadidentity.Namespace + ":" + workloadidentity.Name(agentIdentityPrefix, agent.Name, agent.UID)
+	}
+	if agent.Status.ServiceAccount == nil {
+		return ""
+	}
+	name := strings.TrimSpace(agent.Status.ServiceAccount.Name)
+	if name == "" {
+		return ""
+	}
+	ns := strings.TrimSpace(agent.Status.ServiceAccount.Namespace)
+	if ns == "" {
+		ns = workloadidentity.Namespace
+	}
+	return "system:serviceaccount:" + ns + ":" + name
+}
+
+func buildTurnAssertionFn(cluster, audience string, p turnAssertionParams) func(context.Context) (string, error) {
+	if p.signer == nil || p.agentSA == "" || p.turn.ID == "" {
+		return nil
+	}
+	claims := turnauth.Claims{
+		Audience: audience,
+		Subject:  p.agentSA,
+		Cluster:  cluster,
+		TurnID:   p.turn.ID,
+		Mode:     turnauth.ModeAutonomous,
+	}
+	if actor, interactive := isInteractiveTurnAssertion(p); interactive {
+		vis := string(p.visibility)
+		if vis != turnauth.VisibilityShared {
+			vis = turnauth.VisibilityPrivate
+		}
+		claims.Mode = turnauth.ModeInteractive
+		claims.ActUser = actor
+		claims.ActGroups = slices.Clone(p.turn.ActorGroups)
+		claims.SessionVisibility = vis
+	}
+	// Note: signer key caching adds signerKeyCacheTTL (60s) on top of
+	// assertion caching (DefaultTTL - refreshLead) + DefaultTTL + ClockSkew;
+	// keep signing.previous keys until that full window elapses.
+	const refreshLead = 15 * time.Second
+	var (
+		mu      sync.Mutex
+		cached  string
+		expires time.Time
+		vis     = claims.SessionVisibility
+		sf      singleflight.Group
+	)
+	return func(ctx context.Context) (string, error) {
+		if claims.Mode == turnauth.ModeInteractive && p.visibilityFn != nil {
+			mu.Lock()
+			isPrivate := vis != turnauth.VisibilityShared
+			mu.Unlock()
+			if isPrivate {
+				live, err := p.visibilityFn(ctx)
+				if err != nil {
+					return "", fmt.Errorf("checking session visibility: %w", err)
+				}
+				if live == assistant.VisibilityShared {
+					mu.Lock()
+					if vis != turnauth.VisibilityShared {
+						vis = turnauth.VisibilityShared
+						cached = ""
+						expires = time.Time{}
+					}
+					mu.Unlock()
+				}
+			}
+		}
+		now := time.Now()
+		mu.Lock()
+		if cached != "" && now.Before(expires) {
+			tok := cached
+			mu.Unlock()
+			return tok, nil
+		}
+		curVis := vis
+		mu.Unlock()
+
+		if err := ctx.Err(); err != nil {
+			return "", err
+		}
+		v, err, _ := sf.Do(curVis, func() (any, error) {
+			now := time.Now()
+			mu.Lock()
+			if cached != "" && vis == curVis && now.Before(expires) {
+				tok := cached
+				mu.Unlock()
+				return tok, nil
+			}
+			mu.Unlock()
+
+			c := claims
+			if c.Mode == turnauth.ModeInteractive {
+				c.SessionVisibility = curVis
+			}
+			signCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+			defer cancel()
+			tok, err := p.signer.Sign(signCtx, c)
+			if err != nil {
+				return "", err
+			}
+			nextExp := now.Add(turnauth.DefaultTTL - refreshLead)
+			mu.Lock()
+			if vis == curVis && nextExp.After(expires) {
+				cached = tok
+				expires = nextExp
+			}
+			mu.Unlock()
+			return tok, nil
+		})
+		if err != nil {
+			return "", err
+		}
+		return v.(string), nil
+	}
+}
+
+func (d *addonEndpoints) autonomousAssertionFn(cluster, audience, agentSA string) func(context.Context) (string, error) {
+	if d == nil || d.turnSigner == nil || agentSA == "" {
+		return nil
+	}
+	return buildTurnAssertionFn(cluster, audience, turnAssertionParams{
+		signer:     d.turnSigner,
+		agentSA:    agentSA,
+		turn:       assistant.Turn{ID: "catalog-discovery"},
+		background: true,
+	})
+}
+
+func turnAssertionCatalogKey(p turnAssertionParams, vis assistant.Visibility) string {
+	if p.signer == nil {
+		return ""
+	}
+	actor, interactive := isInteractiveTurnAssertion(p)
+	if !interactive {
+		return turnauth.ModeAutonomous
+	}
+	groups := slices.Clone(p.turn.ActorGroups)
+	slices.Sort(groups)
+	v := string(vis)
+	if v != turnauth.VisibilityShared {
+		v = turnauth.VisibilityPrivate
+	}
+	h := sha256.New()
+	_, _ = h.Write([]byte(turnauth.ModeInteractive + "\x00" + actor + "\x00" + v + "\x00"))
+	for _, g := range groups {
+		_, _ = h.Write([]byte(g + "\x00"))
+	}
+	return hex.EncodeToString(h.Sum(nil))
+}
+
+// sourcesWithTurn is one Source per bound add-on endpoint of the cluster, found
+// as the Agent. What cannot be found is a Source that says why, so the turn runs
 // on without those tools and the transcript tells. granted says the Agent's
 // identity is meant to reach every add-on's endpoint (spec.workspacePermissions not None):
 // then one that refuses it is reported too, where otherwise an add-on the
 // Agent was not granted is left out in silence, as a person's choice.
-func (d *addonEndpoints) sources(ctx context.Context, cluster string, granted, background bool, token func(context.Context) (string, error), turnSigning []byte, agentUID, turnID string, spill tools.OutputSpiller, deferrable bool, eagerGroups []string, skipGroups ...string) []tools.Source {
+func (d *addonEndpoints) sourcesWithTurn(ctx context.Context, cluster string, granted, background bool, token func(context.Context) (string, error), turnSigning []byte, agentUID, turnID string, turnAuth turnAssertionParams, spill tools.OutputSpiller, deferrable bool, eagerGroups []string, skipGroups ...string) []tools.Source {
 	bearer, err := token(ctx)
 	if err != nil {
 		return []tools.Source{failing(fmt.Errorf("the add-ons' tools: minting the agent's token: %w", err))}
@@ -211,6 +403,17 @@ func (d *addonEndpoints) sources(ctx context.Context, cluster string, granted, b
 	if err != nil {
 		return []tools.Source{failing(fmt.Errorf("the add-ons' tools: listing the workspace's add-ons as the agent: %w; its ServiceAccount needs list on apis.kcp.io apibindings (workloadidentity.FindAddons)", err))}
 	}
+	effectiveVis := turnAuth.visibility
+	if turnAuth.signer != nil && turnAuth.visibilityFn != nil {
+		if _, interactive := isInteractiveTurnAssertion(turnAuth); interactive && effectiveVis != assistant.VisibilityShared {
+			live, verr := turnAuth.visibilityFn(ctx)
+			if verr != nil {
+				return []tools.Source{failing(fmt.Errorf("the add-ons' tools: checking session visibility: %w", verr))}
+			}
+			effectiveVis = live
+		}
+	}
+	catalogTurnKey := turnAssertionCatalogKey(turnAuth, effectiveVis)
 	var out []tools.Source
 	for _, b := range bindings {
 		if slices.Contains(skipGroups, b.group) {
@@ -221,7 +424,16 @@ func (d *addonEndpoints) sources(ctx context.Context, cluster string, granted, b
 			out = append(out, failing(fmt.Errorf("the %s add-on's tools: %w", b.prefix, err)))
 			continue
 		}
+		assertionFn := buildTurnAssertionFn(cluster, b.group, turnAuth)
+		if turnAuth.signer != nil && assertionFn == nil {
+			out = append(out, failing(fmt.Errorf("the %s add-on's tools: cannot sign turn assertion: missing agent service account or turn ID", b.prefix)))
+			continue
+		}
 		isDeferrable := deferrable && !slices.Contains(eagerGroups, b.group)
+		catalogKey := cluster + "\x00" + b.group + "\x00" + version + "\x00" + tokenCacheKey(bearer)
+		if catalogTurnKey != "" {
+			catalogKey += "\x00" + catalogTurnKey
+		}
 		var src tools.Source = tools.MCP{
 			Prefix:     b.prefix,
 			Endpoint:   tools.WorkspaceMCPEndpoint(d.base.String(), cluster, b.group, version),
@@ -236,14 +448,16 @@ func (d *addonEndpoints) sources(ctx context.Context, cluster string, granted, b
 			// negatively cached briefly (addonCatalogForbiddenTTL).
 			ForbiddenIsNone:     !granted || isDeferrable,
 			AllowedSourceGroups: []string{b.group},
-			// Pass turn ID and per-addon HMAC turnToken so any bound add-on
-			// can verify the invoking turn via POST agents/{name}/resolve-turn.
-			NameTurn:     true,
-			TurnToken:    ComputeTurnToken(turnSigning, cluster, agentUID, turnID, b.group),
-			SpillOutput:  spill,
-			Deferrable:   isDeferrable,
-			CatalogCache: d.catalogCacheAdapter(),
-			CatalogKey:   cluster + "\x00" + b.group + "\x00" + version + "\x00" + tokenCacheKey(bearer),
+			// Pass turn ID, per-addon HMAC turnToken (resolve-turn), and signed
+			// Ed25519 turn assertion JWT (X-Railgrid-Turn-Assertion) so bound
+			// add-ons can verify interactive human vs. autonomous mode locally.
+			NameTurn:      true,
+			TurnToken:     ComputeTurnToken(turnSigning, cluster, agentUID, turnID, b.group),
+			TurnAssertion: assertionFn,
+			SpillOutput:   spill,
+			Deferrable:    isDeferrable,
+			CatalogCache:  d.catalogCacheAdapter(),
+			CatalogKey:    catalogKey,
 		}
 		if background && b.group == aiv1alpha1.GroupName {
 			src = gateAIWriteTools(src)
@@ -281,7 +495,11 @@ type cachedAddonInstructions struct {
 // reachable with the agent's token, plus the cached MCP initialize instructions
 // of all non-skipped bound add-ons in deterministic binding order. Errors are
 // logged at V(4) and cached briefly so instruction discovery never stalls turns.
-func (d *addonEndpoints) instructions(ctx context.Context, cluster string, granted bool, token func(context.Context) (string, error), skipGroups ...string) (hasApps bool, lines []string) {
+func (d *addonEndpoints) instructions(ctx context.Context, cluster string, granted bool, token func(context.Context) (string, error), agentSA string, skipGroups ...string) (hasApps bool, lines []string) {
+	if d.turnSigner != nil && agentSA == "" {
+		klog.FromContext(ctx).V(4).Info("Skipping add-on MCP instructions: missing agent service account for turn assertion", "cluster", cluster)
+		return false, nil
+	}
 	bearer, err := token(ctx)
 	if err != nil {
 		klog.FromContext(ctx).V(4).Info("Skipping add-on MCP instructions: token error", "cluster", cluster, "err", err)
@@ -329,6 +547,7 @@ func (d *addonEndpoints) instructions(ctx context.Context, cluster string, grant
 				Prefix:          b.prefix,
 				Endpoint:        tools.WorkspaceMCPEndpoint(d.base.String(), cluster, b.group, version),
 				Token:           func(context.Context) (string, error) { return bearer, nil },
+				TurnAssertion:   d.autonomousAssertionFn(cluster, b.group, agentSA),
 				HTTPClient:      d.client,
 				ForbiddenIsNone: !granted,
 				NoRoots:         true,

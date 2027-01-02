@@ -20,6 +20,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
 	"k8s.io/apiserver/pkg/authentication/user"
@@ -59,8 +60,8 @@ func (o SelfConfigOptions) PersonOfTurn(ctx context.Context, cluster string, cal
 		return nil, fmt.Errorf("turn %s was started by %q, not by a person in a chat", turn.ID, turn.Trigger)
 	}
 	actor := strings.TrimSpace(turn.Actor)
-	if actor == "" || strings.HasPrefix(actor, "system:") {
+	if actor == "" || actor == "system" || strings.HasPrefix(actor, "system:") {
 		return nil, fmt.Errorf("turn %s names no person", turn.ID)
 	}
-	return &user.DefaultInfo{Name: actor}, nil
+	return &user.DefaultInfo{Name: actor, Groups: slices.Clone(turn.ActorGroups)}, nil
 }

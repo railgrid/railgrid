@@ -86,6 +86,7 @@ import (
 	"github.com/railgrid/railgrid/pkg/addons/sdk/install"
 	"github.com/railgrid/railgrid/pkg/addons/sdk/leaderelection"
 	"github.com/railgrid/railgrid/pkg/addons/sdk/metrics"
+	"github.com/railgrid/railgrid/pkg/addons/sdk/turnauth"
 	"github.com/railgrid/railgrid/pkg/addons/sdk/virtualworkspace"
 	"github.com/railgrid/railgrid/pkg/addons/sdk/vwhealth"
 	"github.com/railgrid/railgrid/pkg/addons/sdk/workspaces"
@@ -162,6 +163,9 @@ type Addon struct {
 	// written for it. A Tool named like one of those takes its place. None,
 	// and the add-on still exports the endpoint when Skills or CRDs are set.
 	Tools []Tool
+	// TurnVerifier optionally overrides the default JWKS-backed turn assertion
+	// verifier constructed from the add-on's kcp baseConfig (used in tests).
+	TurnVerifier *turnauth.Verifier
 	// MCPInstructions is sent as the MCP server's InitializeResult.Instructions
 	// when non-empty; unset, Spec.Description is sent instead.
 	MCPInstructions string
@@ -280,6 +284,9 @@ type Call struct {
 	// turnID and turnToken are extracted from ?turn=&turnToken= on MCP requests.
 	turnID    string
 	turnToken string
+	// Actor is the verified turn-actor identity from X-Railgrid-Turn-Assertion,
+	// or nil when the request carried no turn assertion.
+	Actor *turnauth.Actor
 }
 
 // ErrForbidden is wrapped by errors returned from Call.RequireAllowed when kcp
@@ -822,6 +829,15 @@ func (a Addon) handlerWithBase(clients *workspaces.Dynamic, reviewer *virtualwor
 			dirCache = cache
 		}
 	}
+	turnVerifier := a.TurnVerifier
+	if turnVerifier == nil && baseConfig != nil {
+		v, err := turnauth.NewVerifier(baseConfig)
+		if err != nil {
+			klog.Background().WithName(a.Name).Error(err, "Disabling turn assertion verifier")
+		} else {
+			turnVerifier = v
+		}
+	}
 	var tools http.Handler
 	// The kinds are read once: the handler serves many requests, and they
 	// are the binary's. validate has read them already, so an error here
@@ -858,6 +874,44 @@ func (a Addon) handlerWithBase(clients *workspaces.Dynamic, reviewer *virtualwor
 			Fail(w, http.StatusUnauthorized, "Unauthorized", "the call names no caller")
 			return
 		}
+		var actor *turnauth.Actor
+		turnHeaders := r.Header.Values(turnauth.HeaderTurnAssertion)
+		switch {
+		case len(turnHeaders) > 1:
+			Fail(w, http.StatusForbidden, "Forbidden", "multiple turn assertion headers are not allowed")
+			return
+		case len(turnHeaders) == 1:
+			assertion := turnHeaders[0]
+			if strings.TrimSpace(assertion) == "" {
+				Fail(w, http.StatusForbidden, "Forbidden", "empty turn assertion header")
+				return
+			}
+			if turnVerifier == nil {
+				Fail(w, http.StatusForbidden, "Forbidden", "turn assertion verifier is not configured")
+				return
+			}
+			verified, verifyErr := turnVerifier.Verify(r.Context(), assertion, a.Group, req.Cluster, caller.GetName())
+			if verifyErr != nil {
+				klog.FromContext(r.Context()).V(2).Info("Rejected turn assertion", "addon", a.Name, "cluster", req.Cluster, "caller", caller.GetName(), "err", verifyErr)
+				if errors.Is(verifyErr, turnauth.ErrKeysUnavailable) {
+					w.Header().Set("Retry-After", "5")
+					Fail(w, http.StatusServiceUnavailable, "ServiceUnavailable", "turn assertion verification keys are temporarily unavailable")
+					return
+				}
+				Fail(w, http.StatusForbidden, "Forbidden", "invalid turn assertion")
+				return
+			}
+			actor = verified
+		case req.IsResource() && req.Resource == install.MCPResource && turnVerifier != nil && turnauth.IsAgentServiceAccount(caller.GetName()):
+			Fail(w, http.StatusForbidden, "Forbidden", "turn assertion required for agent service account")
+			return
+		}
+		if actor != nil && actor.User != nil && reviewer != nil {
+			if status, code, msg := authorizeTurnActor(r, reviewer, req, actor.User); status != 0 {
+				Fail(w, status, code, msg)
+				return
+			}
+		}
 		client, config, err := clients.ForConfig(r.Context(), req.Cluster)
 		if err != nil {
 			// Not bound, or bound a moment ago and not engaged yet.
@@ -876,6 +930,7 @@ func (a Addon) handlerWithBase(clients *workspaces.Dynamic, reviewer *virtualwor
 			directoryCache: dirCache,
 			turnID:         turnID,
 			turnToken:      turnToken,
+			Actor:          actor,
 		})
 	})
 }

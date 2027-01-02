@@ -61,6 +61,12 @@ const (
 	HarnessToolsWorkspace = "workspace"
 	// HarnessTurnParam names the turn a harness runs.
 	HarnessTurnParam = "turn"
+	// HarnessTurnProofParam carries the per-turn HMAC proof authenticating
+	// ?turn=<turnID> on the agents MCP gateway and self-configuration endpoint.
+	HarnessTurnProofParam = "turnProof"
+	// HarnessTurnProofHeader is the HTTP header alternative for the per-turn
+	// HMAC proof (used by direct HTTP callers).
+	HarnessTurnProofHeader = "X-Railgrid-Turn-Proof"
 )
 
 // ErrNoHarnessWorkspace is a turn that is given no tools of its workspace.
@@ -69,7 +75,16 @@ var ErrNoHarnessWorkspace = errors.New("the turn reaches no tools of its workspa
 // HarnessWorkspaceMCPURL is where the harness of turnID finds its
 // workspace's tools: the add-on's mcp resource in cluster, through kcp at hub.
 func HarnessWorkspaceMCPURL(hub, cluster, turnID string) string {
+	return HarnessWorkspaceMCPURLWithProof(hub, cluster, turnID, "")
+}
+
+// HarnessWorkspaceMCPURLWithProof is HarnessWorkspaceMCPURL with an optional
+// per-turn HMAC proof query parameter attached when proof is non-empty.
+func HarnessWorkspaceMCPURLWithProof(hub, cluster, turnID, proof string) string {
 	query := url.Values{HarnessToolsParam: {HarnessToolsWorkspace}, HarnessTurnParam: {turnID}}
+	if proof != "" {
+		query.Set(HarnessTurnProofParam, proof)
+	}
 	return hub + "/clusters/" + url.PathEscape(cluster) + "/apis/" + agentsv1alpha1.GroupName + "/" + agentsv1alpha1.Version + "/" +
 		agentsv1alpha1.MCPResource + "?" + query.Encode()
 }
@@ -82,7 +97,11 @@ func (a *Adapter) harnessWorkspaceMCP(tp *TurnPlan, cluster string, turn assista
 	if a.hubURL == "" || token == "" || a.addons == nil || tp.Agent.Spec.EffectiveWorkspaceAccess() == agentsv1alpha1.WorkspaceAccessNone {
 		return nil
 	}
-	return []runner.MCPServer{{Name: HarnessWorkspaceMCPName, URL: HarnessWorkspaceMCPURL(a.hubURL, cluster, turn.ID), Token: token}}
+	proof := ComputeGatewayTurnProof(a.signingKey, cluster, string(tp.Agent.UID), turn.ID)
+	if proof == "" {
+		return nil
+	}
+	return []runner.MCPServer{{Name: HarnessWorkspaceMCPName, URL: HarnessWorkspaceMCPURLWithProof(a.hubURL, cluster, turn.ID, proof), Token: token}}
 }
 
 // harnessWorkspacePrompt tells a harness what the server is: it has no other
@@ -148,9 +167,10 @@ func (a *Adapter) HarnessWorkspaceTools(ctx context.Context, scope assistant.Sco
 			return tools.Set{}, nil, err
 		}
 	}
+	agentSA := agentServiceAccount(tp.Agent)
 	sources := []tools.Source{
 		agentSkillsSource{
-			reader: skillReader, addons: a.addons, cluster: scope.Cluster, token: token,
+			reader: skillReader, addons: a.addons, cluster: scope.Cluster, token: token, agentSA: agentSA,
 			pinned: tp.Skills, agentTags: tp.SkillTags,
 		},
 	}
@@ -165,7 +185,15 @@ func (a *Adapter) HarnessWorkspaceTools(ctx context.Context, scope assistant.Sco
 	if HasEdgeWorkspace(session) {
 		skipGroups = append(skipGroups, appsv1alpha1.GroupName)
 	}
-	sources = append(sources, a.addons.sources(ctx, scope.Cluster, true, tp.Background, token, a.signingKey, scope.OwnerUID, turn.ID, nil, false, nil, skipGroups...)...)
+	turnAuth := turnAssertionParams{
+		signer:       a.turnSigner,
+		agentSA:      agentSA,
+		turn:         turn,
+		visibility:   session.Visibility,
+		visibilityFn: a.sessionVisibilityLookup(scope, turn.SessionID),
+		background:   tp.Background,
+	}
+	sources = append(sources, a.addons.sourcesWithTurn(ctx, scope.Cluster, true, tp.Background, token, a.signingKey, scope.OwnerUID, turn.ID, turnAuth, nil, false, nil, skipGroups...)...)
 
 	info := tools.TurnInfo{Scope: scope, SessionID: turn.SessionID, TurnID: turn.ID, Actor: turn.Actor}
 	claimed := map[string]bool{}

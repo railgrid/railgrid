@@ -158,6 +158,28 @@ func VerifyTurnToken(key []byte, cluster, agentUID, turnID, targetGroup, token s
 	return hmac.Equal([]byte(expected), []byte(strings.TrimSpace(token)))
 }
 
+// ComputeGatewayTurnProof derives a per-turn HMAC-SHA256 hex proof authorizing
+// a harness launch's MCP connection to act as turnID on the agents MCP gateway
+// and self-configuration endpoint. Returns "" when key or any tuple element is empty.
+func ComputeGatewayTurnProof(key []byte, cluster, agentUID, turnID string) string {
+	if len(key) == 0 || cluster == "" || agentUID == "" || turnID == "" {
+		return ""
+	}
+	mac := hmac.New(sha256.New, key)
+	_, _ = mac.Write([]byte("gateway-turn-v1:" + cluster + ":" + agentUID + ":" + turnID))
+	return hex.EncodeToString(mac.Sum(nil))
+}
+
+// VerifyGatewayTurnProof checks proof against the expected HMAC for
+// (cluster, agentUID, turnID).
+func VerifyGatewayTurnProof(key []byte, cluster, agentUID, turnID, proof string) bool {
+	expected := ComputeGatewayTurnProof(key, cluster, agentUID, turnID)
+	if expected == "" || proof == "" {
+		return false
+	}
+	return hmac.Equal([]byte(expected), []byte(strings.TrimSpace(proof)))
+}
+
 // RunSubagentAuthAnnotation holds the HMAC signature authorizing a Run CR to
 // create or continue a delegated subagent session.
 const RunSubagentAuthAnnotation = "agents.ai.railgrid.ai/subagent-auth"

@@ -36,6 +36,7 @@ import (
 	"k8s.io/client-go/rest"
 	"k8s.io/klog/v2"
 
+	"github.com/railgrid/railgrid/pkg/addons/sdk/turnauth"
 	"github.com/railgrid/railgrid/pkg/addons/sdk/virtualworkspace"
 )
 
@@ -69,6 +70,9 @@ type Options struct {
 	// (RAILGRID_<NAME>_...), never a generic one such as PORT or
 	// RAILGRID_PROVIDER_KUBECONFIG; nil is os.Getenv.
 	Getenv func(string) string
+	// TurnSigner signs short-lived Ed25519 turn assertions attached to
+	// outbound MCP calls when the module runs hosted in the hub.
+	TurnSigner turnauth.Signer
 }
 
 // Env is Options.Getenv, or os.Getenv.

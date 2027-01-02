@@ -173,10 +173,12 @@ type Turn struct {
 	Cluster   string `json:"cluster"`
 	ID        string `json:"id"`
 	SessionID string `json:"sessionID"`
-	// Actor is the user the turn runs for; Trigger is what started it (a
-	// person, a schedule, a trigger, a channel).
-	Actor   string `json:"actor"`
-	Trigger string `json:"trigger,omitempty"`
+	// Actor is the user the turn runs for; ActorGroups are that user's
+	// authenticated groups when the turn was started by a non-system caller.
+	// Trigger is what started it (a person, a schedule, a trigger, a channel).
+	Actor       string   `json:"actor"`
+	ActorGroups []string `json:"-"`
+	Trigger     string   `json:"trigger,omitempty"`
 	// ClientRequestID makes creation idempotent: a retried create with the
 	// same id returns the turn the first one made.
 	ClientRequestID string     `json:"clientRequestID,omitempty"`

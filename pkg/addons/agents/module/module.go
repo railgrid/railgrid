@@ -54,6 +54,7 @@ import (
 	"github.com/railgrid/railgrid/pkg/addons/sdk/module"
 	"github.com/railgrid/railgrid/pkg/addons/sdk/presence"
 	"github.com/railgrid/railgrid/pkg/addons/sdk/readtools"
+	"github.com/railgrid/railgrid/pkg/addons/sdk/turnauth"
 	"github.com/railgrid/railgrid/pkg/addons/sdk/virtualworkspace"
 	"github.com/railgrid/railgrid/pkg/addons/sdk/vwhealth"
 	"github.com/railgrid/railgrid/pkg/addons/sdk/workloadidentity"
@@ -178,7 +179,29 @@ func (Agents) Start(ctx context.Context, opts module.Options) (mount module.Moun
 	if err != nil {
 		return mount, err
 	}
-	eng, err := newEngine(config, hooks, turns, studioBackends, opts, key)
+	if opts.TurnSigner == nil {
+		agentTurnKeys, err := turnauth.NewSecretKeySource(config, "default", turnauth.TurnKeysSecretName)
+		if err != nil {
+			return mount, fmt.Errorf("turn identity keys: %w", err)
+		}
+		if err := ensureTurnKeysWithRetry(ctx, log, agentTurnKeys); err != nil {
+			return mount, fmt.Errorf("ensuring turn identity keys: %w", err)
+		}
+		if _, err := agentTurnKeys.Keys(ctx); err != nil {
+			return mount, fmt.Errorf("validating turn identity keys: %w", err)
+		}
+		go keepTurnKeysEnsured(ctx, log, agentTurnKeys, time.Minute)
+		opts.TurnSigner = turnauth.NewSigner(agentTurnKeys, nil)
+		log.Info("Turn identity signing enabled", "mode", "dedicated", "secret", "default/"+turnauth.TurnKeysSecretName)
+	} else {
+		log.Info("Turn identity signing enabled", "mode", "hosted")
+	}
+	var turnKey []byte
+	if len(key) > 0 {
+		sum := sha256.Sum256(append([]byte("railgrid-agents-turn-token:"), key...))
+		turnKey = sum[:]
+	}
+	eng, err := newEngine(config, hooks, turns, studioBackends, opts, turnKey)
 	if err != nil {
 		return mount, err
 	}
@@ -213,7 +236,16 @@ func (Agents) Start(ctx context.Context, opts module.Options) (mount module.Moun
 	selfReview, _ := hooks.Identities.(engine.AccessReviewer)
 	// A harness reaches its workspace's tools through the same resource
 	// (mcpserver/gateway.go), opened by the engine as a model turn's are.
-	selfConfigMCP := mcpserver.SelfConfigOptions{Clusters: clusters, Review: selfReview, Turns: turns, Workspace: eng}
+	gwCache := mcpserver.NewGatewayCache()
+	selfConfigMCP := mcpserver.SelfConfigOptions{
+		Clusters:   clusters,
+		Review:     selfReview,
+		Turns:      turns,
+		Workspace:  eng,
+		SigningKey: turnKey,
+		Gateways:   gwCache,
+	}
+	eng.SetVisibilityInvalidator(gwCache.InvalidateSession)
 	// A project an agent creates in a person's chat gets its development
 	// add-on asked for as that person, the same checks of the turn applied.
 	projMod.OnBehalf = selfConfigMCP.PersonOfTurn
@@ -270,12 +302,7 @@ func (Agents) Start(ctx context.Context, opts module.Options) (mount module.Moun
 // newEngine is the assistant turn engine, with the add-on's hooks, on the
 // assistant store. A turn reaches the other add-ons' mcp resources through
 // the kcp the add-on's kubeconfig names, with the Agent's own token.
-func newEngine(config *rest.Config, hooks *engine.Hooks, turns assistantstore.Store, studioBackends appsbackend.Backends, opts module.Options, signingKey []byte) (*engine.Adapter, error) {
-	var turnKey []byte
-	if len(signingKey) > 0 {
-		sum := sha256.Sum256(append([]byte("railgrid-agents-turn-token:"), signingKey...))
-		turnKey = sum[:]
-	}
+func newEngine(config *rest.Config, hooks *engine.Hooks, turns assistantstore.Store, studioBackends appsbackend.Backends, opts module.Options, turnKey []byte) (*engine.Adapter, error) {
 	return engine.New(engine.Options{
 		Hooks:    hooks,
 		Store:    turns,
@@ -285,6 +312,7 @@ func newEngine(config *rest.Config, hooks *engine.Hooks, turns assistantstore.St
 		// tools are the add-on's mcp resource there.
 		HubExternalURL: opts.Env("RAILGRID_HUB_EXTERNAL_URL"),
 		SigningKey:     turnKey,
+		TurnSigner:     opts.TurnSigner,
 		Runtimes: map[string]runtime.Runtime{
 			modelruntime.Name: modelruntime.New(modelruntime.Options{}),
 			harness.Name:      harness.New(harness.Options{}),
@@ -318,4 +346,48 @@ func envOr(opts module.Options, name, fallback string) string {
 		return value
 	}
 	return fallback
+}
+
+func ensureTurnKeysWithRetry(ctx context.Context, log logr.Logger, ks *turnauth.SecretKeySource) error {
+	const maxWait = 60 * time.Second
+	deadline := time.Now().Add(maxWait)
+	delay := 500 * time.Millisecond
+	for {
+		err := ks.Ensure(ctx)
+		if err == nil {
+			return nil
+		}
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		remaining := time.Until(deadline)
+		if remaining <= 0 {
+			return err
+		}
+		sleep := min(delay, remaining)
+		log.Info("Retrying turn identity key ensure", "err", err.Error(), "retryIn", sleep)
+		timer := time.NewTimer(sleep)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return ctx.Err()
+		case <-timer.C:
+		}
+		delay = min(delay*2, 5*time.Second)
+	}
+}
+
+func keepTurnKeysEnsured(ctx context.Context, log logr.Logger, ks *turnauth.SecretKeySource, interval time.Duration) {
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			if err := ks.Ensure(ctx); err != nil && ctx.Err() == nil {
+				log.Error(err, "Re-ensuring turn identity keys failed")
+			}
+		}
+	}
 }

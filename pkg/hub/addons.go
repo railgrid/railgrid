@@ -35,6 +35,7 @@ import (
 	"k8s.io/klog/v2"
 
 	"github.com/railgrid/railgrid/pkg/addons/sdk/module"
+	"github.com/railgrid/railgrid/pkg/addons/sdk/turnauth"
 )
 
 // hostedAddons is what the hub serves of the add-ons it hosts.
@@ -78,7 +79,7 @@ func (o *Options) validateHostedAddons() error {
 
 // startHostedAddons starts every hosted add-on, as itself, and returns what
 // to mount. The add-ons run until ctx ends.
-func (s *Server) startHostedAddons(ctx context.Context) (hostedAddons, error) {
+func (s *Server) startHostedAddons(ctx context.Context, turnSigner turnauth.Signer) (hostedAddons, error) {
 	var out hostedAddons
 	if err := s.opts.validateHostedAddons(); err != nil {
 		return out, err
@@ -100,7 +101,11 @@ func (s *Server) startHostedAddons(ctx context.Context) (hostedAddons, error) {
 		// TODO(module): an add-on that fails or waits for kcp blocks the
 		// hub's start here; start them concurrently and mount each when it
 		// is ready, its readyz failing until then.
-		mount, err := m.Start(ctx, module.Options{Config: config, KubeconfigPath: s.opts.HostedAddonKubeconfigs[name], PathPrefix: prefix})
+		var signer turnauth.Signer
+		if name == "agents" {
+			signer = turnSigner
+		}
+		mount, err := m.Start(ctx, module.Options{Config: config, KubeconfigPath: s.opts.HostedAddonKubeconfigs[name], PathPrefix: prefix, TurnSigner: signer})
 		if err != nil {
 			return out, fmt.Errorf("starting hosted add-on %s: %w", name, err)
 		}

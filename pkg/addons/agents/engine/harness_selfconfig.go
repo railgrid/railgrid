@@ -33,8 +33,18 @@ const HarnessSelfMCPName = "agent"
 // hub, naming the turn the harness runs: where a harness agent configures
 // itself (virtual-workspaces/mcpserver selfconfig.go).
 func HarnessSelfMCPURL(hub, cluster, turnID string) string {
+	return HarnessSelfMCPURLWithProof(hub, cluster, turnID, "")
+}
+
+// HarnessSelfMCPURLWithProof is HarnessSelfMCPURL with an optional per-turn
+// HMAC proof query parameter attached when proof is non-empty.
+func HarnessSelfMCPURLWithProof(hub, cluster, turnID, proof string) string {
+	query := url.Values{HarnessTurnParam: {turnID}}
+	if proof != "" {
+		query.Set(HarnessTurnProofParam, proof)
+	}
 	return hub + "/clusters/" + url.PathEscape(cluster) + "/apis/" + agentsv1alpha1.GroupName + "/" + agentsv1alpha1.Version + "/" +
-		agentsv1alpha1.MCPResource + "?turn=" + url.QueryEscape(turnID)
+		agentsv1alpha1.MCPResource + "?" + query.Encode()
 }
 
 // harnessSelfMCP is the MCP server a harness turn of a self-configuring
@@ -45,5 +55,9 @@ func (a *Adapter) harnessSelfMCP(tp *TurnPlan, cluster string, turn assistant.Tu
 	if a.hubURL == "" || token == "" || !tp.Agent.Spec.SelfConfigEnabled() {
 		return nil
 	}
-	return []runner.MCPServer{{Name: HarnessSelfMCPName, URL: HarnessSelfMCPURL(a.hubURL, cluster, turn.ID), Token: token}}
+	proof := ComputeGatewayTurnProof(a.signingKey, cluster, string(tp.Agent.UID), turn.ID)
+	if proof == "" {
+		return nil
+	}
+	return []runner.MCPServer{{Name: HarnessSelfMCPName, URL: HarnessSelfMCPURLWithProof(a.hubURL, cluster, turn.ID, proof), Token: token}}
 }

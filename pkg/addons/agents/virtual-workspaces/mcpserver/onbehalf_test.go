@@ -18,6 +18,7 @@ package mcpserver
 
 import (
 	"context"
+	"slices"
 	"testing"
 
 	corev1 "k8s.io/api/core/v1"
@@ -46,28 +47,30 @@ func TestPersonOfTurn(t *testing.T) {
 	otherAgent, otherSA := agentObj("other")
 	c := fakes.Client(assistantAgent, assistantSA, otherAgent, otherSA)
 	turns := assistantmemory.New()
-	newTurn := func(owner, session, actor, trigger string, status assistant.TurnStatus) string {
+	newTurn := func(owner, session, actor string, groups []string, trigger string, status assistant.TurnStatus) string {
 		scope := assistant.Scope{Cluster: fakes.Cluster, OwnerKind: engine.OwnerKind, Owner: owner, OwnerUID: owner + "-uid"}
 		if _, err := turns.CreateSession(ctx, assistant.Session{Scope: scope, ID: session, CreatedBy: "alice", Visibility: assistant.VisibilityShared}); err != nil {
 			t.Fatal(err)
 		}
-		turn, _, err := turns.CreateTurn(ctx, assistant.Turn{Cluster: fakes.Cluster, SessionID: session, Status: status, Actor: actor, Trigger: trigger})
+		turn, _, err := turns.CreateTurn(ctx, assistant.Turn{Cluster: fakes.Cluster, SessionID: session, Status: status, Actor: actor, ActorGroups: groups, Trigger: trigger})
 		if err != nil {
 			t.Fatal(err)
 		}
 		return turn.ID
 	}
-	live := newTurn("assistant", "s1", "railgrid:alice@example.com", "chat", assistant.TurnRunning)
-	ended := newTurn("assistant", "s2", "railgrid:alice@example.com", "chat", assistant.TurnCompleted)
-	scheduled := newTurn("assistant", "s3", "schedule/nightly", "schedule", assistant.TurnRunning)
-	others := newTurn("other", "s4", "railgrid:alice@example.com", "chat", assistant.TurnRunning)
+	wantGroups := []string{"system:authenticated", "team:eng"}
+	live := newTurn("assistant", "s1", "railgrid:alice@example.com", wantGroups, "chat", assistant.TurnRunning)
+	ended := newTurn("assistant", "s2", "railgrid:alice@example.com", nil, "chat", assistant.TurnCompleted)
+	scheduled := newTurn("assistant", "s3", "schedule/nightly", nil, "schedule", assistant.TurnRunning)
+	others := newTurn("other", "s4", "railgrid:alice@example.com", nil, "chat", assistant.TurnRunning)
+	sysActor := newTurn("assistant", "s5", "system", nil, "chat", assistant.TurnRunning)
 
 	o := SelfConfigOptions{Clusters: fakes.Manager{C: c}, Turns: turns}
 	sa := &user.DefaultInfo{Name: "system:serviceaccount:default:agent-assistant-x"}
 
 	person, err := o.PersonOfTurn(ctx, fakes.Cluster, sa, live)
-	if err != nil || person.GetName() != "railgrid:alice@example.com" || len(person.GetGroups()) != 0 {
-		t.Fatalf("live chat turn: %v %v", person, err)
+	if err != nil || person.GetName() != "railgrid:alice@example.com" || !slices.Equal(person.GetGroups(), wantGroups) {
+		t.Fatalf("live chat turn: %v groups=%v err=%v", person, person.GetGroups(), err)
 	}
 	for name, tc := range map[string]struct {
 		caller user.Info
@@ -76,6 +79,7 @@ func TestPersonOfTurn(t *testing.T) {
 		"an ended turn":              {sa, ended},
 		"a scheduled turn":           {sa, scheduled},
 		"another agent's turn":       {sa, others},
+		"system actor":               {sa, sysActor},
 		"no turn":                    {sa, ""},
 		"an unknown turn":            {sa, "nope"},
 		"a person, not an agent":     {&user.DefaultInfo{Name: "railgrid:alice@example.com"}, live},

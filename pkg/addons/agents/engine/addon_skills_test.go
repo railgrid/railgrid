@@ -229,7 +229,7 @@ func TestAgentSkillsIsolatesAddonsAndSkipsNoResourceCapsAndOversized(t *testing.
 	if err != nil {
 		t.Fatal(err)
 	}
-	sources, err := endpoints.skillSources(t.Context(), cluster, "tok", nil)
+	sources, err := endpoints.skillSources(t.Context(), cluster, "tok", "", nil)
 	if err != nil {
 		t.Fatalf("skillSources: %v", err)
 	}
@@ -284,7 +284,7 @@ func TestOrgAddonBindingNameAndVersionErrorWarning(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	sources, err := endpoints.skillSources(t.Context(), cluster, "tok", nil)
+	sources, err := endpoints.skillSources(t.Context(), cluster, "tok", "", nil)
 	if err != nil {
 		t.Fatalf("skillSources: %v", err)
 	}
@@ -342,7 +342,7 @@ func TestReadAddonSkillFilesDoesNotFollowRedirects(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	sources, err := endpoints.skillSources(t.Context(), cluster, "secret-agent-sa-token", nil)
+	sources, err := endpoints.skillSources(t.Context(), cluster, "secret-agent-sa-token", "", nil)
 	if err != nil {
 		t.Fatalf("skillSources: %v", err)
 	}
@@ -480,28 +480,28 @@ func TestAddonSkillSourcesCachedAcrossCalls(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := endpoints.skillSources(t.Context(), cluster, "tok-a", nil); err != nil {
+	if _, err := endpoints.skillSources(t.Context(), cluster, "tok-a", "", nil); err != nil {
 		t.Fatalf("first skillSources: %v", err)
 	}
-	if _, err := endpoints.skillSources(t.Context(), cluster, "tok-a", nil); err != nil {
+	if _, err := endpoints.skillSources(t.Context(), cluster, "tok-a", "", nil); err != nil {
 		t.Fatalf("second skillSources: %v", err)
 	}
 	// Same turn add-on tools listing also reuses bindings & version caches.
-	_ = endpoints.sources(t.Context(), cluster, false, false, func(context.Context) (string, error) { return "tok-a", nil }, nil, "", "", nil, false, nil)
+	_ = endpoints.sourcesWithTurn(t.Context(), cluster, false, false, func(context.Context) (string, error) { return "tok-a", nil }, nil, "", "", turnAssertionParams{}, nil, false, nil)
 
 	firstMCP := mcpHits.Load()
 	if bindingHits.Load() != 1 || versionHits.Load() != 1 || firstMCP == 0 {
 		t.Fatalf("expected bindings=1 versions=1 on cache hit, got bindings=%d versions=%d mcp=%d", bindingHits.Load(), versionHits.Load(), firstMCP)
 	}
 	// Repeat skillSources must not re-dial the MCP endpoint.
-	if _, err := endpoints.skillSources(t.Context(), cluster, "tok-a", nil); err != nil {
+	if _, err := endpoints.skillSources(t.Context(), cluster, "tok-a", "", nil); err != nil {
 		t.Fatalf("third skillSources: %v", err)
 	}
 	if mcpHits.Load() != firstMCP {
 		t.Fatalf("expected cached skill source to avoid extra MCP hits (%d -> %d)", firstMCP, mcpHits.Load())
 	}
 	// Distinct bearer token must maintain its own cache entry for RBAC isolation.
-	if _, err := endpoints.skillSources(t.Context(), cluster, "tok-b", nil); err != nil {
+	if _, err := endpoints.skillSources(t.Context(), cluster, "tok-b", "", nil); err != nil {
 		t.Fatalf("distinct token skillSources: %v", err)
 	}
 	if bindingHits.Load() != 2 || mcpHits.Load() == firstMCP {
@@ -673,7 +673,7 @@ func TestSkillSourcesParallelizesAllowGroupChecksAndPreservesOrder(t *testing.T)
 	var seenMu sync.Mutex
 	var seen []string
 	bothStarted := make(chan struct{})
-	sources, err := endpoints.skillSources(t.Context(), cluster, "tok", func(ctx context.Context, group string) (bool, error) {
+	sources, err := endpoints.skillSources(t.Context(), cluster, "tok", "", func(ctx context.Context, group string) (bool, error) {
 		cur := inFlight.Add(1)
 		for {
 			prev := maxSeen.Load()
@@ -735,7 +735,7 @@ func TestSkillSourcesReturnsRootAllowGroupErrorOverContextCanceled(t *testing.T)
 
 	sentinelErr := errors.New("sar boom")
 	alphaStarted := make(chan struct{})
-	_, gotErr := endpoints.skillSources(t.Context(), cluster, "tok", func(ctx context.Context, group string) (bool, error) {
+	_, gotErr := endpoints.skillSources(t.Context(), cluster, "tok", "", func(ctx context.Context, group string) (bool, error) {
 		if group == "alpha.railgrid.ai" {
 			close(alphaStarted)
 			<-ctx.Done()
