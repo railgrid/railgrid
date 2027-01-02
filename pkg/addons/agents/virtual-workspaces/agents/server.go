@@ -90,7 +90,7 @@ var (
 var verbs = map[string]map[string]verb{
 	"agents": {
 		"run":                {methods: methodPost, handler: (*Server).runAgent},
-		"inbox":              {methods: methodGet, handler: (*Server).inbox},
+		"inbox-item-list":    {methods: methodGet, handler: (*Server).inbox},
 		"attachments":        {methods: methodAny, tail: true, handler: (*Server).attachments},
 		"annotation-capture": {methods: methodPost, handler: (*Server).annotationCapture},
 		"skill-catalog":      {methods: methodGet, handler: (*Server).skillCatalog},
@@ -103,7 +103,7 @@ var verbs = map[string]map[string]verb{
 		"resolve-turn":          {methods: methodPost, handler: (*Server).resolveTurn},
 		"wake":                  {methods: methodPost, handler: (*Server).wakeAgent},
 		"update-subagent-group": {methods: methodPost, handler: (*Server).updateSubagentGroup},
-		"children":              {methods: methodGet, handler: (*Server).listChildren},
+		"child-list":            {methods: methodGet, handler: (*Server).listChildren},
 		// Server-tracked pull requests per session (pull_request_verbs.go).
 		"pull-requests": {methods: methodGetDelete, handler: (*Server).sessionPullRequests},
 		// Shared session ephemeral viewer presence and typing indicators (presence_verbs.go).
@@ -115,8 +115,8 @@ var verbs = map[string]map[string]verb{
 		"trace":  {methods: methodGet, handler: (*Server).traceRun},
 		"wait":   {methods: methodGet, handler: (*Server).waitRun},
 		// What a repository run handed back (artifact_verbs.go).
-		"artifacts": {methods: methodGet, handler: (*Server).runArtifacts},
-		"artifact":  {methods: methodPost, handler: (*Server).runArtifact},
+		"artifact-list": {methods: methodGet, handler: (*Server).runArtifacts},
+		"artifact":      {methods: methodPost, handler: (*Server).runArtifact},
 	},
 	"schedules": {
 		"run":    {methods: methodPost, handler: (*Server).runSchedule},

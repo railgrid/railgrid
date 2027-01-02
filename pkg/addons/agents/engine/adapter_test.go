@@ -760,7 +760,7 @@ func TestChatTurnThroughTheVerbs(t *testing.T) {
 	}
 
 	var items struct{ Items []assistant.Item }
-	f.invoke("items", map[string]any{"sessionID": session.ID}, &items)
+	f.invoke("item-list", map[string]any{"sessionID": session.ID}, &items)
 	if len(items.Items) != 4 {
 		t.Errorf("%d items in the transcript", len(items.Items))
 	}
@@ -783,7 +783,7 @@ func TestApprovalThroughTheInboxAndRespond(t *testing.T) {
 		t.Fatal("the call ran before anyone approved it")
 	}
 
-	resp, err := http.Get(f.url("agents", "helper", "inbox"))
+	resp, err := http.Get(f.url("agents", "helper", "inbox-item-list"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1207,12 +1207,12 @@ func TestSideQuestionPromotionCascade(t *testing.T) {
 	// Bob can now see the parent and both its active and archived side questions,
 	// while alice's unrelated private thread stays hidden.
 	var bobSessions struct{ Items []assistant.Session }
-	f.invokeAs("bob", "sessions", map[string]any{}, &bobSessions)
+	f.invokeAs("bob", "session-list", map[string]any{}, &bobSessions)
 	if len(bobSessions.Items) != 2 {
 		t.Fatalf("bob active sessions = %+v, want parent + activeSQ", bobSessions.Items)
 	}
 	var bobArchived struct{ Items []assistant.Session }
-	f.invokeAs("bob", "sessions", map[string]any{"archived": true}, &bobArchived)
+	f.invokeAs("bob", "session-list", map[string]any{"archived": true}, &bobArchived)
 	if len(bobArchived.Items) != 1 || bobArchived.Items[0].ID != archivedSQ.ID {
 		t.Fatalf("bob archived sessions = %+v, want archivedSQ", bobArchived.Items)
 	}

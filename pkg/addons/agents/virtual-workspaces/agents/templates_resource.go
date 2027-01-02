@@ -18,7 +18,7 @@ package agents
 
 // The agent template catalog, a resource of the workspace:
 //
-//	GET agent-templates   every built-in template, whole
+//	GET agent-template-list   every built-in template, whole
 //
 // The catalog is shipped content with nothing of the workspace in it; the
 // create page instantiates a template and writes the Agent and its
@@ -31,7 +31,7 @@ import (
 )
 
 // ResourceAgentTemplates is the workspace's agent template catalog.
-const ResourceAgentTemplates = "agent-templates"
+const ResourceAgentTemplates = "agent-template-list"
 
 // templatesNote tells a reader how a template's slots are filled.
 const templatesNote = "Wiring values are object names in this workspace: a Model for model, a Channel for channel, " +

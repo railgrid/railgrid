@@ -3,7 +3,7 @@
 // which Model, Channel, ToolConnection or machine.
 //
 // This is the TypeScript twin of pkg/addons/agents/templates (Go). The
-// catalog is the workspace's agent-templates resource (api.agentTemplates);
+// catalog is the workspace's agent-template-list resource (api.agentTemplates);
 // instantiateTemplate is templates.Instantiate, and agent-template.test.ts
 // holds it to the same output for the built-ins.
 

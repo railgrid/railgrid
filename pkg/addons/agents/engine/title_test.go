@@ -652,7 +652,7 @@ func TestSessionTitleSkipsBackgroundRunsAndHarnessUsesFirstLine(t *testing.T) {
 	f.events(session.ID, assistant.EventSessionUpdated)
 
 	var snap assistant.SessionSnapshot
-	f.invoke("items", map[string]any{"sessionID": session.ID}, &snap)
+	f.invoke("item-list", map[string]any{"sessionID": session.ID}, &snap)
 	if snap.Session.Title != "Inspect harness workspace files" {
 		t.Fatalf("harness fallback title = %q, want %q", snap.Session.Title, "Inspect harness workspace files")
 	}
@@ -754,7 +754,7 @@ func TestHarnessSessionTitleLifecycleCoalescingAndProtection(t *testing.T) {
 		deadline := time.Now().Add(5 * time.Second)
 		var snap assistant.SessionSnapshot
 		for time.Now().Before(deadline) {
-			f.invoke("items", map[string]any{"sessionID": sessionID}, &snap)
+			f.invoke("item-list", map[string]any{"sessionID": sessionID}, &snap)
 			if snap.Session.Title == want {
 				return snap
 			}
@@ -817,7 +817,7 @@ func TestHarnessSessionTitleLifecycleCoalescingAndProtection(t *testing.T) {
 		cfg.OnSessionTitle(context.Background(), "Should Not Overwrite")
 		f.adapter.Close()
 		var afterClose assistant.SessionSnapshot
-		f.invoke("items", map[string]any{"sessionID": session.ID}, &afterClose)
+		f.invoke("item-list", map[string]any{"sessionID": session.ID}, &afterClose)
 		if afterClose.Session.Title != "ACP Title Sync" {
 			t.Fatalf("manual same-text rename overwritten: got %q", afterClose.Session.Title)
 		}

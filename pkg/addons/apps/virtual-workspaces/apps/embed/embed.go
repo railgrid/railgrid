@@ -15,7 +15,7 @@ limitations under the License.
 */
 
 // Package embed serves the projects/{name}/embed and
-// studios/{name}/embeddable-projects verbs for embedding promoted Railgrid
+// studios/{name}/embeddable-project-list verbs for embedding promoted Railgrid
 // Projects in work-suite surfaces.
 package embed
 
@@ -71,7 +71,7 @@ func (s *Server) Table() verbs.Table {
 			"embed": verbs.Get(s.getProjectEmbed),
 		},
 		verbs.StudiosResource: {
-			"embeddable-projects": verbs.Get(s.listEmbeddableProjects),
+			"embeddable-project-list": verbs.Get(s.listEmbeddableProjects),
 		},
 	}
 }
@@ -183,7 +183,7 @@ func (s *Server) listEmbeddableProjects(w http.ResponseWriter, r *http.Request, 
 				verbs.WriteError(w, r, call, err)
 				return
 			}
-			logger.Error(err, "skipping project in embeddable-projects list", "project", p.Name)
+			logger.Error(err, "skipping project in embeddable-project-list list", "project", p.Name)
 			continue
 		}
 		items = append(items, EmbeddableProjectItem{

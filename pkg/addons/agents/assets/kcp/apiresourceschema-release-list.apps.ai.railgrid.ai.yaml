@@ -1,20 +1,21 @@
 apiVersion: apis.kcp.io/v1alpha1
 kind: APIResourceSchema
 metadata:
-  name: v261205-7f985ee35.items.agents.ai.railgrid.ai
+  name: v270101-604845763.release-list.apps.ai.railgrid.ai
 spec:
-  group: agents.ai.railgrid.ai
+  group: apps.ai.railgrid.ai
   names:
-    kind: ItemsRequest
-    listKind: ItemsRequestList
-    plural: items
-    singular: itemsrequest
+    kind: ReleaseListRequest
+    listKind: ReleaseListRequestList
+    plural: release-list
+    singular: releaselistrequest
   scope: Cluster
   versions:
   - name: v1alpha1
     schema:
-      description: 'ItemsRequest is the payload of the "items" verb: page a session''s
-        transcript.'
+      description: |-
+        ReleaseListRequest is the payload of the "release-list" custom subresource on projects: it
+        is the project's releases.
       properties:
         apiVersion:
           description: |-
@@ -24,7 +25,7 @@ spec:
             More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources
           type: string
         input:
-          description: Input is the request body.
+          description: Input is the request body's "input" member.
           type: object
           x-kubernetes-preserve-unknown-fields: true
         kind:
@@ -37,10 +38,6 @@ spec:
           type: string
         metadata:
           type: object
-        result:
-          description: Result is the response body.
-          type: object
-          x-kubernetes-preserve-unknown-fields: true
       type: object
     served: true
     storage: true

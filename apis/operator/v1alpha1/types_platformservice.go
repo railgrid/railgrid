@@ -55,7 +55,6 @@ const (
 // +kubebuilder:validation:Enum=Retain;Delete
 type ServiceDeletionPolicy string
 
-// +kubebuilder:object:root=true
 // +kubebuilder:subresource:status
 // +kubebuilder:resource:scope=Namespaced,categories=railgrid
 // +kubebuilder:printcolumn:name="Platform",type="string",JSONPath=".spec.platformRef.name"
@@ -96,7 +95,6 @@ type PlatformService struct {
 	Status PlatformServiceStatus `json:"status,omitempty"`
 }
 
-// +kubebuilder:object:root=true
 // +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
 
 // PlatformServiceList is a list of PlatformServices.

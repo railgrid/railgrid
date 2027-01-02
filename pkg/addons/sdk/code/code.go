@@ -40,13 +40,13 @@ const (
 
 // Repository verb names matching pkg/addons/code/assets/kcp/apiexport.yaml.
 const (
-	VerbBranches          = "branches"
+	VerbBranchList        = "branch-list"
 	VerbBranchHead        = "branch-head"
 	VerbFindPullRequest   = "find-pull-request"
 	VerbPullRequest       = "pull-request"
 	VerbCreatePullRequest = "create-pull-request"
 	VerbFeedback          = "feedback"
-	VerbComments          = "comments"
+	VerbCommentList       = "comment-list"
 	VerbPrepareSnapshot   = "prepare-snapshot"
 	VerbPublishSnapshot   = "publish-snapshot"
 	VerbCommit            = "commit"

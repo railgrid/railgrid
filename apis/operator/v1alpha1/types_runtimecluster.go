@@ -35,7 +35,6 @@ const (
 	RuntimeClusterConditionGatewayReady = "GatewayReady"
 )
 
-// +kubebuilder:object:root=true
 // +kubebuilder:subresource:status
 // +kubebuilder:resource:scope=Namespaced,categories=railgrid
 // +kubebuilder:printcolumn:name="Kro",type="string",JSONPath=".status.kroVersion"
@@ -56,7 +55,6 @@ type RuntimeCluster struct {
 	Status RuntimeClusterStatus `json:"status,omitempty"`
 }
 
-// +kubebuilder:object:root=true
 // +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
 
 // RuntimeClusterList is a list of RuntimeClusters.

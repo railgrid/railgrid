@@ -24,7 +24,7 @@ import (
 // the unit of permission. Granting someone a Model is granting them that
 // model on that provider's key, without the key.
 //
-// +kubebuilder:object:root=true
+// +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
 // +kubebuilder:storageversion
 // +kubebuilder:subresource:status
 // +kubebuilder:resource:scope=Cluster,categories=railgrid
@@ -164,7 +164,7 @@ const ReasonDefaultOverridden = "DefaultOverridden"
 
 // ModelList is a list of Models.
 //
-// +kubebuilder:object:root=true
+// +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
 type ModelList struct {
 	metav1.TypeMeta `json:",inline"`
 	metav1.ListMeta `json:"metadata,omitempty"`

@@ -352,7 +352,7 @@ func TestCodeAddon(t *testing.T) {
 		_ = json.Unmarshal(raw, &envelope)
 		return resp.StatusCode, envelope
 	}
-	branches := "/clusters/" + teamCluster + codeAPI + "/repositories/demo/branches"
+	branches := "/clusters/" + teamCluster + codeAPI + "/repositories/demo/branch-list"
 	input := map[string]any{
 		"repository": "acme/demo", "repositoryUID": string(repository.GetUID()), "connectionUID": string(connection.GetUID()), "page": 1,
 	}

@@ -42,11 +42,11 @@ import (
 
 // The verbs, each also a "<resource>/<verb>" entry of the add-on's APIExport.
 const (
-	Sessions       = "sessions"
+	Sessions       = "session-list"
 	CreateSession  = "create-session"
 	EditSession    = "edit-session"
 	DiscardSession = "discard-session"
-	Items          = "items"
+	Items          = "item-list"
 	Events         = "events"
 	Turn           = "turn"
 	Steer          = "steer"
@@ -203,7 +203,7 @@ type editSessionInput struct {
 	Archived   *bool                 `json:"archived,omitempty"`
 }
 
-// itemsInput configures the "items" snapshot verb: omitting both After and
+// itemsInput configures the "item-list" snapshot verb: omitting both After and
 // Before returns the newest Limit items in ascending sequence order; setting
 // Before or After pages older or newer items in ascending order.
 type itemsInput struct {

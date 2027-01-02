@@ -31,7 +31,6 @@ const (
 	ScheduleTypeHeartbeat = "heartbeat"
 )
 
-// +kubebuilder:object:root=true
 // +kubebuilder:subresource:status
 // +kubebuilder:resource:path=schedules,singular=schedule,scope=Cluster,shortName=sched
 // +kubebuilder:printcolumn:name="Agent",type=string,JSONPath=".spec.agentRef"
@@ -134,7 +133,6 @@ type ScheduleStatus struct {
 	Conditions []metav1.Condition `json:"conditions,omitempty"`
 }
 
-// +kubebuilder:object:root=true
 // +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
 
 // ScheduleList contains a list of Schedules.

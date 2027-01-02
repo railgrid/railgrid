@@ -17,7 +17,7 @@ limitations under the License.
 // Package skills serves a project's skill catalog: the skills its assistant
 // may use, and their lifecycle.
 //
-//	projects/{project}  skills, skill-detail, skills-create, skills-import,
+//	projects/{project}  skill-list, skill-detail, skills-create, skills-import,
 //	                    skills-activation, skill-export/{name}, skill/{name}
 //
 // The catalog is the workspace's (pkg/addons/ai/skills, Resolve) under the
@@ -80,7 +80,7 @@ func New(opts Options) *Server { return &Server{opts: opts} }
 // Table is the skill verbs on projects.
 func (s *Server) Table() verbs.Table {
 	return verbs.Table{verbs.ProjectsResource: {
-		"skills":            verbs.Get(s.list),
+		"skill-list":        verbs.Get(s.list),
 		"skill-detail":      verbs.Get(s.detailByID),
 		"skills-create":     verbs.Post(s.create),
 		"skills-import":     verbs.Post(s.importSkill),
@@ -177,7 +177,7 @@ func Catalog(ctx context.Context, files *workspace.FileStore, c client.Client, c
 	})
 }
 
-// list is GET projects/{project}/skills: the catalog, without the
+// list is GET projects/{project}/skill-list: the catalog, without the
 // instructions.
 func (s *Server) list(w http.ResponseWriter, r *http.Request, call verbs.Call) {
 	p, err := call.Project(r.Context())

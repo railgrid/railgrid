@@ -158,14 +158,14 @@ func TestMonorepoImportAndOverlapRejection(t *testing.T) {
 		t.Fatalf("unexpected development spec: %+v", webView.Development)
 	}
 
-	// import-repositories MUST still return acme-mono despite legacy ProjectLabel and active project web.
-	w = f.call(http.MethodGet, verbs.StudiosResource, "studio", "import-repositories", "", "", nil)
+	// import-repository-list MUST still return acme-mono despite legacy ProjectLabel and active project web.
+	w = f.call(http.MethodGet, verbs.StudiosResource, "studio", "import-repository-list", "", "", nil)
 	var imports struct {
 		Repositories []importRepositoryView `json:"repositories"`
 	}
 	result(t, w, &imports)
 	if len(imports.Repositories) != 1 || imports.Repositories[0].ProjectCount != 1 || imports.Repositories[0].DefaultBranch != "main" {
-		t.Fatalf("unexpected import-repositories: %+v", imports.Repositories)
+		t.Fatalf("unexpected import-repository-list: %+v", imports.Repositories)
 	}
 
 	// Overlapping nested path must be rejected with 409 Conflict.
@@ -282,7 +282,7 @@ func TestMonorepoFileBoundaryAndOwnership(t *testing.T) {
 	}
 
 	// Default listFiles returns closure only.
-	w := f.call(http.MethodGet, verbs.ProjectsResource, "web", "files", "", "", nil)
+	w := f.call(http.MethodGet, verbs.ProjectsResource, "web", "file-list", "", "", nil)
 	var closureList listFilesView
 	result(t, w, &closureList)
 	if len(closureList.Files) != 2 || closureList.Scope != "closure" {
@@ -290,7 +290,7 @@ func TestMonorepoFileBoundaryAndOwnership(t *testing.T) {
 	}
 
 	// scope=workspace returns full tree with sibling ownership metadata.
-	w = f.call(http.MethodGet, verbs.ProjectsResource, "web", "files", "scope=workspace", "", nil)
+	w = f.call(http.MethodGet, verbs.ProjectsResource, "web", "file-list", "scope=workspace", "", nil)
 	var fullList listFilesView
 	result(t, w, &fullList)
 	if len(fullList.Files) != 4 {
@@ -391,7 +391,7 @@ func TestMonorepoRestoreAndViewAndCheckpoints(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Checkpoints must flag missing root .github/workflows/build-web.yaml.
-	w = f.call(http.MethodGet, verbs.ProjectsResource, "web", "checkpoints", "", "", nil)
+	w = f.call(http.MethodGet, verbs.ProjectsResource, "web", "checkpoint-list", "", "", nil)
 	var cps checkpointsView
 	result(t, w, &cps)
 	foundCIBlock := false
@@ -415,7 +415,7 @@ func TestMonorepoRestoreAndViewAndCheckpoints(t *testing.T) {
 		t.Fatalf("expected seededWorkflow=.github/workflows/build-web.yaml, got %+v", scafResp)
 	}
 	// Checkpoints should now be done!
-	w = f.call(http.MethodGet, verbs.ProjectsResource, "web", "checkpoints", "", "", nil)
+	w = f.call(http.MethodGet, verbs.ProjectsResource, "web", "checkpoint-list", "", "", nil)
 	result(t, w, &cps)
 	for _, cp := range cps.Items {
 		if cp.Key == checkpointCI && cp.State != checkpointDone {
@@ -1009,7 +1009,7 @@ func TestRound2SecurityBoundariesAndRBACAndWorkflows(t *testing.T) {
 	if _, err := f.files.WriteFile(f.ledgerCtx(), scope, workspace.WriteOptions{Path: "pnpm-lock.yaml", Content: "lockfileVersion: 9"}); err != nil {
 		t.Fatal(err)
 	}
-	w = f.call(http.MethodGet, verbs.ProjectsResource, "api", "files", "", "", nil)
+	w = f.call(http.MethodGet, verbs.ProjectsResource, "api", "file-list", "", "", nil)
 	var list listFilesView
 	result(t, w, &list)
 	foundRoot := false
@@ -1048,12 +1048,12 @@ func TestRound2SecurityBoundariesAndRBACAndWorkflows(t *testing.T) {
 		t.Fatalf("expected 409 on restore when PathOverlap, got %d %s", w.Code, w.Body.String())
 	}
 
-	// P1 #3: Reviewer nil -> 503 and deny -> 403 on create-project(existingRepositoryRef) and import-repositories.
+	// P1 #3: Reviewer nil -> 503 and deny -> 403 on create-project(existingRepositoryRef) and import-repository-list.
 	f.server.opts.Reviewer = nil
 	f.table = f.server.Table()
-	w = f.call(http.MethodGet, verbs.StudiosResource, "studio", "import-repositories", "", "", nil)
+	w = f.call(http.MethodGet, verbs.StudiosResource, "studio", "import-repository-list", "", "", nil)
 	if w.Code != http.StatusServiceUnavailable {
-		t.Fatalf("expected 503 for import-repositories with nil Reviewer, got %d", w.Code)
+		t.Fatalf("expected 503 for import-repository-list with nil Reviewer, got %d", w.Code)
 	}
 	w = f.call(http.MethodPost, verbs.StudiosResource, "studio", "create-project", "", input(map[string]any{
 		"name": "x", "displayName": "X", "existingRepositoryRef": "acme-mono", "path": "apps/x",
@@ -1064,9 +1064,9 @@ func TestRound2SecurityBoundariesAndRBACAndWorkflows(t *testing.T) {
 	deny := &staticReviewer{allow: false}
 	f.server.opts.Reviewer = deny
 	f.table = f.server.Table()
-	w = f.call(http.MethodGet, verbs.StudiosResource, "studio", "import-repositories", "", "", nil)
+	w = f.call(http.MethodGet, verbs.StudiosResource, "studio", "import-repository-list", "", "", nil)
 	if w.Code != http.StatusForbidden {
-		t.Fatalf("expected 403 for import-repositories when denied, got %d", w.Code)
+		t.Fatalf("expected 403 for import-repository-list when denied, got %d", w.Code)
 	}
 	w = f.call(http.MethodPost, verbs.StudiosResource, "studio", "create-project", "", input(map[string]any{
 		"name": "x", "displayName": "X", "existingRepositoryRef": "acme-mono", "path": "apps/x",

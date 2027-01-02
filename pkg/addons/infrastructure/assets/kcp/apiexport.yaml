@@ -67,7 +67,7 @@ spec:
   # it by the hub. Called, it answers a one-use URL that signs a browser in.
   - group: infrastructure.railgrid.ai
     name: instances/access
-    schema: v261205-0eef8fd59.access.infrastructure.railgrid.ai
+    schema: v270101-604845763.access.infrastructure.railgrid.ai
     storage:
       virtual:
         reference:
@@ -79,7 +79,7 @@ spec:
   # runtime cluster, mounted at RAILGRID_ACTIONS_TOKEN_FILE.
   - group: infrastructure.railgrid.ai
     name: instances/actions-credential
-    schema: v261205-0eef8fd59.actions-credential.infrastructure.railgrid.ai
+    schema: v270101-604845763.actions-credential.infrastructure.railgrid.ai
     storage:
       virtual:
         reference:
@@ -88,7 +88,7 @@ spec:
           name: infrastructure
   - group: infrastructure.railgrid.ai
     name: instances/env
-    schema: v261204-61929c106.env.infrastructure.railgrid.ai
+    schema: v270101-604845763.env.infrastructure.railgrid.ai
     storage:
       virtual:
         reference:
@@ -97,7 +97,7 @@ spec:
           name: infrastructure
   - group: infrastructure.railgrid.ai
     name: instances/exec
-    schema: v261204-61929c106.exec.infrastructure.railgrid.ai
+    schema: v270101-604845763.exec.infrastructure.railgrid.ai
     storage:
       virtual:
         reference:
@@ -106,7 +106,7 @@ spec:
           name: infrastructure
   - group: infrastructure.railgrid.ai
     name: instances/image-pull-credential
-    schema: v261204-61929c106.image-pull-credential.infrastructure.railgrid.ai
+    schema: v270101-604845763.image-pull-credential.infrastructure.railgrid.ai
     storage:
       virtual:
         reference:
@@ -115,7 +115,7 @@ spec:
           name: infrastructure
   - group: infrastructure.railgrid.ai
     name: instances/log
-    schema: v261204-61929c106.log.infrastructure.railgrid.ai
+    schema: v270101-604845763.log.infrastructure.railgrid.ai
     storage:
       virtual:
         reference:
@@ -124,7 +124,7 @@ spec:
           name: infrastructure
   - group: infrastructure.railgrid.ai
     name: instances/process
-    schema: v261204-61929c106.process.infrastructure.railgrid.ai
+    schema: v270101-604845763.process.infrastructure.railgrid.ai
     storage:
       virtual:
         reference:
@@ -133,7 +133,7 @@ spec:
           name: infrastructure
   - group: infrastructure.railgrid.ai
     name: instances/proxy
-    schema: v261204-61929c106.proxy.infrastructure.railgrid.ai
+    schema: v270101-604845763.proxy.infrastructure.railgrid.ai
     storage:
       virtual:
         reference:
@@ -142,7 +142,7 @@ spec:
           name: infrastructure
   - group: infrastructure.railgrid.ai
     name: instances/restart
-    schema: v261204-61929c106.restart.infrastructure.railgrid.ai
+    schema: v270101-604845763.restart.infrastructure.railgrid.ai
     storage:
       virtual:
         reference:
@@ -151,7 +151,7 @@ spec:
           name: infrastructure
   - group: infrastructure.railgrid.ai
     name: instances/runtime-status
-    schema: v261204-61929c106.runtime-status.infrastructure.railgrid.ai
+    schema: v270101-604845763.runtime-status.infrastructure.railgrid.ai
     storage:
       virtual:
         reference:
@@ -160,7 +160,7 @@ spec:
           name: infrastructure
   - group: infrastructure.railgrid.ai
     name: instances/sync
-    schema: v261204-61929c106.sync.infrastructure.railgrid.ai
+    schema: v270101-604845763.sync.infrastructure.railgrid.ai
     storage:
       virtual:
         reference:
@@ -169,7 +169,7 @@ spec:
           name: infrastructure
   - group: infrastructure.railgrid.ai
     name: instances/workspace
-    schema: v261204-61929c106.workspace.infrastructure.railgrid.ai
+    schema: v270101-604845763.workspace.infrastructure.railgrid.ai
     storage:
       virtual:
         reference:

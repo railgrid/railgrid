@@ -18,7 +18,7 @@ package agents
 
 // What a repository run handed back:
 //
-//	GET  runs/{name}/artifacts  the receipts
+//	GET  runs/{name}/artifact-list  the receipts
 //	POST runs/{name}/artifact   one file, {"name": ...}: base64 in JSON
 //
 // The bytes are served only from what the add-on kept and checked again

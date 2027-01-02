@@ -163,7 +163,7 @@ Every verb is a `"<resource>/<verb>"` entry of the APIExport with virtual
 storage: a caller addresses it in kcp like any kube path,
 
 ```
-POST /clusters/{cluster}/apis/code.railgrid.ai/v1alpha1/repositories/{name}/branches
+POST /clusters/{cluster}/apis/code.railgrid.ai/v1alpha1/repositories/{name}/branch-list
 ```
 
 kcp authenticates them, authorizes `create` on the subresource with the
@@ -173,8 +173,8 @@ workspace's RBAC, and forwards the request to the server. The body is
 `repositoryUID` and `connectionUID`: the objects the caller looked at, which
 the server pins against its own read before opening any credential.
 
-On `repositories`: `branches`, `branch-head`, `find-pull-request`,
-`pull-request`, `pull-request-list`, `create-pull-request`, `feedback`, `comments`,
+On `repositories`: `branch-list`, `branch-head`, `find-pull-request`,
+`pull-request`, `pull-request-list`, `create-pull-request`, `feedback`, `comment-list`,
 `prepare-snapshot`, `publish-snapshot`, `stage-snapshot`, `commit`,
 `stage-commit-bundle`, `checkout`, `mint-clone-token`. On `connections`:
 `mint-registry-token`, `repository-list`. On `pullrequests`: `submit-review`, `upsert-comment`,

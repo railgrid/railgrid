@@ -107,7 +107,7 @@ type listFilesView struct {
 	Scope     string          `json:"scope,omitempty"`
 }
 
-// listFiles is GET projects/{project}/files: defaults to the Project's closure
+// listFiles is GET projects/{project}/file-list: defaults to the Project's closure
 // (path + includePaths + workflowFile); pass ?scope=workspace to browse the
 // full shared SourceWorkspace. Each entry reports ownership metadata.
 func (s *Server) listFiles(w http.ResponseWriter, r *http.Request, call verbs.Call) {

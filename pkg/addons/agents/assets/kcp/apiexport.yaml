@@ -342,7 +342,7 @@ spec:
   # Start an unattended run of the agent.
   - group: agents.ai.railgrid.ai
     name: agents/run
-    schema: v261205-7f985ee35.run.agents.ai.railgrid.ai
+    schema: v270101-604845763.run.agents.ai.railgrid.ai
     storage:
       virtual:
         reference:
@@ -351,8 +351,8 @@ spec:
           name: agents
   # The approvals and questions the agent's turns wait on.
   - group: agents.ai.railgrid.ai
-    name: agents/inbox
-    schema: v261205-7f985ee35.inbox.agents.ai.railgrid.ai
+    name: agents/inbox-item-list
+    schema: v270101-fac273137.inbox-item-list.agents.ai.railgrid.ai
     storage:
       virtual:
         reference:
@@ -362,7 +362,7 @@ spec:
   # The files attached to a chat with the agent; the skills its chat offers.
   - group: agents.ai.railgrid.ai
     name: agents/attachments
-    schema: v261205-7f985ee35.attachments.agents.ai.railgrid.ai
+    schema: v270101-604845763.attachments.agents.ai.railgrid.ai
     storage:
       virtual:
         reference:
@@ -371,7 +371,7 @@ spec:
           name: agents
   - group: agents.ai.railgrid.ai
     name: agents/annotation-capture
-    schema: v261224-1f523188e.annotation-capture.agents.ai.railgrid.ai
+    schema: v270101-604845763.annotation-capture.agents.ai.railgrid.ai
     storage:
       virtual:
         reference:
@@ -380,7 +380,7 @@ spec:
           name: agents
   - group: agents.ai.railgrid.ai
     name: agents/skill-catalog
-    schema: v261205-7f985ee35.skill-catalog.agents.ai.railgrid.ai
+    schema: v270101-604845763.skill-catalog.agents.ai.railgrid.ai
     storage:
       virtual:
         reference:
@@ -389,7 +389,7 @@ spec:
           name: agents
   - group: agents.ai.railgrid.ai
     name: agents/skill-detail
-    schema: v261205-7f985ee35.skill-detail.agents.ai.railgrid.ai
+    schema: v270101-604845763.skill-detail.agents.ai.railgrid.ai
     storage:
       virtual:
         reference:
@@ -399,7 +399,7 @@ spec:
   # An attended MCP App result view: a tool call's reviewed app, read again.
   - group: agents.ai.railgrid.ai
     name: agents/mcp-app
-    schema: v261205-0eef8fd59.mcp-app.agents.ai.railgrid.ai
+    schema: v270101-604845763.mcp-app.agents.ai.railgrid.ai
     storage:
       virtual:
         reference:
@@ -419,7 +419,7 @@ spec:
   # Generic delegated subagent verbs: turn token resolution, wake, group status, and children listing.
   - group: agents.ai.railgrid.ai
     name: agents/resolve-turn
-    schema: v261226-f9c813a59.resolve-turn.agents.ai.railgrid.ai
+    schema: v270101-604845763.resolve-turn.agents.ai.railgrid.ai
     storage:
       virtual:
         reference:
@@ -428,7 +428,7 @@ spec:
           name: agents
   - group: agents.ai.railgrid.ai
     name: agents/wake
-    schema: v261226-f9c813a59.wake.agents.ai.railgrid.ai
+    schema: v270101-604845763.wake.agents.ai.railgrid.ai
     storage:
       virtual:
         reference:
@@ -437,7 +437,7 @@ spec:
           name: agents
   - group: agents.ai.railgrid.ai
     name: agents/update-subagent-group
-    schema: v261226-f9c813a59.update-subagent-group.agents.ai.railgrid.ai
+    schema: v270101-604845763.update-subagent-group.agents.ai.railgrid.ai
     storage:
       virtual:
         reference:
@@ -445,8 +445,8 @@ spec:
           kind: EndpointSlice
           name: agents
   - group: agents.ai.railgrid.ai
-    name: agents/children
-    schema: v261226-f9c813a59.children.agents.ai.railgrid.ai
+    name: agents/child-list
+    schema: v270101-604845763.child-list.agents.ai.railgrid.ai
     storage:
       virtual:
         reference:
@@ -455,7 +455,7 @@ spec:
           name: agents
   - group: agents.ai.railgrid.ai
     name: agents/pull-requests
-    schema: v261229-6b1babcfe.pull-requests.agents.ai.railgrid.ai
+    schema: v270101-604845763.pull-requests.agents.ai.railgrid.ai
     storage:
       virtual:
         reference:
@@ -465,7 +465,7 @@ spec:
   # Live ephemeral viewer presence and typing indicators for shared sessions.
   - group: agents.ai.railgrid.ai
     name: agents/presence-stream
-    schema: v261230-2478632ca.presence-stream.agents.ai.railgrid.ai
+    schema: v270101-604845763.presence-stream.agents.ai.railgrid.ai
     storage:
       virtual:
         reference:
@@ -474,7 +474,7 @@ spec:
           name: agents
   - group: agents.ai.railgrid.ai
     name: agents/presence
-    schema: v261230-2478632ca.presence.agents.ai.railgrid.ai
+    schema: v270101-604845763.presence.agents.ai.railgrid.ai
     storage:
       virtual:
         reference:
@@ -484,8 +484,8 @@ spec:
   # The chat verbs, the assistant engine's: sessions, their transcript and
   # journal, turns, and the answers to what a turn waits on.
   - group: agents.ai.railgrid.ai
-    name: agents/sessions
-    schema: v261205-7f985ee35.sessions.agents.ai.railgrid.ai
+    name: agents/session-list
+    schema: v270101-604845763.session-list.agents.ai.railgrid.ai
     storage:
       virtual:
         reference:
@@ -494,7 +494,7 @@ spec:
           name: agents
   - group: agents.ai.railgrid.ai
     name: agents/create-session
-    schema: v261205-7f985ee35.create-session.agents.ai.railgrid.ai
+    schema: v270101-604845763.create-session.agents.ai.railgrid.ai
     storage:
       virtual:
         reference:
@@ -503,7 +503,7 @@ spec:
           name: agents
   - group: agents.ai.railgrid.ai
     name: agents/edit-session
-    schema: v261205-7f985ee35.edit-session.agents.ai.railgrid.ai
+    schema: v270101-604845763.edit-session.agents.ai.railgrid.ai
     storage:
       virtual:
         reference:
@@ -512,7 +512,7 @@ spec:
           name: agents
   - group: agents.ai.railgrid.ai
     name: agents/discard-session
-    schema: v261205-7f985ee35.discard-session.agents.ai.railgrid.ai
+    schema: v270101-604845763.discard-session.agents.ai.railgrid.ai
     storage:
       virtual:
         reference:
@@ -520,8 +520,8 @@ spec:
           kind: EndpointSlice
           name: agents
   - group: agents.ai.railgrid.ai
-    name: agents/items
-    schema: v261205-7f985ee35.items.agents.ai.railgrid.ai
+    name: agents/item-list
+    schema: v270101-604845763.item-list.agents.ai.railgrid.ai
     storage:
       virtual:
         reference:
@@ -530,7 +530,7 @@ spec:
           name: agents
   - group: agents.ai.railgrid.ai
     name: agents/events
-    schema: v261205-7f985ee35.events.agents.ai.railgrid.ai
+    schema: v270101-604845763.events.agents.ai.railgrid.ai
     storage:
       virtual:
         reference:
@@ -539,7 +539,7 @@ spec:
           name: agents
   - group: agents.ai.railgrid.ai
     name: agents/turn
-    schema: v261205-7f985ee35.turn.agents.ai.railgrid.ai
+    schema: v270101-604845763.turn.agents.ai.railgrid.ai
     storage:
       virtual:
         reference:
@@ -548,7 +548,7 @@ spec:
           name: agents
   - group: agents.ai.railgrid.ai
     name: agents/steer
-    schema: v261205-7f985ee35.steer.agents.ai.railgrid.ai
+    schema: v270101-604845763.steer.agents.ai.railgrid.ai
     storage:
       virtual:
         reference:
@@ -557,7 +557,7 @@ spec:
           name: agents
   - group: agents.ai.railgrid.ai
     name: agents/interrupt
-    schema: v261205-7f985ee35.interrupt.agents.ai.railgrid.ai
+    schema: v270101-604845763.interrupt.agents.ai.railgrid.ai
     storage:
       virtual:
         reference:
@@ -566,7 +566,7 @@ spec:
           name: agents
   - group: agents.ai.railgrid.ai
     name: agents/respond
-    schema: v261205-7f985ee35.respond.agents.ai.railgrid.ai
+    schema: v270101-604845763.respond.agents.ai.railgrid.ai
     storage:
       virtual:
         reference:
@@ -575,7 +575,7 @@ spec:
           name: agents
   - group: agents.ai.railgrid.ai
     name: agents/turn-status
-    schema: v261205-7f985ee35.turn-status.agents.ai.railgrid.ai
+    schema: v270101-604845763.turn-status.agents.ai.railgrid.ai
     storage:
       virtual:
         reference:
@@ -585,7 +585,7 @@ spec:
   # Stop a run; read its turn's journal and transcript.
   - group: agents.ai.railgrid.ai
     name: runs/cancel
-    schema: v261205-7f985ee35.cancel.agents.ai.railgrid.ai
+    schema: v270101-604845763.cancel.agents.ai.railgrid.ai
     storage:
       virtual:
         reference:
@@ -594,7 +594,7 @@ spec:
           name: agents
   - group: agents.ai.railgrid.ai
     name: runs/trace
-    schema: v261205-7f985ee35.trace.agents.ai.railgrid.ai
+    schema: v270101-604845763.trace.agents.ai.railgrid.ai
     storage:
       virtual:
         reference:
@@ -604,7 +604,7 @@ spec:
   # The run, once it settles.
   - group: agents.ai.railgrid.ai
     name: runs/wait
-    schema: v261205-7f985ee35.wait.agents.ai.railgrid.ai
+    schema: v270101-604845763.wait.agents.ai.railgrid.ai
     storage:
       virtual:
         reference:
@@ -613,8 +613,8 @@ spec:
           name: agents
   # What a repository run handed back: the receipts, and one file.
   - group: agents.ai.railgrid.ai
-    name: runs/artifacts
-    schema: v261205-7f985ee35d1.artifacts.agents.ai.railgrid.ai
+    name: runs/artifact-list
+    schema: v270101-604845763.artifact-list.agents.ai.railgrid.ai
     storage:
       virtual:
         reference:
@@ -623,7 +623,7 @@ spec:
           name: agents
   - group: agents.ai.railgrid.ai
     name: runs/artifact
-    schema: v261205-7f985ee35d1.artifact.agents.ai.railgrid.ai
+    schema: v270101-604845763.artifact.agents.ai.railgrid.ai
     storage:
       virtual:
         reference:
@@ -633,7 +633,7 @@ spec:
   # Fire a schedule now; pause or resume it.
   - group: agents.ai.railgrid.ai
     name: schedules/run
-    schema: v261205-7f985ee35.run.agents.ai.railgrid.ai
+    schema: v270101-604845763.run.agents.ai.railgrid.ai
     storage:
       virtual:
         reference:
@@ -642,7 +642,7 @@ spec:
           name: agents
   - group: agents.ai.railgrid.ai
     name: schedules/enable
-    schema: v261205-7f985ee35.enable.agents.ai.railgrid.ai
+    schema: v270101-604845763.enable.agents.ai.railgrid.ai
     storage:
       virtual:
         reference:
@@ -653,7 +653,7 @@ spec:
   # resume it; judge a filter against a delivery.
   - group: agents.ai.railgrid.ai
     name: triggers/run
-    schema: v261205-7f985ee35.run.agents.ai.railgrid.ai
+    schema: v270101-604845763.run.agents.ai.railgrid.ai
     storage:
       virtual:
         reference:
@@ -662,7 +662,7 @@ spec:
           name: agents
   - group: agents.ai.railgrid.ai
     name: triggers/enable
-    schema: v261205-7f985ee35.enable.agents.ai.railgrid.ai
+    schema: v270101-604845763.enable.agents.ai.railgrid.ai
     storage:
       virtual:
         reference:
@@ -671,7 +671,7 @@ spec:
           name: agents
   - group: agents.ai.railgrid.ai
     name: triggers/evaluate
-    schema: v261205-7f985ee35.evaluate.agents.ai.railgrid.ai
+    schema: v270101-604845763.evaluate.agents.ai.railgrid.ai
     storage:
       virtual:
         reference:
@@ -681,7 +681,7 @@ spec:
   # What arrived at a webhook; feed a delivery to every routed trigger again.
   - group: agents.ai.railgrid.ai
     name: webhooks/deliveries
-    schema: v261205-7f985ee35.deliveries.agents.ai.railgrid.ai
+    schema: v270101-604845763.deliveries.agents.ai.railgrid.ai
     storage:
       virtual:
         reference:
@@ -690,7 +690,7 @@ spec:
           name: agents
   - group: agents.ai.railgrid.ai
     name: webhooks/run
-    schema: v261205-7f985ee35.run.agents.ai.railgrid.ai
+    schema: v270101-604845763.run.agents.ai.railgrid.ai
     storage:
       virtual:
         reference:
@@ -700,7 +700,7 @@ spec:
   # Send a test message; point the chat service at the inbound URL.
   - group: agents.ai.railgrid.ai
     name: channels/test
-    schema: v261205-7f985ee35.test.agents.ai.railgrid.ai
+    schema: v270101-604845763.test.agents.ai.railgrid.ai
     storage:
       virtual:
         reference:
@@ -709,7 +709,7 @@ spec:
           name: agents
   - group: agents.ai.railgrid.ai
     name: channels/enable-inbound
-    schema: v261205-7f985ee35.enable-inbound.agents.ai.railgrid.ai
+    schema: v270101-604845763.enable-inbound.agents.ai.railgrid.ai
     storage:
       virtual:
         reference:
@@ -719,7 +719,7 @@ spec:
   # The address a person signs a channel's chat service in at.
   - group: agents.ai.railgrid.ai
     name: channels/authorize
-    schema: v261205-7f985ee35.authorize.agents.ai.railgrid.ai
+    schema: v270101-604845763.authorize.agents.ai.railgrid.ai
     storage:
       virtual:
         reference:
@@ -730,7 +730,7 @@ spec:
   # object.
   - group: agents.ai.railgrid.ai
     name: mcp
-    schema: v261205-7f985ee35.mcp.agents.ai.railgrid.ai
+    schema: v270101-604845763.mcp.agents.ai.railgrid.ai
     storage:
       virtual:
         reference:
@@ -740,8 +740,8 @@ spec:
   # The built-in agent templates the create page starts from: a resource of
   # the workspace.
   - group: agents.ai.railgrid.ai
-    name: agent-templates
-    schema: v261205-7f985ee35.agent-templates.agents.ai.railgrid.ai
+    name: agent-template-list
+    schema: v270101-fac273137.agent-template-list.agents.ai.railgrid.ai
     storage:
       virtual:
         reference:
@@ -777,7 +777,7 @@ spec:
       crd: {}
   - group: apps.ai.railgrid.ai
     name: mcp
-    schema: v261209-3a746b432.mcp.apps.ai.railgrid.ai
+    schema: v270101-604845763.mcp.apps.ai.railgrid.ai
     storage:
       virtual:
         reference:
@@ -786,7 +786,7 @@ spec:
           name: agents
   - group: apps.ai.railgrid.ai
     name: projects/sync-development
-    schema: v261205-7f985ee35.sync-development.apps.ai.railgrid.ai
+    schema: v270101-604845763.sync-development.apps.ai.railgrid.ai
     storage:
       virtual:
         reference:
@@ -795,7 +795,7 @@ spec:
           name: agents
   - group: apps.ai.railgrid.ai
     name: projects/restart-development
-    schema: v261205-7f985ee35.restart-development.apps.ai.railgrid.ai
+    schema: v270101-604845763.restart-development.apps.ai.railgrid.ai
     storage:
       virtual:
         reference:
@@ -804,7 +804,7 @@ spec:
           name: agents
   - group: apps.ai.railgrid.ai
     name: projects/development-exec
-    schema: v261212-989c22bc4.development-exec.apps.ai.railgrid.ai
+    schema: v270101-604845763.development-exec.apps.ai.railgrid.ai
     storage:
       virtual:
         reference:
@@ -813,7 +813,7 @@ spec:
           name: agents
   - group: apps.ai.railgrid.ai
     name: projects/development-logs
-    schema: v261205-7f985ee35.development-logs.apps.ai.railgrid.ai
+    schema: v270101-604845763.development-logs.apps.ai.railgrid.ai
     storage:
       virtual:
         reference:
@@ -822,7 +822,7 @@ spec:
           name: agents
   - group: apps.ai.railgrid.ai
     name: projects/development-status
-    schema: v261205-7f985ee35.development-status.apps.ai.railgrid.ai
+    schema: v270101-604845763.development-status.apps.ai.railgrid.ai
     storage:
       virtual:
         reference:
@@ -831,7 +831,7 @@ spec:
           name: agents
   - group: apps.ai.railgrid.ai
     name: projects/authorize-development-preview
-    schema: v261205-7f985ee35.authorize-development-preview.apps.ai.railgrid.ai
+    schema: v270101-604845763.authorize-development-preview.apps.ai.railgrid.ai
     storage:
       virtual:
         reference:
@@ -840,7 +840,7 @@ spec:
           name: agents
   - group: apps.ai.railgrid.ai
     name: projects/preview
-    schema: v261205-7f985ee35.preview.apps.ai.railgrid.ai
+    schema: v270101-604845763.preview.apps.ai.railgrid.ai
     storage:
       virtual:
         reference:
@@ -849,7 +849,7 @@ spec:
           name: agents
   - group: apps.ai.railgrid.ai
     name: projects/publishing
-    schema: v261205-0eef8fd59.publishing.apps.ai.railgrid.ai
+    schema: v270101-604845763.publishing.apps.ai.railgrid.ai
     storage:
       virtual:
         reference:
@@ -858,7 +858,7 @@ spec:
           name: agents
   - group: apps.ai.railgrid.ai
     name: projects/publishing-grants
-    schema: v261205-0eef8fd59.publishing-grants.apps.ai.railgrid.ai
+    schema: v270101-604845763.publishing-grants.apps.ai.railgrid.ai
     storage:
       virtual:
         reference:
@@ -867,7 +867,7 @@ spec:
           name: agents
   - group: apps.ai.railgrid.ai
     name: projects/preview-grants
-    schema: v261205-0eef8fd59.preview-grants.apps.ai.railgrid.ai
+    schema: v270101-604845763.preview-grants.apps.ai.railgrid.ai
     storage:
       virtual:
         reference:
@@ -876,7 +876,7 @@ spec:
           name: agents
   - group: apps.ai.railgrid.ai
     name: projects/authentication
-    schema: v261205-0eef8fd59.authentication.apps.ai.railgrid.ai
+    schema: v270101-604845763.authentication.apps.ai.railgrid.ai
     storage:
       virtual:
         reference:
@@ -885,7 +885,7 @@ spec:
           name: agents
   - group: apps.ai.railgrid.ai
     name: projects/authentication-grants
-    schema: v261205-0eef8fd59.authentication-grants.apps.ai.railgrid.ai
+    schema: v270101-604845763.authentication-grants.apps.ai.railgrid.ai
     storage:
       virtual:
         reference:
@@ -894,7 +894,7 @@ spec:
           name: agents
   - group: apps.ai.railgrid.ai
     name: projects/promote
-    schema: v261205-7f985ee35.promote.apps.ai.railgrid.ai
+    schema: v270101-604845763.promote.apps.ai.railgrid.ai
     storage:
       virtual:
         reference:
@@ -903,7 +903,7 @@ spec:
           name: agents
   - group: apps.ai.railgrid.ai
     name: projects/promotion
-    schema: v261205-7f985ee35.promotion.apps.ai.railgrid.ai
+    schema: v270101-604845763.promotion.apps.ai.railgrid.ai
     storage:
       virtual:
         reference:
@@ -911,8 +911,8 @@ spec:
           kind: EndpointSlice
           name: agents
   - group: apps.ai.railgrid.ai
-    name: projects/releases
-    schema: v261205-7f985ee35.releases.apps.ai.railgrid.ai
+    name: projects/release-list
+    schema: v270101-604845763.release-list.apps.ai.railgrid.ai
     storage:
       virtual:
         reference:
@@ -921,7 +921,7 @@ spec:
           name: agents
   - group: apps.ai.railgrid.ai
     name: studios/create-project
-    schema: v261205-7f985ee35.create-project.apps.ai.railgrid.ai
+    schema: v270101-604845763.create-project.apps.ai.railgrid.ai
     storage:
       virtual:
         reference:
@@ -930,7 +930,7 @@ spec:
           name: agents
   - group: apps.ai.railgrid.ai
     name: studios/create-project-stream
-    schema: v261205-7f985ee35.create-project-stream.apps.ai.railgrid.ai
+    schema: v270101-604845763.create-project-stream.apps.ai.railgrid.ai
     storage:
       virtual:
         reference:
@@ -939,7 +939,7 @@ spec:
           name: agents
   - group: apps.ai.railgrid.ai
     name: studios/create-readiness
-    schema: v261205-7f985ee35.create-readiness.apps.ai.railgrid.ai
+    schema: v270101-604845763.create-readiness.apps.ai.railgrid.ai
     storage:
       virtual:
         reference:
@@ -947,8 +947,8 @@ spec:
           kind: EndpointSlice
           name: agents
   - group: apps.ai.railgrid.ai
-    name: studios/development-templates
-    schema: v261205-7f985ee35.development-templates.apps.ai.railgrid.ai
+    name: studios/development-template-list
+    schema: v270101-604845763.development-template-list.apps.ai.railgrid.ai
     storage:
       virtual:
         reference:
@@ -956,8 +956,8 @@ spec:
           kind: EndpointSlice
           name: agents
   - group: apps.ai.railgrid.ai
-    name: studios/import-repositories
-    schema: v261205-7f985ee35.import-repositories.apps.ai.railgrid.ai
+    name: studios/import-repository-list
+    schema: v270101-604845763.import-repository-list.apps.ai.railgrid.ai
     storage:
       virtual:
         reference:
@@ -966,7 +966,7 @@ spec:
           name: agents
   - group: apps.ai.railgrid.ai
     name: studios/discover-monorepo
-    schema: v261231-3061de88c.discover-monorepo.apps.ai.railgrid.ai
+    schema: v270101-66ef15697.discover-monorepo.apps.ai.railgrid.ai
     storage:
       virtual:
         reference:
@@ -975,7 +975,7 @@ spec:
           name: agents
   - group: apps.ai.railgrid.ai
     name: studios/plan
-    schema: v261205-7f985ee35f1.plan.apps.ai.railgrid.ai
+    schema: v270101-604845763.plan.apps.ai.railgrid.ai
     storage:
       virtual:
         reference:
@@ -984,7 +984,7 @@ spec:
           name: agents
   - group: apps.ai.railgrid.ai
     name: projects/view
-    schema: v261205-7f985ee35.view.apps.ai.railgrid.ai
+    schema: v270101-604845763.view.apps.ai.railgrid.ai
     storage:
       virtual:
         reference:
@@ -993,7 +993,7 @@ spec:
           name: agents
   - group: apps.ai.railgrid.ai
     name: projects/set-template
-    schema: v261205-7f985ee35.set-template.apps.ai.railgrid.ai
+    schema: v270101-604845763.set-template.apps.ai.railgrid.ai
     storage:
       virtual:
         reference:
@@ -1002,7 +1002,7 @@ spec:
           name: agents
   - group: apps.ai.railgrid.ai
     name: projects/request-development-addon
-    schema: v261211-24c277586.request-development-addon.apps.ai.railgrid.ai
+    schema: v270101-604845763.request-development-addon.apps.ai.railgrid.ai
     storage:
       virtual:
         reference:
@@ -1011,7 +1011,7 @@ spec:
           name: agents
   - group: apps.ai.railgrid.ai
     name: projects/set-repository
-    schema: v261205-7f985ee35.set-repository.apps.ai.railgrid.ai
+    schema: v270101-604845763.set-repository.apps.ai.railgrid.ai
     storage:
       virtual:
         reference:
@@ -1020,7 +1020,7 @@ spec:
           name: agents
   - group: apps.ai.railgrid.ai
     name: projects/scaffold
-    schema: v261205-7f985ee35.scaffold.apps.ai.railgrid.ai
+    schema: v270101-604845763.scaffold.apps.ai.railgrid.ai
     storage:
       virtual:
         reference:
@@ -1028,8 +1028,8 @@ spec:
           kind: EndpointSlice
           name: agents
   - group: apps.ai.railgrid.ai
-    name: projects/files
-    schema: v261205-7f985ee35.files.apps.ai.railgrid.ai
+    name: projects/file-list
+    schema: v270101-604845763.file-list.apps.ai.railgrid.ai
     storage:
       virtual:
         reference:
@@ -1038,7 +1038,7 @@ spec:
           name: agents
   - group: apps.ai.railgrid.ai
     name: projects/files-content
-    schema: v261205-7f985ee35.files-content.apps.ai.railgrid.ai
+    schema: v270101-604845763.files-content.apps.ai.railgrid.ai
     storage:
       virtual:
         reference:
@@ -1047,7 +1047,7 @@ spec:
           name: agents
   - group: apps.ai.railgrid.ai
     name: projects/files-raw
-    schema: v261205-7f985ee35.files-raw.apps.ai.railgrid.ai
+    schema: v270101-604845763.files-raw.apps.ai.railgrid.ai
     storage:
       virtual:
         reference:
@@ -1056,7 +1056,7 @@ spec:
           name: agents
   - group: apps.ai.railgrid.ai
     name: projects/files-upload
-    schema: v261205-7f985ee35.files-upload.apps.ai.railgrid.ai
+    schema: v270101-604845763.files-upload.apps.ai.railgrid.ai
     storage:
       virtual:
         reference:
@@ -1065,7 +1065,7 @@ spec:
           name: agents
   - group: apps.ai.railgrid.ai
     name: projects/hydrate-workspace
-    schema: v261205-7f985ee35.hydrate-workspace.apps.ai.railgrid.ai
+    schema: v270101-604845763.hydrate-workspace.apps.ai.railgrid.ai
     storage:
       virtual:
         reference:
@@ -1074,7 +1074,7 @@ spec:
           name: agents
   - group: apps.ai.railgrid.ai
     name: projects/restore-workspace
-    schema: v261205-7f985ee35.restore-workspace.apps.ai.railgrid.ai
+    schema: v270101-604845763.restore-workspace.apps.ai.railgrid.ai
     storage:
       virtual:
         reference:
@@ -1082,8 +1082,8 @@ spec:
           kind: EndpointSlice
           name: agents
   - group: apps.ai.railgrid.ai
-    name: projects/checkpoints
-    schema: v261205-7f985ee35.checkpoints.apps.ai.railgrid.ai
+    name: projects/checkpoint-list
+    schema: v270101-fac273137.checkpoint-list.apps.ai.railgrid.ai
     storage:
       virtual:
         reference:
@@ -1092,7 +1092,7 @@ spec:
           name: agents
   - group: apps.ai.railgrid.ai
     name: projects/thumbnail
-    schema: v261205-7f985ee35.thumbnail.apps.ai.railgrid.ai
+    schema: v270101-604845763.thumbnail.apps.ai.railgrid.ai
     storage:
       virtual:
         reference:
@@ -1100,8 +1100,8 @@ spec:
           kind: EndpointSlice
           name: agents
   - group: apps.ai.railgrid.ai
-    name: projects/skills
-    schema: v261205-7f985ee35.skills.apps.ai.railgrid.ai
+    name: projects/skill-list
+    schema: v270101-604845763.skill-list.apps.ai.railgrid.ai
     storage:
       virtual:
         reference:
@@ -1110,7 +1110,7 @@ spec:
           name: agents
   - group: apps.ai.railgrid.ai
     name: projects/skill-detail
-    schema: v261205-7f985ee35.skill-detail.apps.ai.railgrid.ai
+    schema: v270101-604845763.skill-detail.apps.ai.railgrid.ai
     storage:
       virtual:
         reference:
@@ -1119,7 +1119,7 @@ spec:
           name: agents
   - group: apps.ai.railgrid.ai
     name: projects/skills-create
-    schema: v261205-7f985ee35.skills-create.apps.ai.railgrid.ai
+    schema: v270101-604845763.skills-create.apps.ai.railgrid.ai
     storage:
       virtual:
         reference:
@@ -1128,7 +1128,7 @@ spec:
           name: agents
   - group: apps.ai.railgrid.ai
     name: projects/skills-import
-    schema: v261205-7f985ee35.skills-import.apps.ai.railgrid.ai
+    schema: v270101-604845763.skills-import.apps.ai.railgrid.ai
     storage:
       virtual:
         reference:
@@ -1137,7 +1137,7 @@ spec:
           name: agents
   - group: apps.ai.railgrid.ai
     name: projects/skills-activation
-    schema: v261205-7f985ee35.skills-activation.apps.ai.railgrid.ai
+    schema: v270101-604845763.skills-activation.apps.ai.railgrid.ai
     storage:
       virtual:
         reference:
@@ -1146,7 +1146,7 @@ spec:
           name: agents
   - group: apps.ai.railgrid.ai
     name: projects/skill-export
-    schema: v261205-7f985ee35.skill-export.apps.ai.railgrid.ai
+    schema: v270101-604845763.skill-export.apps.ai.railgrid.ai
     storage:
       virtual:
         reference:
@@ -1155,7 +1155,7 @@ spec:
           name: agents
   - group: apps.ai.railgrid.ai
     name: projects/skill
-    schema: v261205-7f985ee35.skill.apps.ai.railgrid.ai
+    schema: v270101-604845763.skill.apps.ai.railgrid.ai
     storage:
       virtual:
         reference:
@@ -1164,7 +1164,7 @@ spec:
           name: agents
   - group: apps.ai.railgrid.ai
     name: projects/integrations
-    schema: v261205-0eef8fd59.integrations.apps.ai.railgrid.ai
+    schema: v270101-604845763.integrations.apps.ai.railgrid.ai
     storage:
       virtual:
         reference:
@@ -1173,7 +1173,7 @@ spec:
           name: agents
   - group: apps.ai.railgrid.ai
     name: projects/integration-actions
-    schema: v261205-0eef8fd59.integration-actions.apps.ai.railgrid.ai
+    schema: v270101-604845763.integration-actions.apps.ai.railgrid.ai
     storage:
       virtual:
         reference:
@@ -1181,8 +1181,8 @@ spec:
           kind: EndpointSlice
           name: agents
   - group: apps.ai.railgrid.ai
-    name: studios/embeddable-projects
-    schema: v261218-ba93a291b.embeddable-projects.apps.ai.railgrid.ai
+    name: studios/embeddable-project-list
+    schema: v270101-604845763.embeddable-project-list.apps.ai.railgrid.ai
     storage:
       virtual:
         reference:
@@ -1191,7 +1191,7 @@ spec:
           name: agents
   - group: apps.ai.railgrid.ai
     name: projects/embed
-    schema: v261218-ba93a291b.embed.apps.ai.railgrid.ai
+    schema: v270101-604845763.embed.apps.ai.railgrid.ai
     storage:
       virtual:
         reference:

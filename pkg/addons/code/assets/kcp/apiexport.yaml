@@ -91,8 +91,8 @@ spec:
     storage:
       crd: {}
   - group: code.railgrid.ai
-    name: repositories/branches
-    schema: v261204-8b028a7ed.branches.code.railgrid.ai
+    name: repositories/branch-list
+    schema: v270101-604845763.branch-list.code.railgrid.ai
     storage:
       virtual:
         reference:
@@ -101,7 +101,7 @@ spec:
           name: code
   - group: code.railgrid.ai
     name: repositories/branch-head
-    schema: v261204-8b028a7ed.branch-head.code.railgrid.ai
+    schema: v270101-604845763.branch-head.code.railgrid.ai
     storage:
       virtual:
         reference:
@@ -110,7 +110,7 @@ spec:
           name: code
   - group: code.railgrid.ai
     name: repositories/find-pull-request
-    schema: v261204-8b028a7ed.find-pull-request.code.railgrid.ai
+    schema: v270101-604845763.find-pull-request.code.railgrid.ai
     storage:
       virtual:
         reference:
@@ -119,7 +119,7 @@ spec:
           name: code
   - group: code.railgrid.ai
     name: repositories/pull-request
-    schema: v261204-8b028a7ed.pull-request.code.railgrid.ai
+    schema: v270101-604845763.pull-request.code.railgrid.ai
     storage:
       virtual:
         reference:
@@ -128,7 +128,7 @@ spec:
           name: code
   - group: code.railgrid.ai
     name: repositories/pull-request-list
-    schema: v270101-02730b027.pull-request-list.code.railgrid.ai
+    schema: v270101-604845763.pull-request-list.code.railgrid.ai
     storage:
       virtual:
         reference:
@@ -137,7 +137,7 @@ spec:
           name: code
   - group: code.railgrid.ai
     name: repositories/create-pull-request
-    schema: v261204-8b028a7ed.create-pull-request.code.railgrid.ai
+    schema: v270101-604845763.create-pull-request.code.railgrid.ai
     storage:
       virtual:
         reference:
@@ -146,7 +146,7 @@ spec:
           name: code
   - group: code.railgrid.ai
     name: repositories/feedback
-    schema: v261204-8b028a7ed.feedback.code.railgrid.ai
+    schema: v270101-604845763.feedback.code.railgrid.ai
     storage:
       virtual:
         reference:
@@ -154,8 +154,8 @@ spec:
           kind: EndpointSlice
           name: code
   - group: code.railgrid.ai
-    name: repositories/comments
-    schema: v261204-8b028a7ed.comments.code.railgrid.ai
+    name: repositories/comment-list
+    schema: v270101-604845763.comment-list.code.railgrid.ai
     storage:
       virtual:
         reference:
@@ -164,7 +164,7 @@ spec:
           name: code
   - group: code.railgrid.ai
     name: repositories/prepare-snapshot
-    schema: v261204-8b028a7ed.prepare-snapshot.code.railgrid.ai
+    schema: v270101-604845763.prepare-snapshot.code.railgrid.ai
     storage:
       virtual:
         reference:
@@ -173,7 +173,7 @@ spec:
           name: code
   - group: code.railgrid.ai
     name: repositories/publish-snapshot
-    schema: v261204-8b028a7ed.publish-snapshot.code.railgrid.ai
+    schema: v270101-604845763.publish-snapshot.code.railgrid.ai
     storage:
       virtual:
         reference:
@@ -182,7 +182,7 @@ spec:
           name: code
   - group: code.railgrid.ai
     name: repositories/commit
-    schema: v261204-8b028a7ed.commit.code.railgrid.ai
+    schema: v270101-604845763.commit.code.railgrid.ai
     storage:
       virtual:
         reference:
@@ -191,7 +191,7 @@ spec:
           name: code
   - group: code.railgrid.ai
     name: repositories/stage-commit-bundle
-    schema: v261204-8b028a7ed.stage-commit-bundle.code.railgrid.ai
+    schema: v270101-604845763.stage-commit-bundle.code.railgrid.ai
     storage:
       virtual:
         reference:
@@ -200,7 +200,7 @@ spec:
           name: code
   - group: code.railgrid.ai
     name: repositories/stage-snapshot
-    schema: v261204-8b028a7ed.stage-snapshot.code.railgrid.ai
+    schema: v270101-604845763.stage-snapshot.code.railgrid.ai
     storage:
       virtual:
         reference:
@@ -209,7 +209,7 @@ spec:
           name: code
   - group: code.railgrid.ai
     name: repositories/checkout
-    schema: v261204-8b028a7ed.checkout.code.railgrid.ai
+    schema: v270101-604845763.checkout.code.railgrid.ai
     storage:
       virtual:
         reference:
@@ -218,7 +218,7 @@ spec:
           name: code
   - group: code.railgrid.ai
     name: repositories/mint-clone-token
-    schema: v261204-8b028a7ed.mint-clone-token.code.railgrid.ai
+    schema: v270101-604845763.mint-clone-token.code.railgrid.ai
     storage:
       virtual:
         reference:
@@ -227,7 +227,7 @@ spec:
           name: code
   - group: code.railgrid.ai
     name: connections/mint-registry-token
-    schema: v261204-8b028a7ed.mint-registry-token.code.railgrid.ai
+    schema: v270101-604845763.mint-registry-token.code.railgrid.ai
     storage:
       virtual:
         reference:
@@ -245,7 +245,7 @@ spec:
           name: code
   - group: code.railgrid.ai
     name: pullrequests/submit-review
-    schema: v261204-8b028a7ed.submit-review.code.railgrid.ai
+    schema: v270101-604845763.submit-review.code.railgrid.ai
     storage:
       virtual:
         reference:
@@ -254,7 +254,7 @@ spec:
           name: code
   - group: code.railgrid.ai
     name: pullrequests/upsert-comment
-    schema: v261204-8b028a7ed.upsert-comment.code.railgrid.ai
+    schema: v270101-604845763.upsert-comment.code.railgrid.ai
     storage:
       virtual:
         reference:
@@ -263,7 +263,7 @@ spec:
           name: code
   - group: code.railgrid.ai
     name: pullrequests/ready
-    schema: v261204-8b028a7ed.ready.code.railgrid.ai
+    schema: v270101-604845763.ready.code.railgrid.ai
     storage:
       virtual:
         reference:
@@ -275,7 +275,7 @@ spec:
   # forwards it the same way as a verb.
   - group: code.railgrid.ai
     name: mcp
-    schema: v261204-8b028a7ed.mcp.code.railgrid.ai
+    schema: v270101-604845763.mcp.code.railgrid.ai
     storage:
       virtual:
         reference:

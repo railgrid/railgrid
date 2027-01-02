@@ -101,7 +101,6 @@ const RunCancelAnnotation = "agents.ai.railgrid.ai/cancel"
 // cancel.
 const RunCancelSignatureAnnotation = "agents.ai.railgrid.ai/cancel-signature"
 
-// +kubebuilder:object:root=true
 // +kubebuilder:subresource:status
 // +kubebuilder:resource:path=runs,singular=run,scope=Cluster
 // +kubebuilder:printcolumn:name="Agent",type=string,JSONPath=".spec.agentRef"
@@ -746,7 +745,6 @@ type RunArtifact struct {
 	CreatedAt *metav1.Time `json:"createdAt,omitempty"`
 }
 
-// +kubebuilder:object:root=true
 // +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
 
 // RunList contains a list of Runs.

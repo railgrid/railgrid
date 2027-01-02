@@ -1,20 +1,20 @@
 apiVersion: apis.kcp.io/v1alpha1
 kind: APIResourceSchema
 metadata:
-  name: v261204-8b028a7ed.comments.code.railgrid.ai
+  name: v270101-fac273137.agent-template-list.agents.ai.railgrid.ai
 spec:
-  group: code.railgrid.ai
+  group: agents.ai.railgrid.ai
   names:
-    kind: CommentsRequest
-    listKind: CommentsRequestList
-    plural: comments
-    singular: commentsrequest
+    kind: AgentTemplateListRequest
+    listKind: AgentTemplateListRequestList
+    plural: agent-template-list
+    singular: agenttemplatelistrequest
   scope: Cluster
   versions:
   - name: v1alpha1
     schema:
-      description: CommentsRequest is the payload of the "comments" custom subresource
-        on repositories.
+      description: 'AgentTemplateListRequest is the kind of the "agent-template-list"
+        resource: the built-in agent templates the create page starts from.'
       properties:
         apiVersion:
           description: |-
@@ -23,10 +23,6 @@ spec:
             may reject unrecognized values.
             More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources
           type: string
-        input:
-          description: Input is the request body's "input" member.
-          type: object
-          x-kubernetes-preserve-unknown-fields: true
         kind:
           description: |-
             Kind is a string value representing the REST resource this object represents.
@@ -37,10 +33,6 @@ spec:
           type: string
         metadata:
           type: object
-        result:
-          description: Result is the response's "result" member.
-          type: object
-          x-kubernetes-preserve-unknown-fields: true
       type: object
     served: true
     storage: true

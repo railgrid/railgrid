@@ -154,25 +154,25 @@ func TestSubagentVerbsStatusCodes(t *testing.T) {
 	r := httptest.NewRequest(http.MethodGet, "/?parentSessionId=s-p", nil)
 	ctx := virtualworkspace.WithRequest(r.Context(), virtualworkspace.Request{
 		Cluster: fakes.Cluster, Group: agentsv1alpha1.GroupName, Version: agentsv1alpha1.Version,
-		Resource: "agents", Name: "helper", Verb: "children",
+		Resource: "agents", Name: "helper", Verb: "child-list",
 	})
 	ctx = genericapirequest.WithUser(ctx, &user.DefaultInfo{Name: "alice"})
 	w := httptest.NewRecorder()
 	f.server.ServeHTTP(w, r.WithContext(ctx))
 	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "s-sub") {
-		t.Fatalf("children: %d %s", w.Code, w.Body)
+		t.Fatalf("child-list: %d %s", w.Code, w.Body)
 	}
 	rMissing := httptest.NewRequest(http.MethodGet, "/", nil)
 	wMissing := httptest.NewRecorder()
 	f.server.ServeHTTP(wMissing, rMissing.WithContext(ctx))
 	if wMissing.Code != http.StatusBadRequest {
-		t.Fatalf("children missing parentSessionId: want 400, got %d %s", wMissing.Code, wMissing.Body)
+		t.Fatalf("child-list missing parentSessionId: want 400, got %d %s", wMissing.Code, wMissing.Body)
 	}
 	rCross := httptest.NewRequest(http.MethodGet, "/?parentSessionId=s-p&parentAgentRef=other-agent", nil)
 	wCross := httptest.NewRecorder()
 	f.server.ServeHTTP(wCross, rCross.WithContext(ctx))
 	if wCross.Code != http.StatusBadRequest {
-		t.Fatalf("children cross-agent parentAgentRef: want 400, got %d %s", wCross.Code, wCross.Body)
+		t.Fatalf("child-list cross-agent parentAgentRef: want 400, got %d %s", wCross.Code, wCross.Body)
 	}
 
 	// steer intercept: 200 v2 envelope for granted subagent, 409 for ErrNoActiveTurn
@@ -260,10 +260,10 @@ func TestSubagentVerbsStatusCodes(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if w := f.callAs(t, "sa-orchestrator", http.MethodGet, "agents", "helper", "inbox", "", ""); w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "req-priv-1") {
+	if w := f.callAs(t, "sa-orchestrator", http.MethodGet, "agents", "helper", "inbox-item-list", "", ""); w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "req-priv-1") {
 		t.Fatalf("expected granted SA inbox to include private subagent question, got %d %s", w.Code, w.Body)
 	}
-	if w := f.callAs(t, "sa-other", http.MethodGet, "agents", "helper", "inbox", "", ""); w.Code != http.StatusOK || strings.Contains(w.Body.String(), "req-priv-1") {
+	if w := f.callAs(t, "sa-other", http.MethodGet, "agents", "helper", "inbox-item-list", "", ""); w.Code != http.StatusOK || strings.Contains(w.Body.String(), "req-priv-1") {
 		t.Fatalf("expected ungranted SA inbox to hide private subagent question, got %d %s", w.Code, w.Body)
 	}
 }

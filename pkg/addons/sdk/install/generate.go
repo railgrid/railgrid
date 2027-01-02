@@ -418,7 +418,8 @@ func uiSchema(group, version string) map[string]any {
 }
 
 // requestKind is the kind of a verb's request: "mint-token" is
-// MintTokenRequest.
+// MintTokenRequest, and a verb that lists, named "<kind>-list", is
+// <Kind>ListRequest ("issue-list" is IssueListRequest).
 func requestKind(verb string) string {
 	var kind strings.Builder
 	for _, part := range strings.Split(verb, "-") {

@@ -79,14 +79,14 @@ const ContractVersion = "v1"
 // this map is not served; each one is also a "repositories/<verb>" entry of
 // the APIExport (assets/kcp/apiexport.yaml), which a test keeps in step.
 var served = map[string]Limits{
-	"branches":            jsonAction(50),
+	"branch-list":         jsonAction(50),
 	"branch-head":         jsonAction(50),
 	"find-pull-request":   jsonAction(50),
 	"pull-request":        jsonAction(50),
 	"pull-request-list":   jsonAction(50),
 	"create-pull-request": jsonAction(50),
 	"feedback":            jsonAction(2000),
-	"comments":            jsonAction(50),
+	"comment-list":        jsonAction(50),
 	"prepare-snapshot":    jsonAction(50),
 	"publish-snapshot":    jsonAction(50),
 	// commit takes the whole 1 MiB a verb takes inline: a small
@@ -433,7 +433,7 @@ func (s *Server) run(ctx context.Context, provider dynamic.Interface, identity u
 	switch req.Verb {
 	case StageSnapshot:
 		output, err = s.stage(ctx, identity, req.Cluster, in)
-	case "branches":
+	case "branch-list":
 		lister, ok := implementation.(backend.BranchLister)
 		if !ok {
 			return nil, wireError("unsupported_action")
@@ -459,7 +459,7 @@ func (s *Server) run(ctx context.Context, provider dynamic.Interface, identity u
 		output, err = collaboration.CreatePullRequest(ctx, conn, credential, repo, in.PullRequestInput)
 	case "feedback":
 		output, err = collaboration.PullRequestFeedback(ctx, conn, credential, repo, in.Number, in.Commit)
-	case "comments":
+	case "comment-list":
 		output, err = collaboration.ListComments(ctx, conn, credential, repo, in.Number, in.Page)
 	case "prepare-snapshot", "publish-snapshot":
 		publisher, ok := implementation.(backend.SnapshotPublisher)

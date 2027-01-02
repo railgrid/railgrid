@@ -25,7 +25,7 @@ import (
 // it resolves the project's production URL, caller access verdict, and
 // declared embed manifest.
 //
-// +kubebuilder:object:root=true
+// +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
 // +kubebuilder:storageversion
 // +kubebuilder:resource:path=embed,scope=Cluster
 type EmbedRequest struct {
@@ -36,20 +36,24 @@ type EmbedRequest struct {
 	// +optional
 	// +kubebuilder:pruning:PreserveUnknownFields
 	Input runtime.RawExtension `json:"input,omitempty"`
+}
+
+// EmbedResponse is what the "embed" verb answers with.
+type EmbedResponse struct {
 	// Result is the response's "result" member.
 	// +optional
 	// +kubebuilder:pruning:PreserveUnknownFields
 	Result runtime.RawExtension `json:"result,omitempty"`
 }
 
-// EmbeddableProjectsRequest is the payload of the "embeddable-projects"
+// EmbeddableProjectListRequest is the payload of the "embeddable-project-list"
 // custom subresource on studios: it lists workspace projects available for
 // embedding in work-suite artifacts.
 //
-// +kubebuilder:object:root=true
+// +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
 // +kubebuilder:storageversion
-// +kubebuilder:resource:path=embeddable-projects,scope=Cluster
-type EmbeddableProjectsRequest struct {
+// +kubebuilder:resource:path=embeddable-project-list,scope=Cluster
+type EmbeddableProjectListRequest struct {
 	metav1.TypeMeta   `json:",inline"`
 	metav1.ObjectMeta `json:"metadata,omitempty"`
 
@@ -57,6 +61,10 @@ type EmbeddableProjectsRequest struct {
 	// +optional
 	// +kubebuilder:pruning:PreserveUnknownFields
 	Input runtime.RawExtension `json:"input,omitempty"`
+}
+
+// EmbeddableProjectListResponse is what the "embeddable-project-list" verb answers with.
+type EmbeddableProjectListResponse struct {
 	// Result is the response's "result" member.
 	// +optional
 	// +kubebuilder:pruning:PreserveUnknownFields
@@ -67,7 +75,7 @@ func init() {
 	SchemeBuilder.Register(func(scheme *runtime.Scheme) error {
 		scheme.AddKnownTypes(SchemeGroupVersion,
 			&EmbedRequest{},
-			&EmbeddableProjectsRequest{},
+			&EmbeddableProjectListRequest{},
 		)
 		return nil
 	})

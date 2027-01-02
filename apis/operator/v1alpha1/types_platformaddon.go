@@ -69,7 +69,6 @@ type Placement string
 // +kubebuilder:validation:Enum=Retain
 type DeletionPolicy string
 
-// +kubebuilder:object:root=true
 // +kubebuilder:subresource:status
 // +kubebuilder:resource:scope=Namespaced,categories=railgrid
 // +kubebuilder:printcolumn:name="Platform",type="string",JSONPath=".spec.platformRef.name"
@@ -97,7 +96,6 @@ type PlatformAddon struct {
 	Status PlatformAddonStatus `json:"status,omitempty"`
 }
 
-// +kubebuilder:object:root=true
 // +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
 
 // PlatformAddonList is a list of PlatformAddons.

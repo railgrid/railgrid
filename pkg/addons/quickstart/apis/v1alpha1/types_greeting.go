@@ -23,7 +23,7 @@ import (
 // ConditionReady is True once the add-on has written the Greeting's message.
 const ConditionReady = "Ready"
 
-// +kubebuilder:object:root=true
+// +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
 // +kubebuilder:subresource:status
 // +kubebuilder:resource:path=greetings,scope=Cluster
 // +kubebuilder:printcolumn:name="Message",type="string",JSONPath=".status.message"
@@ -41,7 +41,7 @@ type Greeting struct {
 	Status            GreetingStatus `json:"status,omitempty"`
 }
 
-// +kubebuilder:object:root=true
+// +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
 
 // GreetingList is a list of Greetings.
 type GreetingList struct {

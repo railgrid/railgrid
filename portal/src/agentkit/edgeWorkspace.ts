@@ -870,7 +870,7 @@ export function createClusterEdgeWorkspaceClient(
     },
     async listDevelopmentTemplates(): Promise<DevelopmentTemplateOption[]> {
       await ensureStudioExists()
-      const response = await fetchFn(`${appsBase}/studios/studio/development-templates`, {
+      const response = await fetchFn(`${appsBase}/studios/studio/development-template-list`, {
         method: 'GET',
         headers: { Accept: 'application/json' },
       })
@@ -915,7 +915,7 @@ export function createClusterEdgeWorkspaceClient(
     },
     async listImportRepositories(): Promise<ImportRepositoryOption[]> {
       await ensureStudioExists()
-      const response = await fetchFn(`${appsBase}/studios/studio/import-repositories`, {
+      const response = await fetchFn(`${appsBase}/studios/studio/import-repository-list`, {
         method: 'GET',
         headers: { Accept: 'application/json' },
       })

@@ -228,7 +228,7 @@ func TestGrantsOnlyForActiveActionsOfTheObjectsVersion(t *testing.T) {
 		}, {
 			Name: "repo", Provider: "code", Kind: appsv1alpha1.ProjectBindingKindProviderReference,
 			ResourceRef:    &appsv1alpha1.ProjectProviderResourceReference{Name: "r", APIVersion: "code.railgrid.ai/v1alpha1", Kind: "Repository", Resource: "repositories"},
-			AllowedActions: []appsv1alpha1.ProjectProviderActionSpec{{Name: "branches", Version: "v1alpha1", SchemaDigest: digestA}},
+			AllowedActions: []appsv1alpha1.ProjectProviderActionSpec{{Name: "branch-list", Version: "v1alpha1", SchemaDigest: digestA}},
 		}},
 	}}}}
 	if grants := Grants(p); grants != nil || HasActiveAction(p) {
@@ -237,7 +237,7 @@ func TestGrantsOnlyForActiveActionsOfTheObjectsVersion(t *testing.T) {
 	p.Spec.Environments[0].Bindings[1].AllowedActions[0].GrantedBy = "alice"
 	p.Spec.Environments[0].Bindings[1].AllowedActions[0].GrantedAt = &at
 	grants := Grants(p)
-	if len(grants) != 4 || grants[1].Resource != "repositories" || grants[1].Verbs[0] != "get" || grants[0].Resource != "repositories/branches" || grants[0].Names[0] != "r" || grants[0].Verbs[0] != "create" {
+	if len(grants) != 4 || grants[1].Resource != "repositories" || grants[1].Verbs[0] != "get" || grants[0].Resource != "repositories/branch-list" || grants[0].Names[0] != "r" || grants[0].Verbs[0] != "create" {
 		t.Errorf("grants = %+v", grants)
 	}
 	if len(All(p)) != 1 {

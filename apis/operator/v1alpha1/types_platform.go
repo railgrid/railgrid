@@ -54,7 +54,6 @@ const (
 	PlatformConditionMeteringReady = "MeteringReady"
 )
 
-// +kubebuilder:object:root=true
 // +kubebuilder:subresource:status
 // +kubebuilder:resource:scope=Namespaced,categories=railgrid
 // +kubebuilder:printcolumn:name="Version",type="string",JSONPath=".spec.version"
@@ -75,7 +74,6 @@ type Platform struct {
 	Status PlatformStatus `json:"status,omitempty"`
 }
 
-// +kubebuilder:object:root=true
 // +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
 
 // PlatformList is a list of Platforms.

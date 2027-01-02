@@ -24,7 +24,7 @@ import (
 // is closed.
 const ConditionReady = "Ready"
 
-// +kubebuilder:object:root=true
+// +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
 // +kubebuilder:subresource:status
 // +kubebuilder:resource:path=guestbooks,scope=Cluster
 // +kubebuilder:printcolumn:name="Title",type="string",JSONPath=".spec.title"
@@ -45,7 +45,7 @@ type Guestbook struct {
 	Status            GuestbookStatus `json:"status,omitempty"`
 }
 
-// +kubebuilder:object:root=true
+// +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
 
 // GuestbookList is a list of Guestbooks.
 type GuestbookList struct {

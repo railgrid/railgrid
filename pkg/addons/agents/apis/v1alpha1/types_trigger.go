@@ -36,7 +36,6 @@ const (
 	TriggerDeliveryFailed = "failed"
 )
 
-// +kubebuilder:object:root=true
 // +kubebuilder:subresource:status
 // +kubebuilder:resource:path=triggers,singular=trigger,scope=Cluster,shortName=trig
 // +kubebuilder:printcolumn:name="Agent",type=string,JSONPath=".spec.agentRef"
@@ -138,7 +137,6 @@ type TriggerStatus struct {
 	Conditions []metav1.Condition `json:"conditions,omitempty"`
 }
 
-// +kubebuilder:object:root=true
 // +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
 
 // TriggerList contains a list of Triggers.

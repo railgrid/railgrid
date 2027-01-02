@@ -144,7 +144,7 @@ test('fetchProjectEmbed and fetchEmbeddableProjects unwrap verb envelopes', asyn
           result: { projectName: 'pricing', projectUID: 'u1', displayName: 'Pricing', promoted: true, ready: true, accessAllowed: true },
         }), { status: 200 })
       }
-      if (url === '/clusters/ws-1/apis/apps.ai.railgrid.ai/v1alpha1/studios/studio/embeddable-projects') {
+      if (url === '/clusters/ws-1/apis/apps.ai.railgrid.ai/v1alpha1/studios/studio/embeddable-project-list') {
         return new Response(JSON.stringify({
           result: { items: [{ projectName: 'pricing', projectUID: 'u1', displayName: 'Pricing', promoted: true, ready: true, accessAllowed: true, widgetCount: 0 }] },
         }), { status: 200 })
@@ -174,7 +174,7 @@ test('fetchProjectEmbed and fetchEmbeddableProjects unwrap verb envelopes', asyn
   assert.deepEqual(requestedURLs, [
     '/clusters/ws-1/apis/apps.ai.railgrid.ai/v1alpha1/projects/pricing/embed?expectedUID=u1',
     '/clusters/ws-1/apis/apps.ai.railgrid.ai/v1alpha1/projects/pricing/embed',
-    '/clusters/ws-1/apis/apps.ai.railgrid.ai/v1alpha1/studios/studio/embeddable-projects',
+    '/clusters/ws-1/apis/apps.ai.railgrid.ai/v1alpha1/studios/studio/embeddable-project-list',
     '/clusters/ws%2F1/apis/apps.ai.railgrid.ai/v1alpha1/projects/my%20app/embed',
     '/clusters/ws-1/apis/apps.ai.railgrid.ai/v1alpha1/projects/other/embed?expectedUID=bad',
   ])

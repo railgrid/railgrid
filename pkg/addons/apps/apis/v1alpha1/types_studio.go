@@ -52,7 +52,7 @@ const (
 // deleting the Studio, or disabling a service, deletes them. It also names
 // the model a project's assistant uses unless told otherwise.
 //
-// +kubebuilder:object:root=true
+// +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
 // +kubebuilder:storageversion
 // +kubebuilder:subresource:status
 // +kubebuilder:resource:scope=Cluster,categories=railgrid
@@ -140,7 +140,7 @@ type StudioServiceStatus struct {
 
 // StudioList is a list of Studios.
 //
-// +kubebuilder:object:root=true
+// +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
 type StudioList struct {
 	metav1.TypeMeta `json:",inline"`
 	metav1.ListMeta `json:"metadata,omitempty"`

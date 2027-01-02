@@ -27,7 +27,7 @@ import (
 // PublishingRequest is the payload of the "publishing" custom subresource on projects: it
 // is who may open the project's production app: GET, POST {mode} and DELETE (unpublish).
 //
-// +kubebuilder:object:root=true
+// +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
 // +kubebuilder:storageversion
 // +kubebuilder:resource:path=publishing,scope=Cluster
 type PublishingRequest struct {
@@ -38,6 +38,10 @@ type PublishingRequest struct {
 	// +optional
 	// +kubebuilder:pruning:PreserveUnknownFields
 	Input runtime.RawExtension `json:"input,omitempty"`
+}
+
+// PublishingResponse is what the "publishing" verb answers with.
+type PublishingResponse struct {
 	// Result is the response's "result" member.
 	// +optional
 	// +kubebuilder:pruning:PreserveUnknownFields
@@ -47,7 +51,7 @@ type PublishingRequest struct {
 // PublishingGrantsRequest is the payload of the "publishing-grants" custom subresource on projects: it
 // is the people production is shared with: GET lists them, POST {user} answers the objects that share it with one more.
 //
-// +kubebuilder:object:root=true
+// +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
 // +kubebuilder:storageversion
 // +kubebuilder:resource:path=publishing-grants,scope=Cluster
 type PublishingGrantsRequest struct {
@@ -58,6 +62,10 @@ type PublishingGrantsRequest struct {
 	// +optional
 	// +kubebuilder:pruning:PreserveUnknownFields
 	Input runtime.RawExtension `json:"input,omitempty"`
+}
+
+// PublishingGrantsResponse is what the "publishing-grants" verb answers with.
+type PublishingGrantsResponse struct {
 	// Result is the response's "result" member.
 	// +optional
 	// +kubebuilder:pruning:PreserveUnknownFields
@@ -67,7 +75,7 @@ type PublishingGrantsRequest struct {
 // PreviewGrantsRequest is the payload of the "preview-grants" custom subresource on projects: it
 // is the people the development preview is shared with: GET lists them, POST {user} answers the objects that share it with one more.
 //
-// +kubebuilder:object:root=true
+// +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
 // +kubebuilder:storageversion
 // +kubebuilder:resource:path=preview-grants,scope=Cluster
 type PreviewGrantsRequest struct {
@@ -78,6 +86,10 @@ type PreviewGrantsRequest struct {
 	// +optional
 	// +kubebuilder:pruning:PreserveUnknownFields
 	Input runtime.RawExtension `json:"input,omitempty"`
+}
+
+// PreviewGrantsResponse is what the "preview-grants" verb answers with.
+type PreviewGrantsResponse struct {
 	// Result is the response's "result" member.
 	// +optional
 	// +kubebuilder:pruning:PreserveUnknownFields
@@ -87,7 +99,7 @@ type PreviewGrantsRequest struct {
 // AuthenticationRequest is the payload of the "authentication" custom subresource on projects: it
 // is Railgrid Auth, the project's apps' own sign-in of their users: GET, and POST {enabled}.
 //
-// +kubebuilder:object:root=true
+// +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
 // +kubebuilder:storageversion
 // +kubebuilder:resource:path=authentication,scope=Cluster
 type AuthenticationRequest struct {
@@ -98,6 +110,10 @@ type AuthenticationRequest struct {
 	// +optional
 	// +kubebuilder:pruning:PreserveUnknownFields
 	Input runtime.RawExtension `json:"input,omitempty"`
+}
+
+// AuthenticationResponse is what the "authentication" verb answers with.
+type AuthenticationResponse struct {
 	// Result is the response's "result" member.
 	// +optional
 	// +kubebuilder:pruning:PreserveUnknownFields
@@ -107,7 +123,7 @@ type AuthenticationRequest struct {
 // AuthenticationGrantsRequest is the payload of the "authentication-grants" custom subresource on projects: it
 // is the people approved to sign in to production: GET lists them, POST {user, appId} answers the objects that approve one more.
 //
-// +kubebuilder:object:root=true
+// +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
 // +kubebuilder:storageversion
 // +kubebuilder:resource:path=authentication-grants,scope=Cluster
 type AuthenticationGrantsRequest struct {
@@ -118,8 +134,25 @@ type AuthenticationGrantsRequest struct {
 	// +optional
 	// +kubebuilder:pruning:PreserveUnknownFields
 	Input runtime.RawExtension `json:"input,omitempty"`
+}
+
+// AuthenticationGrantsResponse is what the "authentication-grants" verb answers with.
+type AuthenticationGrantsResponse struct {
 	// Result is the response's "result" member.
 	// +optional
 	// +kubebuilder:pruning:PreserveUnknownFields
 	Result runtime.RawExtension `json:"result,omitempty"`
+}
+
+func init() {
+	SchemeBuilder.Register(func(scheme *runtime.Scheme) error {
+		scheme.AddKnownTypes(SchemeGroupVersion,
+			&PublishingRequest{},
+			&PublishingGrantsRequest{},
+			&PreviewGrantsRequest{},
+			&AuthenticationRequest{},
+			&AuthenticationGrantsRequest{},
+		)
+		return nil
+	})
 }

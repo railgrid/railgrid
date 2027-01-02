@@ -46,7 +46,6 @@ const (
 
 // +genclient
 // +genclient:nonNamespaced
-// +kubebuilder:object:root=true
 // +kubebuilder:subresource:status
 // +kubebuilder:resource:path=systemworkspaces,singular=systemworkspace,scope=Cluster,shortName=sysws
 // +kubebuilder:printcolumn:name="Workspace",type=string,JSONPath=".status.workspacePath"
@@ -136,7 +135,6 @@ type SystemWorkspaceStatus struct {
 	Conditions []metav1.Condition `json:"conditions,omitempty"`
 }
 
-// +kubebuilder:object:root=true
 // +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
 
 // SystemWorkspaceList is a list of SystemWorkspaces.

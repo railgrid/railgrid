@@ -94,7 +94,7 @@ func TestCreateProjectOfAnAddonTemplateAsksForItsDevelopmentAddon(t *testing.T) 
 	var listed struct {
 		Templates []developmentTemplateView `json:"templates"`
 	}
-	result(t, f.call(http.MethodGet, "studios", "studio", "development-templates", "", "", nil), &listed)
+	result(t, f.call(http.MethodGet, "studios", "studio", "development-template-list", "", "", nil), &listed)
 	// The catalog shows what each Template declares it provides, and
 	// nothing for one that declares nothing.
 	got := map[string]string{}

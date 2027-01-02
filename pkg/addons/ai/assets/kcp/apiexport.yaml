@@ -88,7 +88,7 @@ spec:
   # Try a provider's credential and list its models, saved or not.
   - group: ai.railgrid.ai
     name: modelproviders/test
-    schema: v261205-7f985ee35.test.ai.railgrid.ai
+    schema: v270101-604845763.test.ai.railgrid.ai
     storage:
       virtual:
         reference:
@@ -98,7 +98,7 @@ spec:
   # Ask a saved provider how much of its credential's allowance is left.
   - group: ai.railgrid.ai
     name: modelproviders/usage
-    schema: v261218-5a23edfb7.usage.ai.railgrid.ai
+    schema: v270101-604845763.usage.ai.railgrid.ai
     storage:
       virtual:
         reference:
@@ -109,7 +109,7 @@ spec:
   # and disconnect OAuth grants on ToolConnections.
   - group: ai.railgrid.ai
     name: toolconnections/oauth
-    schema: v261212-b9d47913a.oauth.ai.railgrid.ai
+    schema: v270101-604845763.oauth.ai.railgrid.ai
     storage:
       virtual:
         reference:
@@ -121,7 +121,7 @@ spec:
   # forwards it the same way as a verb.
   - group: ai.railgrid.ai
     name: mcp
-    schema: v261205-7f985ee35.mcp.ai.railgrid.ai
+    schema: v270101-604845763.mcp.ai.railgrid.ai
     storage:
       virtual:
         reference:

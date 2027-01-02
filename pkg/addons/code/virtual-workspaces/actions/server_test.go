@@ -175,7 +175,7 @@ func testSecret() *unstructured.Unstructured {
 }
 
 func TestRepositoryActionAuthorityAndReplacementFences(t *testing.T) {
-	for _, action := range []string{"branch-head", "branches"} {
+	for _, action := range []string{"branch-head", "branch-list"} {
 		t.Run(action, func(t *testing.T) { testRepositoryActionAuthority(t, action) })
 	}
 }
@@ -220,7 +220,7 @@ func testRepositoryActionAuthority(t *testing.T, actionName string) {
 			}
 			if succeeds {
 				expected := `{"head":"1111111111111111111111111111111111111111"}`
-				if actionName == "branches" {
+				if actionName == "branch-list" {
 					expected = `{"branches":["main","release/v1"],"nextPage":0}`
 				}
 				if string(envelope.Result) != expected || envelope.Error != nil {

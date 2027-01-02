@@ -76,7 +76,6 @@ const (
 	AddonRequestConditionBound = "Bound"
 )
 
-// +kubebuilder:object:root=true
 // +kubebuilder:subresource:status
 // +kubebuilder:resource:scope=Cluster
 // +kubebuilder:printcolumn:name="DisplayName",type="string",JSONPath=".spec.displayName"
@@ -113,7 +112,6 @@ type AddonRequest struct {
 	Status            AddonRequestStatus `json:"status,omitempty"`
 }
 
-// +kubebuilder:object:root=true
 // +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
 
 // AddonRequestList is a list of AddonRequests.

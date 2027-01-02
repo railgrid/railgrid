@@ -171,10 +171,10 @@ describe('own verbs', () => {
   })
 
   it('reads the inbox with a state and a run trace with a cursor', async () => {
-    const { api, calls } = client(call => call.url.includes('inbox') ? json({ items: [{ id: 'q1' }] }) : json({ runId: 'r', items: [], events: [], next: 0 }))
+    const { api, calls } = client(call => call.url.includes('inbox-item-list') ? json({ items: [{ id: 'q1' }] }) : json({ runId: 'r', items: [], events: [], next: 0 }))
     expect(await api.inbox('helper', 'all')).toEqual([{ id: 'q1' }])
     await api.runTrace('r', { after: 5, limit: 100 })
-    expect(calls[0].url).toBe('/clusters/c1/apis/agents.ai.railgrid.ai/v1alpha1/agents/helper/inbox?state=all')
+    expect(calls[0].url).toBe('/clusters/c1/apis/agents.ai.railgrid.ai/v1alpha1/agents/helper/inbox-item-list?state=all')
     expect(calls[1].url).toBe('/clusters/c1/apis/agents.ai.railgrid.ai/v1alpha1/runs/r/trace?after=5&limit=100')
     expect(calls[1].method).toBe('GET')
   })
@@ -357,7 +357,7 @@ describe('skills, templates and runs', () => {
   it('lists the workspace\'s agent templates as a resource', async () => {
     const { api, calls } = client(() => json({ templates: [{ metadata: { name: 'researcher' } }], note: 'n' }))
     const out = await api.agentTemplates()
-    expect(calls[0].url).toBe('/clusters/c1/apis/agents.ai.railgrid.ai/v1alpha1/agent-templates')
+    expect(calls[0].url).toBe('/clusters/c1/apis/agents.ai.railgrid.ai/v1alpha1/agent-template-list')
     expect(out.templates[0].metadata.name).toBe('researcher')
   })
 

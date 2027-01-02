@@ -1,21 +1,20 @@
 apiVersion: apis.kcp.io/v1alpha1
 kind: APIResourceSchema
 metadata:
-  name: v261226-f9c813a59.children.agents.ai.railgrid.ai
+  name: v270101-604845763.artifact-list.agents.ai.railgrid.ai
 spec:
   group: agents.ai.railgrid.ai
   names:
-    kind: ChildrenRequest
-    listKind: ChildrenRequestList
-    plural: children
-    singular: childrenrequest
+    kind: ArtifactListRequest
+    listKind: ArtifactListRequestList
+    plural: artifact-list
+    singular: artifactlistrequest
   scope: Cluster
   versions:
   - name: v1alpha1
     schema:
-      description: |-
-        ChildrenRequest is the payload of the "children" verb: list delegated
-        subagent child sessions for a parent session.
+      description: 'ArtifactListRequest is the payload of the "artifact-list" verb:
+        the receipts of the files a run handed back.'
       properties:
         apiVersion:
           description: |-
@@ -38,10 +37,6 @@ spec:
           type: string
         metadata:
           type: object
-        result:
-          description: Result is the response body.
-          type: object
-          x-kubernetes-preserve-unknown-fields: true
       type: object
     served: true
     storage: true

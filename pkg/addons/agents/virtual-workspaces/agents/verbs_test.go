@@ -192,7 +192,7 @@ func TestInboxListsTheAgentsPendingRequests(t *testing.T) {
 		Kind: assistant.RequestApproval, Prompt: "merge PR #42?", State: assistant.RequestPending}); err != nil {
 		t.Fatal(err)
 	}
-	w := f.call(t, http.MethodGet, "agents", "helper", "inbox", "", "")
+	w := f.call(t, http.MethodGet, "agents", "helper", "inbox-item-list", "", "")
 	var out struct {
 		Items []inboxItem `json:"items"`
 	}
@@ -218,7 +218,7 @@ func TestInboxListsTheAgentsPendingRequests(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	wAlice := f.callAs(t, "alice", http.MethodGet, "agents", "helper", "inbox", "", "")
+	wAlice := f.callAs(t, "alice", http.MethodGet, "agents", "helper", "inbox-item-list", "", "")
 	var outAlice struct {
 		Items []inboxItem `json:"items"`
 	}
@@ -238,7 +238,7 @@ func TestInboxListsTheAgentsPendingRequests(t *testing.T) {
 		t.Fatalf("alice inbox missing private item with visibility=private: %+v", outAlice.Items)
 	}
 
-	wBob := f.callAs(t, "bob", http.MethodGet, "agents", "helper", "inbox", "", "")
+	wBob := f.callAs(t, "bob", http.MethodGet, "agents", "helper", "inbox-item-list", "", "")
 	var outBob struct {
 		Items []inboxItem `json:"items"`
 	}

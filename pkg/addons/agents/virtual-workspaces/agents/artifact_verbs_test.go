@@ -121,7 +121,7 @@ func TestRunArtifacts(t *testing.T) {
 	r := &repos{files: map[string][]byte{"report": data}}
 	f := repositoryFixture(r, harnessAgent(), run)
 
-	w := f.call(t, http.MethodGet, "runs", "helper-1", "artifacts", "", "")
+	w := f.call(t, http.MethodGet, "runs", "helper-1", "artifact-list", "", "")
 	var list struct {
 		Items []artifactReceipt `json:"items"`
 	}
@@ -150,7 +150,7 @@ func TestRunArtifacts(t *testing.T) {
 	if w := f.call(t, http.MethodPost, "runs", "helper-1", "artifact", "", `{"name":"report"}`); w.Code != http.StatusInternalServerError || strings.Contains(w.Body.String(), "report\\n") {
 		t.Errorf("bytes that no longer match were served: %d %s", w.Code, w.Body)
 	}
-	if w := f.call(t, http.MethodGet, "runs", "nobody", "artifacts", "", ""); w.Code != http.StatusNotFound {
+	if w := f.call(t, http.MethodGet, "runs", "nobody", "artifact-list", "", ""); w.Code != http.StatusNotFound {
 		t.Errorf("a missing run: %d", w.Code)
 	}
 }

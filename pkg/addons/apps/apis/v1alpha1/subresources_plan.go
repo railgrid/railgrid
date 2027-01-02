@@ -25,7 +25,7 @@ import (
 // is what a project would be, planned from a prompt by a model, created from
 // nothing (virtual-workspaces/apps/projects/plan.go).
 //
-// +kubebuilder:object:root=true
+// +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
 // +kubebuilder:storageversion
 // +kubebuilder:resource:path=plan,scope=Cluster
 type PlanRequest struct {
@@ -36,6 +36,10 @@ type PlanRequest struct {
 	// +optional
 	// +kubebuilder:pruning:PreserveUnknownFields
 	Input runtime.RawExtension `json:"input,omitempty"`
+}
+
+// PlanResponse is what the "plan" verb answers with.
+type PlanResponse struct {
 	// Result is the response's "result" member.
 	// +optional
 	// +kubebuilder:pruning:PreserveUnknownFields

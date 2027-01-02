@@ -275,7 +275,7 @@ func TestDevelopmentTemplates(t *testing.T) {
 	var out struct {
 		Templates []developmentTemplateView `json:"templates"`
 	}
-	result(t, f.call(http.MethodGet, "studios", "studio", "development-templates", "", "", nil), &out)
+	result(t, f.call(http.MethodGet, "studios", "studio", "development-template-list", "", "", nil), &out)
 	if len(out.Templates) != 1 {
 		t.Fatalf("templates %+v, want web alone (sandbox is the platform's)", out.Templates)
 	}
@@ -307,7 +307,7 @@ func TestImportRepositories(t *testing.T) {
 	var out struct {
 		Repositories []importRepositoryView `json:"repositories"`
 	}
-	result(t, f.call(http.MethodGet, "studios", "studio", "import-repositories", "", "", nil), &out)
+	result(t, f.call(http.MethodGet, "studios", "studio", "import-repository-list", "", "", nil), &out)
 	if len(out.Repositories) != 2 || out.Repositories[0].Ref != "free" || out.Repositories[1].Ref != "taken" || out.Repositories[0].HTMLURL == "" {
 		t.Errorf("repositories %+v, want both repos under N:1 monorepo support", out.Repositories)
 	}
@@ -971,7 +971,7 @@ func TestFiles(t *testing.T) {
 	}
 
 	var list workspace.FileList
-	result(t, f.call(http.MethodGet, "projects", p.Name, "files", "", "", nil), &list)
+	result(t, f.call(http.MethodGet, "projects", p.Name, "file-list", "", "", nil), &list)
 	var paths []string
 	for _, file := range list.Files {
 		paths = append(paths, file.Path)
@@ -1099,7 +1099,7 @@ func TestFilesWithoutAStore(t *testing.T) {
 	f := newFixture(t, previewTemplate("web", nil))
 	p := createProject(t, f, map[string]any{"name": "shop", "displayName": "Shop", "repositoryMode": "none"})
 	f.table = New(Options{}).Table()
-	if verr := failure(t, f.call(http.MethodGet, "projects", p.Name, "files", "", "", nil)); verr.Status != http.StatusServiceUnavailable {
+	if verr := failure(t, f.call(http.MethodGet, "projects", p.Name, "file-list", "", "", nil)); verr.Status != http.StatusServiceUnavailable {
 		t.Errorf("files without a store: %+v", verr)
 	}
 }
@@ -1151,7 +1151,7 @@ func TestHydrateAndRestore(t *testing.T) {
 		t.Errorf("checkout %+v", f.checkouts)
 	}
 	var list workspace.FileList
-	result(t, f.call(http.MethodGet, "projects", p.Name, "files", "", "", nil), &list)
+	result(t, f.call(http.MethodGet, "projects", p.Name, "file-list", "", "", nil), &list)
 	if len(list.Files) != 2 {
 		t.Errorf("files after hydrate %+v", list.Files)
 	}
@@ -1220,7 +1220,7 @@ func TestPromptDefersImplementation(t *testing.T) {
 
 func TestVerbs(t *testing.T) {
 	got := Verbs()
-	if want := []string{"create-project", "create-project-stream", "create-readiness", "development-templates", "discover-monorepo", "import-repositories", "plan"}; !slices.Equal(got[verbs.StudiosResource], want) {
+	if want := []string{"create-project", "create-project-stream", "create-readiness", "development-template-list", "discover-monorepo", "import-repository-list", "plan"}; !slices.Equal(got[verbs.StudiosResource], want) {
 		t.Errorf("studio verbs %v", got[verbs.StudiosResource])
 	}
 	if len(got[verbs.ProjectsResource]) != 12 {

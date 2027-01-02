@@ -20,8 +20,9 @@ package v1alpha1
 // (virtual-workspaces/apps/development). A verb is the APIExport entry
 // "projects/<verb>", which kcp forwards to the add-on's server; the entry
 // names the APIResourceSchema generated from the verb's kind here, as every
-// add-on's does. Nothing is stored under them: Input and Result are the two
-// halves of the body a verb takes and answers with.
+// add-on's does. Nothing is stored under them. A verb has two types:
+// <Verb>Request, the kind the schema is generated from, is the body it takes,
+// and <Verb>Response the body it answers with.
 
 import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -32,7 +33,7 @@ import (
 // subresource on projects: it syncs the working copy into the development
 // sandbox.
 //
-// +kubebuilder:object:root=true
+// +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
 // +kubebuilder:storageversion
 // +kubebuilder:resource:path=sync-development,scope=Cluster
 type SyncDevelopmentRequest struct {
@@ -43,6 +44,10 @@ type SyncDevelopmentRequest struct {
 	// +optional
 	// +kubebuilder:pruning:PreserveUnknownFields
 	Input runtime.RawExtension `json:"input,omitempty"`
+}
+
+// SyncDevelopmentResponse is what the "sync-development" verb answers with.
+type SyncDevelopmentResponse struct {
 	// Result is the response's "result" member.
 	// +optional
 	// +kubebuilder:pruning:PreserveUnknownFields
@@ -52,7 +57,7 @@ type SyncDevelopmentRequest struct {
 // RestartDevelopmentRequest is the payload of the "restart-development" custom subresource on projects: it
 // restarts the development sandbox's components.
 //
-// +kubebuilder:object:root=true
+// +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
 // +kubebuilder:storageversion
 // +kubebuilder:resource:path=restart-development,scope=Cluster
 type RestartDevelopmentRequest struct {
@@ -63,6 +68,10 @@ type RestartDevelopmentRequest struct {
 	// +optional
 	// +kubebuilder:pruning:PreserveUnknownFields
 	Input runtime.RawExtension `json:"input,omitempty"`
+}
+
+// RestartDevelopmentResponse is what the "restart-development" verb answers with.
+type RestartDevelopmentResponse struct {
 	// Result is the response's "result" member.
 	// +optional
 	// +kubebuilder:pruning:PreserveUnknownFields
@@ -73,7 +82,7 @@ type RestartDevelopmentRequest struct {
 // subresource on projects: it runs a command inside the project's
 // development sandbox.
 //
-// +kubebuilder:object:root=true
+// +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
 // +kubebuilder:storageversion
 // +kubebuilder:resource:path=development-exec,scope=Cluster
 type DevelopmentExecRequest struct {
@@ -84,6 +93,10 @@ type DevelopmentExecRequest struct {
 	// +optional
 	// +kubebuilder:pruning:PreserveUnknownFields
 	Input runtime.RawExtension `json:"input,omitempty"`
+}
+
+// DevelopmentExecResponse is what the "development-exec" verb answers with.
+type DevelopmentExecResponse struct {
 	// Result is the response's "result" member.
 	// +optional
 	// +kubebuilder:pruning:PreserveUnknownFields
@@ -93,7 +106,7 @@ type DevelopmentExecRequest struct {
 // DevelopmentLogsRequest is the payload of the "development-logs" custom subresource on projects: it
 // streams a development component's logs.
 //
-// +kubebuilder:object:root=true
+// +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
 // +kubebuilder:storageversion
 // +kubebuilder:resource:path=development-logs,scope=Cluster
 type DevelopmentLogsRequest struct {
@@ -104,6 +117,10 @@ type DevelopmentLogsRequest struct {
 	// +optional
 	// +kubebuilder:pruning:PreserveUnknownFields
 	Input runtime.RawExtension `json:"input,omitempty"`
+}
+
+// DevelopmentLogsResponse is what the "development-logs" verb answers with.
+type DevelopmentLogsResponse struct {
 	// Result is the response's "result" member.
 	// +optional
 	// +kubebuilder:pruning:PreserveUnknownFields
@@ -113,7 +130,7 @@ type DevelopmentLogsRequest struct {
 // DevelopmentStatusRequest is the payload of the "development-status" custom subresource on projects: it
 // is the development Instance's status.
 //
-// +kubebuilder:object:root=true
+// +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
 // +kubebuilder:storageversion
 // +kubebuilder:resource:path=development-status,scope=Cluster
 type DevelopmentStatusRequest struct {
@@ -124,6 +141,10 @@ type DevelopmentStatusRequest struct {
 	// +optional
 	// +kubebuilder:pruning:PreserveUnknownFields
 	Input runtime.RawExtension `json:"input,omitempty"`
+}
+
+// DevelopmentStatusResponse is what the "development-status" verb answers with.
+type DevelopmentStatusResponse struct {
 	// Result is the response's "result" member.
 	// +optional
 	// +kubebuilder:pruning:PreserveUnknownFields
@@ -133,7 +154,7 @@ type DevelopmentStatusRequest struct {
 // AuthorizeDevelopmentPreviewRequest is the payload of the "authorize-development-preview" custom subresource on projects: it
 // is whether and where the development preview is served.
 //
-// +kubebuilder:object:root=true
+// +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
 // +kubebuilder:storageversion
 // +kubebuilder:resource:path=authorize-development-preview,scope=Cluster
 type AuthorizeDevelopmentPreviewRequest struct {
@@ -144,6 +165,10 @@ type AuthorizeDevelopmentPreviewRequest struct {
 	// +optional
 	// +kubebuilder:pruning:PreserveUnknownFields
 	Input runtime.RawExtension `json:"input,omitempty"`
+}
+
+// AuthorizeDevelopmentPreviewResponse is what the "authorize-development-preview" verb answers with.
+type AuthorizeDevelopmentPreviewResponse struct {
 	// Result is the response's "result" member.
 	// +optional
 	// +kubebuilder:pruning:PreserveUnknownFields
@@ -153,7 +178,7 @@ type AuthorizeDevelopmentPreviewRequest struct {
 // PreviewRequest is the payload of the "preview" custom subresource on projects: it
 // reads, sets or resets who may reach the development preview.
 //
-// +kubebuilder:object:root=true
+// +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
 // +kubebuilder:storageversion
 // +kubebuilder:resource:path=preview,scope=Cluster
 type PreviewRequest struct {
@@ -164,6 +189,10 @@ type PreviewRequest struct {
 	// +optional
 	// +kubebuilder:pruning:PreserveUnknownFields
 	Input runtime.RawExtension `json:"input,omitempty"`
+}
+
+// PreviewResponse is what the "preview" verb answers with.
+type PreviewResponse struct {
 	// Result is the response's "result" member.
 	// +optional
 	// +kubebuilder:pruning:PreserveUnknownFields

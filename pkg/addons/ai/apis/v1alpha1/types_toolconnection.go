@@ -114,7 +114,7 @@ const (
 // MCP server, an HTTP API, GitHub or web search, plus its authentication mode
 // (none, bearer, or OAuth 2.1) and optional custom HTTP headers.
 //
-// +kubebuilder:object:root=true
+// +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
 // +kubebuilder:storageversion
 // +kubebuilder:subresource:status
 // +kubebuilder:resource:scope=Cluster,categories=railgrid,shortName=toolconn
@@ -469,7 +469,7 @@ type ToolConnectionStatus struct {
 
 // ToolConnectionList is a list of ToolConnections.
 //
-// +kubebuilder:object:root=true
+// +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
 type ToolConnectionList struct {
 	metav1.TypeMeta `json:",inline"`
 	metav1.ListMeta `json:"metadata,omitempty"`

@@ -32,15 +32,15 @@ func TestServedExcludesSessionsAndAssistant(t *testing.T) {
 		t.Fatalf("folded projects module must not serve legacy sessions resource: %v", served["sessions"])
 	}
 	for _, forbidden := range []string{
-		"sessions", "create-session", "edit-session", "discard-session",
-		"items", "events", "turn", "steer", "interrupt", "continue", "respond",
+		"session-list", "create-session", "edit-session", "discard-session",
+		"item-list", "events", "turn", "steer", "interrupt", "continue", "respond",
 		"turn-status", "annotation-capture", "attachments",
 	} {
 		if slices.Contains(served["projects"], forbidden) {
 			t.Errorf("projects/%s must not be served by folded module; agents owns assistant turns", forbidden)
 		}
 	}
-	for _, required := range []string{"view", "files", "files-content", "sync-development", "development-exec", "promote", "publishing"} {
+	for _, required := range []string{"view", "file-list", "files-content", "sync-development", "development-exec", "promote", "publishing"} {
 		if !slices.Contains(served["projects"], required) {
 			t.Errorf("projects/%s missing from served verbs", required)
 		}

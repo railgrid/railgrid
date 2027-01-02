@@ -1,20 +1,21 @@
 apiVersion: apis.kcp.io/v1alpha1
 kind: APIResourceSchema
 metadata:
-  name: v261205-7f985ee35.agent-templates.agents.ai.railgrid.ai
+  name: v270101-fac273137.checkpoint-list.apps.ai.railgrid.ai
 spec:
-  group: agents.ai.railgrid.ai
+  group: apps.ai.railgrid.ai
   names:
-    kind: AgentTemplatesRequest
-    listKind: AgentTemplatesRequestList
-    plural: agent-templates
-    singular: agenttemplatesrequest
+    kind: CheckpointListRequest
+    listKind: CheckpointListRequestList
+    plural: checkpoint-list
+    singular: checkpointlistrequest
   scope: Cluster
   versions:
   - name: v1alpha1
     schema:
-      description: 'AgentTemplatesRequest is the kind of the "agent-templates" resource:
-        the built-in agent templates the create page starts from.'
+      description: |-
+        CheckpointListRequest is the payload of the "checkpoint-list" custom subresource on projects: it
+        is the four gates between the project and production, and how each is passed.
       properties:
         apiVersion:
           description: |-
@@ -23,6 +24,10 @@ spec:
             may reject unrecognized values.
             More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources
           type: string
+        input:
+          description: Input is the request body's "input" member.
+          type: object
+          x-kubernetes-preserve-unknown-fields: true
         kind:
           description: |-
             Kind is a string value representing the REST resource this object represents.

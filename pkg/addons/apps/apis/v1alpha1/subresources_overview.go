@@ -25,13 +25,13 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 )
 
-// CheckpointsRequest is the payload of the "checkpoints" custom subresource on projects: it
+// CheckpointListRequest is the payload of the "checkpoint-list" custom subresource on projects: it
 // is the four gates between the project and production, and how each is passed.
 //
-// +kubebuilder:object:root=true
+// +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
 // +kubebuilder:storageversion
-// +kubebuilder:resource:path=checkpoints,scope=Cluster
-type CheckpointsRequest struct {
+// +kubebuilder:resource:path=checkpoint-list,scope=Cluster
+type CheckpointListRequest struct {
 	metav1.TypeMeta   `json:",inline"`
 	metav1.ObjectMeta `json:"metadata,omitempty"`
 
@@ -39,6 +39,10 @@ type CheckpointsRequest struct {
 	// +optional
 	// +kubebuilder:pruning:PreserveUnknownFields
 	Input runtime.RawExtension `json:"input,omitempty"`
+}
+
+// CheckpointListResponse is what the "checkpoint-list" verb answers with.
+type CheckpointListResponse struct {
 	// Result is the response's "result" member.
 	// +optional
 	// +kubebuilder:pruning:PreserveUnknownFields
@@ -48,7 +52,7 @@ type CheckpointsRequest struct {
 // ThumbnailRequest is the payload of the "thumbnail" custom subresource on projects: it
 // is the picture of the project's preview.
 //
-// +kubebuilder:object:root=true
+// +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
 // +kubebuilder:storageversion
 // +kubebuilder:resource:path=thumbnail,scope=Cluster
 type ThumbnailRequest struct {
@@ -59,6 +63,10 @@ type ThumbnailRequest struct {
 	// +optional
 	// +kubebuilder:pruning:PreserveUnknownFields
 	Input runtime.RawExtension `json:"input,omitempty"`
+}
+
+// ThumbnailResponse is what the "thumbnail" verb answers with.
+type ThumbnailResponse struct {
 	// Result is the response's "result" member.
 	// +optional
 	// +kubebuilder:pruning:PreserveUnknownFields
@@ -68,7 +76,7 @@ type ThumbnailRequest struct {
 func init() {
 	SchemeBuilder.Register(func(scheme *runtime.Scheme) error {
 		scheme.AddKnownTypes(SchemeGroupVersion,
-			&CheckpointsRequest{},
+			&CheckpointListRequest{},
 			&ThumbnailRequest{},
 		)
 		return nil

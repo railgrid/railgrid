@@ -92,7 +92,7 @@ type checkpointsView struct {
 	Items []checkpoint `json:"items"`
 }
 
-// checkpoints is GET projects/{project}/checkpoints.
+// checkpoints is GET projects/{project}/checkpoint-list.
 func (s *Server) checkpoints(w http.ResponseWriter, r *http.Request, call verbs.Call) {
 	p, err := call.Project(r.Context())
 	if err != nil {

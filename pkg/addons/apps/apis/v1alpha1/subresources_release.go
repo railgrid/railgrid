@@ -27,7 +27,7 @@ import (
 // PromoteRequest is the payload of the "promote" custom subresource on projects: it
 // promotes a release of the project to production.
 //
-// +kubebuilder:object:root=true
+// +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
 // +kubebuilder:storageversion
 // +kubebuilder:resource:path=promote,scope=Cluster
 type PromoteRequest struct {
@@ -38,6 +38,10 @@ type PromoteRequest struct {
 	// +optional
 	// +kubebuilder:pruning:PreserveUnknownFields
 	Input runtime.RawExtension `json:"input,omitempty"`
+}
+
+// PromoteResponse is what the "promote" verb answers with.
+type PromoteResponse struct {
 	// Result is the response's "result" member.
 	// +optional
 	// +kubebuilder:pruning:PreserveUnknownFields
@@ -47,7 +51,7 @@ type PromoteRequest struct {
 // PromotionRequest is the payload of the "promotion" custom subresource on projects: it
 // is whether the project may be promoted, and what production runs.
 //
-// +kubebuilder:object:root=true
+// +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
 // +kubebuilder:storageversion
 // +kubebuilder:resource:path=promotion,scope=Cluster
 type PromotionRequest struct {
@@ -58,19 +62,23 @@ type PromotionRequest struct {
 	// +optional
 	// +kubebuilder:pruning:PreserveUnknownFields
 	Input runtime.RawExtension `json:"input,omitempty"`
+}
+
+// PromotionResponse is what the "promotion" verb answers with.
+type PromotionResponse struct {
 	// Result is the response's "result" member.
 	// +optional
 	// +kubebuilder:pruning:PreserveUnknownFields
 	Result runtime.RawExtension `json:"result,omitempty"`
 }
 
-// ReleasesRequest is the payload of the "releases" custom subresource on projects: it
+// ReleaseListRequest is the payload of the "release-list" custom subresource on projects: it
 // is the project's releases.
 //
-// +kubebuilder:object:root=true
+// +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
 // +kubebuilder:storageversion
-// +kubebuilder:resource:path=releases,scope=Cluster
-type ReleasesRequest struct {
+// +kubebuilder:resource:path=release-list,scope=Cluster
+type ReleaseListRequest struct {
 	metav1.TypeMeta   `json:",inline"`
 	metav1.ObjectMeta `json:"metadata,omitempty"`
 
@@ -78,6 +86,10 @@ type ReleasesRequest struct {
 	// +optional
 	// +kubebuilder:pruning:PreserveUnknownFields
 	Input runtime.RawExtension `json:"input,omitempty"`
+}
+
+// ReleaseListResponse is what the "release-list" verb answers with.
+type ReleaseListResponse struct {
 	// Result is the response's "result" member.
 	// +optional
 	// +kubebuilder:pruning:PreserveUnknownFields
@@ -89,7 +101,7 @@ func init() {
 		scheme.AddKnownTypes(SchemeGroupVersion,
 			&PromoteRequest{},
 			&PromotionRequest{},
-			&ReleasesRequest{},
+			&ReleaseListRequest{},
 		)
 		return nil
 	})

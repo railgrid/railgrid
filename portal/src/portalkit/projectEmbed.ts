@@ -323,7 +323,7 @@ export async function fetchProjectEmbed(
 export async function fetchEmbeddableProjects(
   ctx: Pick<ProjectEmbedContext, 'cluster' | 'fetch'>,
 ): Promise<EmbeddableProjectItem[]> {
-  const url = kubeVerbPath(ctx.cluster, APPS_STUDIOS_REF, STUDIO_NAME, 'embeddable-projects')
+  const url = kubeVerbPath(ctx.cluster, APPS_STUDIOS_REF, STUDIO_NAME, 'embeddable-project-list')
   const resp = await ctx.fetch(url, { method: 'GET' })
   const data = await decodeVerbResponse<{ items?: EmbeddableProjectItem[] }>(resp)
   return Array.isArray(data.items) ? data.items : []

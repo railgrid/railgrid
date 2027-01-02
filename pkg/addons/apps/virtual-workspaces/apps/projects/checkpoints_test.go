@@ -36,7 +36,7 @@ import (
 func checkpointsOf(t *testing.T, f *fixture, name string) map[string]checkpoint {
 	t.Helper()
 	var view checkpointsView
-	result(t, f.call(http.MethodGet, "projects", name, "checkpoints", "", "", nil), &view)
+	result(t, f.call(http.MethodGet, "projects", name, "checkpoint-list", "", "", nil), &view)
 	out := map[string]checkpoint{}
 	var keys []string
 	for _, cp := range view.Items {

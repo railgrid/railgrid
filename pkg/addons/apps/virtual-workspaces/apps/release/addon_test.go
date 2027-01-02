@@ -128,7 +128,7 @@ func addonObjects(p *appsv1alpha1.Project, extra ...client.Object) []client.Obje
 func (e *env) release(sha string) PromoteRequest {
 	e.t.Helper()
 	var releases ReleasesResponse
-	e.result("releases", nil, &releases)
+	e.result("release-list", nil, &releases)
 	for _, r := range releases.Items {
 		if r.CommitSHA == sha {
 			commit, id := r.CommitSHA, r.ReleaseID
@@ -254,7 +254,7 @@ func TestPromoteAddonRollback(t *testing.T) {
 	e.result("promote", e.release(shaNew), &got)
 
 	var releases ReleasesResponse
-	e.result("releases", nil, &releases)
+	e.result("release-list", nil, &releases)
 	if !releases.Items[0].Live || releases.Items[0].OlderThanLive || !releases.Items[1].OlderThanLive {
 		t.Fatalf("releases %+v", releases.Items)
 	}

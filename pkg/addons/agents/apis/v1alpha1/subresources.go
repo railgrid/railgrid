@@ -36,7 +36,7 @@ import (
 
 // UIRequest is the kind of the "ui" resource: the add-on's micro-frontend, each object one of its files (main.js).
 //
-// +kubebuilder:object:root=true
+// +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
 // +kubebuilder:storageversion
 // +kubebuilder:resource:path=ui,scope=Cluster
 type UIRequest struct {
@@ -46,7 +46,7 @@ type UIRequest struct {
 
 // McpRequest is the payload of the "mcp" resource: the workspace's MCP endpoint, with the tools of the agents add-on.
 //
-// +kubebuilder:object:root=true
+// +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
 // +kubebuilder:storageversion
 // +kubebuilder:resource:path=mcp,scope=Cluster
 type McpRequest struct {
@@ -57,6 +57,10 @@ type McpRequest struct {
 	// +optional
 	// +kubebuilder:pruning:PreserveUnknownFields
 	Input runtime.RawExtension `json:"input,omitempty"`
+}
+
+// McpResponse is what the "mcp" verb answers with.
+type McpResponse struct {
 	// Result is the response body.
 	// +optional
 	// +kubebuilder:pruning:PreserveUnknownFields
@@ -65,7 +69,7 @@ type McpRequest struct {
 
 // RunRequest is the payload of the "run" verb: start an unattended run: on agents, of the agent; on schedules and triggers, fire them now; on webhooks, feed a recorded or sample delivery to every routed trigger.
 //
-// +kubebuilder:object:root=true
+// +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
 // +kubebuilder:storageversion
 // +kubebuilder:resource:path=run,scope=Cluster
 type RunRequest struct {
@@ -76,18 +80,22 @@ type RunRequest struct {
 	// +optional
 	// +kubebuilder:pruning:PreserveUnknownFields
 	Input runtime.RawExtension `json:"input,omitempty"`
+}
+
+// RunResponse is what the "run" verb answers with.
+type RunResponse struct {
 	// Result is the response body.
 	// +optional
 	// +kubebuilder:pruning:PreserveUnknownFields
 	Result runtime.RawExtension `json:"result,omitempty"`
 }
 
-// InboxRequest is the payload of the "inbox" verb: the approvals and questions an agent's turns are waiting on, across its sessions.
+// InboxItemListRequest is the payload of the "inbox-item-list" verb: the approvals and questions an agent's turns are waiting on, across its sessions.
 //
-// +kubebuilder:object:root=true
+// +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
 // +kubebuilder:storageversion
-// +kubebuilder:resource:path=inbox,scope=Cluster
-type InboxRequest struct {
+// +kubebuilder:resource:path=inbox-item-list,scope=Cluster
+type InboxItemListRequest struct {
 	metav1.TypeMeta   `json:",inline"`
 	metav1.ObjectMeta `json:"metadata,omitempty"`
 
@@ -95,6 +103,10 @@ type InboxRequest struct {
 	// +optional
 	// +kubebuilder:pruning:PreserveUnknownFields
 	Input runtime.RawExtension `json:"input,omitempty"`
+}
+
+// InboxItemListResponse is what the "inbox-item-list" verb answers with.
+type InboxItemListResponse struct {
 	// Result is the response body.
 	// +optional
 	// +kubebuilder:pruning:PreserveUnknownFields
@@ -103,7 +115,7 @@ type InboxRequest struct {
 
 // CancelRequest is the payload of the "cancel" verb: stop a run.
 //
-// +kubebuilder:object:root=true
+// +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
 // +kubebuilder:storageversion
 // +kubebuilder:resource:path=cancel,scope=Cluster
 type CancelRequest struct {
@@ -114,6 +126,10 @@ type CancelRequest struct {
 	// +optional
 	// +kubebuilder:pruning:PreserveUnknownFields
 	Input runtime.RawExtension `json:"input,omitempty"`
+}
+
+// CancelResponse is what the "cancel" verb answers with.
+type CancelResponse struct {
 	// Result is the response body.
 	// +optional
 	// +kubebuilder:pruning:PreserveUnknownFields
@@ -122,7 +138,7 @@ type CancelRequest struct {
 
 // TraceRequest is the payload of the "trace" verb: a run's journal and transcript, from the assistant store.
 //
-// +kubebuilder:object:root=true
+// +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
 // +kubebuilder:storageversion
 // +kubebuilder:resource:path=trace,scope=Cluster
 type TraceRequest struct {
@@ -133,6 +149,10 @@ type TraceRequest struct {
 	// +optional
 	// +kubebuilder:pruning:PreserveUnknownFields
 	Input runtime.RawExtension `json:"input,omitempty"`
+}
+
+// TraceResponse is what the "trace" verb answers with.
+type TraceResponse struct {
 	// Result is the response body.
 	// +optional
 	// +kubebuilder:pruning:PreserveUnknownFields
@@ -141,7 +161,7 @@ type TraceRequest struct {
 
 // EnableRequest is the payload of the "enable" verb: resume or pause a schedule or a trigger.
 //
-// +kubebuilder:object:root=true
+// +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
 // +kubebuilder:storageversion
 // +kubebuilder:resource:path=enable,scope=Cluster
 type EnableRequest struct {
@@ -152,6 +172,10 @@ type EnableRequest struct {
 	// +optional
 	// +kubebuilder:pruning:PreserveUnknownFields
 	Input runtime.RawExtension `json:"input,omitempty"`
+}
+
+// EnableResponse is what the "enable" verb answers with.
+type EnableResponse struct {
 	// Result is the response body.
 	// +optional
 	// +kubebuilder:pruning:PreserveUnknownFields
@@ -160,7 +184,7 @@ type EnableRequest struct {
 
 // EvaluateRequest is the payload of the "evaluate" verb: judge a candidate filter against a delivery, the way the webhook would.
 //
-// +kubebuilder:object:root=true
+// +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
 // +kubebuilder:storageversion
 // +kubebuilder:resource:path=evaluate,scope=Cluster
 type EvaluateRequest struct {
@@ -171,6 +195,10 @@ type EvaluateRequest struct {
 	// +optional
 	// +kubebuilder:pruning:PreserveUnknownFields
 	Input runtime.RawExtension `json:"input,omitempty"`
+}
+
+// EvaluateResponse is what the "evaluate" verb answers with.
+type EvaluateResponse struct {
 	// Result is the response body.
 	// +optional
 	// +kubebuilder:pruning:PreserveUnknownFields
@@ -179,7 +207,7 @@ type EvaluateRequest struct {
 
 // DeliveriesRequest is the payload of the "deliveries" verb: what arrived at a webhook and what each trigger made of it.
 //
-// +kubebuilder:object:root=true
+// +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
 // +kubebuilder:storageversion
 // +kubebuilder:resource:path=deliveries,scope=Cluster
 type DeliveriesRequest struct {
@@ -190,6 +218,10 @@ type DeliveriesRequest struct {
 	// +optional
 	// +kubebuilder:pruning:PreserveUnknownFields
 	Input runtime.RawExtension `json:"input,omitempty"`
+}
+
+// DeliveriesResponse is what the "deliveries" verb answers with.
+type DeliveriesResponse struct {
 	// Result is the response body.
 	// +optional
 	// +kubebuilder:pruning:PreserveUnknownFields
@@ -198,7 +230,7 @@ type DeliveriesRequest struct {
 
 // TestRequest is the payload of the "test" verb: send a test message on a channel.
 //
-// +kubebuilder:object:root=true
+// +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
 // +kubebuilder:storageversion
 // +kubebuilder:resource:path=test,scope=Cluster
 type TestRequest struct {
@@ -209,6 +241,10 @@ type TestRequest struct {
 	// +optional
 	// +kubebuilder:pruning:PreserveUnknownFields
 	Input runtime.RawExtension `json:"input,omitempty"`
+}
+
+// TestResponse is what the "test" verb answers with.
+type TestResponse struct {
 	// Result is the response body.
 	// +optional
 	// +kubebuilder:pruning:PreserveUnknownFields
@@ -217,7 +253,7 @@ type TestRequest struct {
 
 // EnableInboundRequest is the payload of the "enable-inbound" verb: point a channel's chat service at its inbound URL.
 //
-// +kubebuilder:object:root=true
+// +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
 // +kubebuilder:storageversion
 // +kubebuilder:resource:path=enable-inbound,scope=Cluster
 type EnableInboundRequest struct {
@@ -228,6 +264,10 @@ type EnableInboundRequest struct {
 	// +optional
 	// +kubebuilder:pruning:PreserveUnknownFields
 	Input runtime.RawExtension `json:"input,omitempty"`
+}
+
+// EnableInboundResponse is what the "enable-inbound" verb answers with.
+type EnableInboundResponse struct {
 	// Result is the response body.
 	// +optional
 	// +kubebuilder:pruning:PreserveUnknownFields
@@ -236,7 +276,7 @@ type EnableInboundRequest struct {
 
 // AttachmentsRequest is the payload of the "attachments" verb: the files a caller attaches to a chat with the agent, uploaded, listed, read and deleted.
 //
-// +kubebuilder:object:root=true
+// +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
 // +kubebuilder:storageversion
 // +kubebuilder:resource:path=attachments,scope=Cluster
 type AttachmentsRequest struct {
@@ -247,6 +287,10 @@ type AttachmentsRequest struct {
 	// +optional
 	// +kubebuilder:pruning:PreserveUnknownFields
 	Input runtime.RawExtension `json:"input,omitempty"`
+}
+
+// AttachmentsResponse is what the "attachments" verb answers with.
+type AttachmentsResponse struct {
 	// Result is the response body.
 	// +optional
 	// +kubebuilder:pruning:PreserveUnknownFields
@@ -255,7 +299,7 @@ type AttachmentsRequest struct {
 
 // AnnotationCaptureRequest is the payload of the "annotation-capture" verb: capture a cropped screenshot of an annotated element in a project's development preview and keep it as a draft attachment on the agent.
 //
-// +kubebuilder:object:root=true
+// +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
 // +kubebuilder:storageversion
 // +kubebuilder:resource:path=annotation-capture,scope=Cluster
 type AnnotationCaptureRequest struct {
@@ -266,6 +310,10 @@ type AnnotationCaptureRequest struct {
 	// +optional
 	// +kubebuilder:pruning:PreserveUnknownFields
 	Input runtime.RawExtension `json:"input,omitempty"`
+}
+
+// AnnotationCaptureResponse is what the "annotation-capture" verb answers with.
+type AnnotationCaptureResponse struct {
 	// Result is the response body.
 	// +optional
 	// +kubebuilder:pruning:PreserveUnknownFields
@@ -274,7 +322,7 @@ type AnnotationCaptureRequest struct {
 
 // SkillCatalogRequest is the payload of the "skill-catalog" verb: the workspace's skills as the agent's chat offers them.
 //
-// +kubebuilder:object:root=true
+// +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
 // +kubebuilder:storageversion
 // +kubebuilder:resource:path=skill-catalog,scope=Cluster
 type SkillCatalogRequest struct {
@@ -285,6 +333,10 @@ type SkillCatalogRequest struct {
 	// +optional
 	// +kubebuilder:pruning:PreserveUnknownFields
 	Input runtime.RawExtension `json:"input,omitempty"`
+}
+
+// SkillCatalogResponse is what the "skill-catalog" verb answers with.
+type SkillCatalogResponse struct {
 	// Result is the response body.
 	// +optional
 	// +kubebuilder:pruning:PreserveUnknownFields
@@ -293,7 +345,7 @@ type SkillCatalogRequest struct {
 
 // SkillDetailRequest is the payload of the "skill-detail" verb: one skill whole, or a range of one of its resources.
 //
-// +kubebuilder:object:root=true
+// +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
 // +kubebuilder:storageversion
 // +kubebuilder:resource:path=skill-detail,scope=Cluster
 type SkillDetailRequest struct {
@@ -304,6 +356,10 @@ type SkillDetailRequest struct {
 	// +optional
 	// +kubebuilder:pruning:PreserveUnknownFields
 	Input runtime.RawExtension `json:"input,omitempty"`
+}
+
+// SkillDetailResponse is what the "skill-detail" verb answers with.
+type SkillDetailResponse struct {
 	// Result is the response body.
 	// +optional
 	// +kubebuilder:pruning:PreserveUnknownFields
@@ -312,7 +368,7 @@ type SkillDetailRequest struct {
 
 // McpAppRequest is the payload of the "mcp-app" verb: a tool call's MCP App, its exact reviewed HTML read again now, with the call's result and arguments.
 //
-// +kubebuilder:object:root=true
+// +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
 // +kubebuilder:storageversion
 // +kubebuilder:resource:path=mcp-app,scope=Cluster
 type McpAppRequest struct {
@@ -323,6 +379,10 @@ type McpAppRequest struct {
 	// +optional
 	// +kubebuilder:pruning:PreserveUnknownFields
 	Input runtime.RawExtension `json:"input,omitempty"`
+}
+
+// McpAppResponse is what the "mcp-app" verb answers with.
+type McpAppResponse struct {
 	// Result is the response body.
 	// +optional
 	// +kubebuilder:pruning:PreserveUnknownFields
@@ -331,7 +391,7 @@ type McpAppRequest struct {
 
 // WaitRequest is the payload of the "wait" verb: a run, once it settles or the timeout is up.
 //
-// +kubebuilder:object:root=true
+// +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
 // +kubebuilder:storageversion
 // +kubebuilder:resource:path=wait,scope=Cluster
 type WaitRequest struct {
@@ -342,6 +402,10 @@ type WaitRequest struct {
 	// +optional
 	// +kubebuilder:pruning:PreserveUnknownFields
 	Input runtime.RawExtension `json:"input,omitempty"`
+}
+
+// WaitResponse is what the "wait" verb answers with.
+type WaitResponse struct {
 	// Result is the response body.
 	// +optional
 	// +kubebuilder:pruning:PreserveUnknownFields
@@ -350,7 +414,7 @@ type WaitRequest struct {
 
 // AuthorizeRequest is the payload of the "authorize" verb: the address a person signs a channel's chat service in at.
 //
-// +kubebuilder:object:root=true
+// +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
 // +kubebuilder:storageversion
 // +kubebuilder:resource:path=authorize,scope=Cluster
 type AuthorizeRequest struct {
@@ -361,18 +425,22 @@ type AuthorizeRequest struct {
 	// +optional
 	// +kubebuilder:pruning:PreserveUnknownFields
 	Input runtime.RawExtension `json:"input,omitempty"`
+}
+
+// AuthorizeResponse is what the "authorize" verb answers with.
+type AuthorizeResponse struct {
 	// Result is the response body.
 	// +optional
 	// +kubebuilder:pruning:PreserveUnknownFields
 	Result runtime.RawExtension `json:"result,omitempty"`
 }
 
-// AgentTemplatesRequest is the kind of the "agent-templates" resource: the built-in agent templates the create page starts from.
+// AgentTemplateListRequest is the kind of the "agent-template-list" resource: the built-in agent templates the create page starts from.
 //
-// +kubebuilder:object:root=true
+// +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
 // +kubebuilder:storageversion
-// +kubebuilder:resource:path=agent-templates,scope=Cluster
-type AgentTemplatesRequest struct {
+// +kubebuilder:resource:path=agent-template-list,scope=Cluster
+type AgentTemplateListRequest struct {
 	metav1.TypeMeta   `json:",inline"`
 	metav1.ObjectMeta `json:"metadata,omitempty"`
 }
@@ -381,12 +449,12 @@ type AgentTemplatesRequest struct {
 // (pkg/addons/ai/assistant/verbs) on the v2 verb wire: {"input": ...} in,
 // an envelope out.
 
-// SessionsRequest is the payload of the "sessions" verb: list the agent's sessions a caller can see.
+// SessionListRequest is the payload of the "session-list" verb: list the agent's sessions a caller can see.
 //
-// +kubebuilder:object:root=true
+// +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
 // +kubebuilder:storageversion
-// +kubebuilder:resource:path=sessions,scope=Cluster
-type SessionsRequest struct {
+// +kubebuilder:resource:path=session-list,scope=Cluster
+type SessionListRequest struct {
 	metav1.TypeMeta   `json:",inline"`
 	metav1.ObjectMeta `json:"metadata,omitempty"`
 
@@ -394,6 +462,10 @@ type SessionsRequest struct {
 	// +optional
 	// +kubebuilder:pruning:PreserveUnknownFields
 	Input runtime.RawExtension `json:"input,omitempty"`
+}
+
+// SessionListResponse is what the "session-list" verb answers with.
+type SessionListResponse struct {
 	// Result is the response body.
 	// +optional
 	// +kubebuilder:pruning:PreserveUnknownFields
@@ -402,7 +474,7 @@ type SessionsRequest struct {
 
 // CreateSessionRequest is the payload of the "create-session" verb: start a session with the agent.
 //
-// +kubebuilder:object:root=true
+// +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
 // +kubebuilder:storageversion
 // +kubebuilder:resource:path=create-session,scope=Cluster
 type CreateSessionRequest struct {
@@ -413,6 +485,10 @@ type CreateSessionRequest struct {
 	// +optional
 	// +kubebuilder:pruning:PreserveUnknownFields
 	Input runtime.RawExtension `json:"input,omitempty"`
+}
+
+// CreateSessionResponse is what the "create-session" verb answers with.
+type CreateSessionResponse struct {
 	// Result is the response body.
 	// +optional
 	// +kubebuilder:pruning:PreserveUnknownFields
@@ -421,7 +497,7 @@ type CreateSessionRequest struct {
 
 // EditSessionRequest is the payload of the "edit-session" verb: rename, archive or re-model a session.
 //
-// +kubebuilder:object:root=true
+// +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
 // +kubebuilder:storageversion
 // +kubebuilder:resource:path=edit-session,scope=Cluster
 type EditSessionRequest struct {
@@ -432,6 +508,10 @@ type EditSessionRequest struct {
 	// +optional
 	// +kubebuilder:pruning:PreserveUnknownFields
 	Input runtime.RawExtension `json:"input,omitempty"`
+}
+
+// EditSessionResponse is what the "edit-session" verb answers with.
+type EditSessionResponse struct {
 	// Result is the response body.
 	// +optional
 	// +kubebuilder:pruning:PreserveUnknownFields
@@ -440,7 +520,7 @@ type EditSessionRequest struct {
 
 // DiscardSessionRequest is the payload of the "discard-session" verb: delete a session that has no active turn.
 //
-// +kubebuilder:object:root=true
+// +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
 // +kubebuilder:storageversion
 // +kubebuilder:resource:path=discard-session,scope=Cluster
 type DiscardSessionRequest struct {
@@ -451,18 +531,22 @@ type DiscardSessionRequest struct {
 	// +optional
 	// +kubebuilder:pruning:PreserveUnknownFields
 	Input runtime.RawExtension `json:"input,omitempty"`
+}
+
+// DiscardSessionResponse is what the "discard-session" verb answers with.
+type DiscardSessionResponse struct {
 	// Result is the response body.
 	// +optional
 	// +kubebuilder:pruning:PreserveUnknownFields
 	Result runtime.RawExtension `json:"result,omitempty"`
 }
 
-// ItemsRequest is the payload of the "items" verb: page a session's transcript.
+// ItemListRequest is the payload of the "item-list" verb: page a session's transcript.
 //
-// +kubebuilder:object:root=true
+// +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
 // +kubebuilder:storageversion
-// +kubebuilder:resource:path=items,scope=Cluster
-type ItemsRequest struct {
+// +kubebuilder:resource:path=item-list,scope=Cluster
+type ItemListRequest struct {
 	metav1.TypeMeta   `json:",inline"`
 	metav1.ObjectMeta `json:"metadata,omitempty"`
 
@@ -470,6 +554,10 @@ type ItemsRequest struct {
 	// +optional
 	// +kubebuilder:pruning:PreserveUnknownFields
 	Input runtime.RawExtension `json:"input,omitempty"`
+}
+
+// ItemListResponse is what the "item-list" verb answers with.
+type ItemListResponse struct {
 	// Result is the response body.
 	// +optional
 	// +kubebuilder:pruning:PreserveUnknownFields
@@ -478,7 +566,7 @@ type ItemsRequest struct {
 
 // EventsRequest is the payload of the "events" verb: stream a session's journal.
 //
-// +kubebuilder:object:root=true
+// +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
 // +kubebuilder:storageversion
 // +kubebuilder:resource:path=events,scope=Cluster
 type EventsRequest struct {
@@ -489,6 +577,10 @@ type EventsRequest struct {
 	// +optional
 	// +kubebuilder:pruning:PreserveUnknownFields
 	Input runtime.RawExtension `json:"input,omitempty"`
+}
+
+// EventsResponse is what the "events" verb answers with.
+type EventsResponse struct {
 	// Result is the response body.
 	// +optional
 	// +kubebuilder:pruning:PreserveUnknownFields
@@ -497,7 +589,7 @@ type EventsRequest struct {
 
 // TurnRequest is the payload of the "turn" verb: send the agent a message: start a turn.
 //
-// +kubebuilder:object:root=true
+// +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
 // +kubebuilder:storageversion
 // +kubebuilder:resource:path=turn,scope=Cluster
 type TurnRequest struct {
@@ -508,6 +600,10 @@ type TurnRequest struct {
 	// +optional
 	// +kubebuilder:pruning:PreserveUnknownFields
 	Input runtime.RawExtension `json:"input,omitempty"`
+}
+
+// TurnResponse is what the "turn" verb answers with.
+type TurnResponse struct {
 	// Result is the response body.
 	// +optional
 	// +kubebuilder:pruning:PreserveUnknownFields
@@ -516,7 +612,7 @@ type TurnRequest struct {
 
 // SteerRequest is the payload of the "steer" verb: send a message into the running turn.
 //
-// +kubebuilder:object:root=true
+// +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
 // +kubebuilder:storageversion
 // +kubebuilder:resource:path=steer,scope=Cluster
 type SteerRequest struct {
@@ -527,6 +623,10 @@ type SteerRequest struct {
 	// +optional
 	// +kubebuilder:pruning:PreserveUnknownFields
 	Input runtime.RawExtension `json:"input,omitempty"`
+}
+
+// SteerResponse is what the "steer" verb answers with.
+type SteerResponse struct {
 	// Result is the response body.
 	// +optional
 	// +kubebuilder:pruning:PreserveUnknownFields
@@ -535,7 +635,7 @@ type SteerRequest struct {
 
 // InterruptRequest is the payload of the "interrupt" verb: stop the running turn.
 //
-// +kubebuilder:object:root=true
+// +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
 // +kubebuilder:storageversion
 // +kubebuilder:resource:path=interrupt,scope=Cluster
 type InterruptRequest struct {
@@ -546,6 +646,10 @@ type InterruptRequest struct {
 	// +optional
 	// +kubebuilder:pruning:PreserveUnknownFields
 	Input runtime.RawExtension `json:"input,omitempty"`
+}
+
+// InterruptResponse is what the "interrupt" verb answers with.
+type InterruptResponse struct {
 	// Result is the response body.
 	// +optional
 	// +kubebuilder:pruning:PreserveUnknownFields
@@ -554,7 +658,7 @@ type InterruptRequest struct {
 
 // RespondRequest is the payload of the "respond" verb: answer an approval or a question a turn waits on.
 //
-// +kubebuilder:object:root=true
+// +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
 // +kubebuilder:storageversion
 // +kubebuilder:resource:path=respond,scope=Cluster
 type RespondRequest struct {
@@ -565,6 +669,10 @@ type RespondRequest struct {
 	// +optional
 	// +kubebuilder:pruning:PreserveUnknownFields
 	Input runtime.RawExtension `json:"input,omitempty"`
+}
+
+// RespondResponse is what the "respond" verb answers with.
+type RespondResponse struct {
 	// Result is the response body.
 	// +optional
 	// +kubebuilder:pruning:PreserveUnknownFields
@@ -573,7 +681,7 @@ type RespondRequest struct {
 
 // TurnStatusRequest is the payload of the "turn-status" verb: a turn and the requests it waits on.
 //
-// +kubebuilder:object:root=true
+// +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
 // +kubebuilder:storageversion
 // +kubebuilder:resource:path=turn-status,scope=Cluster
 type TurnStatusRequest struct {
@@ -584,6 +692,10 @@ type TurnStatusRequest struct {
 	// +optional
 	// +kubebuilder:pruning:PreserveUnknownFields
 	Input runtime.RawExtension `json:"input,omitempty"`
+}
+
+// TurnStatusResponse is what the "turn-status" verb answers with.
+type TurnStatusResponse struct {
 	// Result is the response body.
 	// +optional
 	// +kubebuilder:pruning:PreserveUnknownFields
@@ -593,7 +705,7 @@ type TurnStatusRequest struct {
 // WorkspaceRequest is the payload of the "workspace" verb on an Agent: live
 // git status/diff inspection and worktree discard for a folder-bound session.
 //
-// +kubebuilder:object:root=true
+// +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
 // +kubebuilder:storageversion
 // +kubebuilder:resource:path=workspace,scope=Cluster
 type WorkspaceRequest struct {
@@ -604,7 +716,7 @@ type WorkspaceRequest struct {
 // ResolveTurnRequest is the payload of the "resolve-turn" verb: verify an MCP
 // turn token and mint a delegation grant for the calling add-on.
 //
-// +kubebuilder:object:root=true
+// +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
 // +kubebuilder:storageversion
 // +kubebuilder:resource:path=resolve-turn,scope=Cluster
 type ResolveTurnRequest struct {
@@ -614,6 +726,10 @@ type ResolveTurnRequest struct {
 	// +optional
 	// +kubebuilder:pruning:PreserveUnknownFields
 	Input runtime.RawExtension `json:"input,omitempty"`
+}
+
+// ResolveTurnResponse is what the "resolve-turn" verb answers with.
+type ResolveTurnResponse struct {
 	// Result is the response body.
 	// +optional
 	// +kubebuilder:pruning:PreserveUnknownFields
@@ -623,7 +739,7 @@ type ResolveTurnRequest struct {
 // WakeRequest is the payload of the "wake" verb: admit an AddonEvent turn on
 // a session, returning 409 Conflict when a turn is already active.
 //
-// +kubebuilder:object:root=true
+// +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
 // +kubebuilder:storageversion
 // +kubebuilder:resource:path=wake,scope=Cluster
 type WakeRequest struct {
@@ -633,6 +749,10 @@ type WakeRequest struct {
 	// +optional
 	// +kubebuilder:pruning:PreserveUnknownFields
 	Input runtime.RawExtension `json:"input,omitempty"`
+}
+
+// WakeResponse is what the "wake" verb answers with.
+type WakeResponse struct {
 	// Result is the response body.
 	// +optional
 	// +kubebuilder:pruning:PreserveUnknownFields
@@ -642,7 +762,7 @@ type WakeRequest struct {
 // UpdateSubagentGroupRequest is the payload of the "update-subagent-group"
 // verb: update group status or worker state on delegated subagent sessions.
 //
-// +kubebuilder:object:root=true
+// +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
 // +kubebuilder:storageversion
 // +kubebuilder:resource:path=update-subagent-group,scope=Cluster
 type UpdateSubagentGroupRequest struct {
@@ -652,25 +772,33 @@ type UpdateSubagentGroupRequest struct {
 	// +optional
 	// +kubebuilder:pruning:PreserveUnknownFields
 	Input runtime.RawExtension `json:"input,omitempty"`
+}
+
+// UpdateSubagentGroupResponse is what the "update-subagent-group" verb answers with.
+type UpdateSubagentGroupResponse struct {
 	// Result is the response body.
 	// +optional
 	// +kubebuilder:pruning:PreserveUnknownFields
 	Result runtime.RawExtension `json:"result,omitempty"`
 }
 
-// ChildrenRequest is the payload of the "children" verb: list delegated
+// ChildListRequest is the payload of the "child-list" verb: list delegated
 // subagent child sessions for a parent session.
 //
-// +kubebuilder:object:root=true
+// +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
 // +kubebuilder:storageversion
-// +kubebuilder:resource:path=children,scope=Cluster
-type ChildrenRequest struct {
+// +kubebuilder:resource:path=child-list,scope=Cluster
+type ChildListRequest struct {
 	metav1.TypeMeta   `json:",inline"`
 	metav1.ObjectMeta `json:"metadata,omitempty"`
 	// Input is the request body.
 	// +optional
 	// +kubebuilder:pruning:PreserveUnknownFields
 	Input runtime.RawExtension `json:"input,omitempty"`
+}
+
+// ChildListResponse is what the "child-list" verb answers with.
+type ChildListResponse struct {
 	// Result is the response body.
 	// +optional
 	// +kubebuilder:pruning:PreserveUnknownFields
@@ -680,7 +808,7 @@ type ChildrenRequest struct {
 // PullRequestsRequest is the payload of the "pull-requests" verb: list or
 // dismiss tracked pull requests associated with a session.
 //
-// +kubebuilder:object:root=true
+// +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
 // +kubebuilder:storageversion
 // +kubebuilder:resource:path=pull-requests,scope=Cluster
 type PullRequestsRequest struct {
@@ -690,6 +818,10 @@ type PullRequestsRequest struct {
 	// +optional
 	// +kubebuilder:pruning:PreserveUnknownFields
 	Input runtime.RawExtension `json:"input,omitempty"`
+}
+
+// PullRequestsResponse is what the "pull-requests" verb answers with.
+type PullRequestsResponse struct {
 	// Result is the response body.
 	// +optional
 	// +kubebuilder:pruning:PreserveUnknownFields
@@ -699,7 +831,7 @@ type PullRequestsRequest struct {
 // PresenceStreamRequest is the payload of the "presence-stream" verb: stream
 // live viewer presence and typing indicators for a shared session.
 //
-// +kubebuilder:object:root=true
+// +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
 // +kubebuilder:storageversion
 // +kubebuilder:resource:path=presence-stream,scope=Cluster
 type PresenceStreamRequest struct {
@@ -709,6 +841,10 @@ type PresenceStreamRequest struct {
 	// +optional
 	// +kubebuilder:pruning:PreserveUnknownFields
 	Input runtime.RawExtension `json:"input,omitempty"`
+}
+
+// PresenceStreamResponse is what the "presence-stream" verb answers with.
+type PresenceStreamResponse struct {
 	// Result is the response body.
 	// +optional
 	// +kubebuilder:pruning:PreserveUnknownFields
@@ -718,7 +854,7 @@ type PresenceStreamRequest struct {
 // PresenceRequest is the payload of the "presence" verb: update or remove a
 // caller's ephemeral viewer presence and typing focus on a shared session.
 //
-// +kubebuilder:object:root=true
+// +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
 // +kubebuilder:storageversion
 // +kubebuilder:resource:path=presence,scope=Cluster
 type PresenceRequest struct {
@@ -728,6 +864,10 @@ type PresenceRequest struct {
 	// +optional
 	// +kubebuilder:pruning:PreserveUnknownFields
 	Input runtime.RawExtension `json:"input,omitempty"`
+}
+
+// PresenceResponse is what the "presence" verb answers with.
+type PresenceResponse struct {
 	// Result is the response body.
 	// +optional
 	// +kubebuilder:pruning:PreserveUnknownFields
@@ -740,7 +880,7 @@ func init() {
 			&UIRequest{},
 			&McpRequest{},
 			&RunRequest{},
-			&InboxRequest{},
+			&InboxItemListRequest{},
 			&CancelRequest{},
 			&TraceRequest{},
 			&EnableRequest{},
@@ -755,12 +895,12 @@ func init() {
 			&McpAppRequest{},
 			&WaitRequest{},
 			&AuthorizeRequest{},
-			&AgentTemplatesRequest{},
-			&SessionsRequest{},
+			&AgentTemplateListRequest{},
+			&SessionListRequest{},
 			&CreateSessionRequest{},
 			&EditSessionRequest{},
 			&DiscardSessionRequest{},
-			&ItemsRequest{},
+			&ItemListRequest{},
 			&EventsRequest{},
 			&TurnRequest{},
 			&SteerRequest{},
@@ -771,7 +911,7 @@ func init() {
 			&ResolveTurnRequest{},
 			&WakeRequest{},
 			&UpdateSubagentGroupRequest{},
-			&ChildrenRequest{},
+			&ChildListRequest{},
 			&PullRequestsRequest{},
 			&PresenceStreamRequest{},
 			&PresenceRequest{},

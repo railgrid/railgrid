@@ -101,9 +101,9 @@ type server struct{ opts Options }
 func Table(opts Options) verbs.Table {
 	s := &server{opts: opts}
 	return verbs.Table{verbs.ProjectsResource: {
-		"promote":   verbs.Post(s.promote),
-		"promotion": verbs.Get(s.promotion),
-		"releases":  verbs.Get(s.releases),
+		"promote":      verbs.Post(s.promote),
+		"promotion":    verbs.Get(s.promotion),
+		"release-list": verbs.Get(s.releases),
 	}}
 }
 
@@ -243,7 +243,7 @@ func productionBindingFor(p *appsv1alpha1.Project, info templateinfo.Info, image
 }
 
 // PromoteRequest is the promotion form: the production inputs, and
-// optionally a release to promote (its commit and the releaseID releases
+// optionally a release to promote (its commit and the releaseID release-list
 // gave it). AcknowledgeRollback is the person's acceptance of what promoting
 // an add-on's older release does (addonRollbackNote): without it, that
 // promotion is refused.
