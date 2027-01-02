@@ -38,6 +38,24 @@ read its kinds and call its verbs, as itself, in the workspaces that bind both.
    `WithHeader`), or `verbcall.Do` (for one that answers with a stream or a
    page), where `config` is `cl.GetConfig()` or `call.Config`.
 
+### Watching kinds from an optional `Use`
+
+When your objects reference another Railgrid add-on's kinds (such as
+`code.railgrid.ai` `PullRequest`s) and need live status updates, react with a
+watch rather than `RequeueAfter` polling:
+
+1. Include `"watch"` in the `Use`'s `Resources` verbs (`{"get", "list", "watch"}`).
+2. Because `init` prunes claims for `Optional: true` add-ons that are absent
+   on the platform, check which groups appear in your published `APIExport`'s
+   `spec.permissionClaims` (`apis.kcp.io/v1alpha2`, `apiexports`, using
+   `mgr.GetLocalManager().GetConfig()`) at controller setup before calling
+   `Watches`.
+3. Register `b = b.Watches(unstructuredObj, enqueueReferencingOwners)` only
+   for groups present in `permissionClaims`. In the reconciler, read the
+   foreign object with `cl.GetClient()` (ignoring `NotFound` / `NoMatch` /
+   `Forbidden` in workspaces that did not bind the optional add-on) and write
+   the observed fields into your object's `status` — never back into `spec`.
+
 ### Edges: CPU and memory of a workspace's clusters
 
 `github.com/railgrid/railgrid/pkg/addons/sdk/edges` has it ready:

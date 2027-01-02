@@ -154,7 +154,9 @@ Keep it minimal: one kind is usually enough to start. Then build Phase 1
    queues over objects. React to watches; `RequeueAfter` only to pace an
    external system that cannot be watched, or to back off a failure.
 3. **State in `status`.** Progress, external IDs, last error,
-   `observedGeneration`, a `Ready` condition. Nothing durable in memory or files.
+   observed state of referenced objects from other add-ons,
+   `observedGeneration`, and a `Ready` condition. Never snapshot observed
+   foreign state into `spec` on write, and keep nothing durable in memory or files.
 4. **The add-on acts as itself.** It never holds a caller's credential. It
    reaches its own kinds in bound workspaces and what it declares in `Claims`
    or `Uses`, nothing more. Ask for the least that works.
@@ -209,6 +211,15 @@ refuses a claim on a group nothing required serves, and says what to add.
   verbs: `verbcall.Call`, `verbcall.CallWithOptions` (`WithTimeout`,
   `WithMaxResponseBytes`, `WithHeader`), or `verbcall.Do` with
   `cl.GetConfig()` or `call.Config`.
+- **Watching kinds from an optional `Use`:** Include `"watch"` alongside
+  `"get"` and `"list"` in `Uses`. Because `init` prunes claims for absent
+  `Optional: true` add-ons, inspect your published `APIExport`'s
+  `spec.permissionClaims` (`apis.kcp.io/v1alpha2`, `apiexports`, via
+  `mgr.GetLocalManager().GetConfig()`) at controller setup and conditionally
+  register `mcbuilder.Watches(&unstructured.Unstructured{GVK: ...}, mapFn)`
+  only for present groups. Write observed foreign fields into `status`, never
+  back into `spec`; ignore `NotFound`/`NoMatch`/`Forbidden` in workspaces
+  without the optional add-on.
 - Edges: `pkg/addons/sdk/edges`. `Uses: []addon.Use{edges.UseKubernetesClusters()}`;
   list `edges.KubernetesClusters`, then `edges.KubernetesConfig(cfg, name)`
   is a `rest.Config` of that cluster's Kubernetes API through the edges
