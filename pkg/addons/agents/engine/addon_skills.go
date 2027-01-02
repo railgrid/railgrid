@@ -68,11 +68,14 @@ func (a *Adapter) AddonSkillsForAgent(ctx context.Context, cluster string, agent
 	if err != nil {
 		return nil, nil
 	}
-	return a.addons.skillSources(ctx, cluster, bearer, allowGroup)
+	return a.addons.skillSources(ctx, cluster, bearer, agentServiceAccount(agent), allowGroup)
 }
 
-func (d *addonEndpoints) skillSources(ctx context.Context, cluster, bearer string, allowGroup func(ctx context.Context, group string) (bool, error)) ([]skills.Source, error) {
+func (d *addonEndpoints) skillSources(ctx context.Context, cluster, bearer, agentSA string, allowGroup func(ctx context.Context, group string) (bool, error)) ([]skills.Source, error) {
 	if d == nil || strings.TrimSpace(bearer) == "" {
+		return nil, nil
+	}
+	if d.turnSigner != nil && agentSA == "" {
 		return nil, nil
 	}
 	bindings, err := d.bindings(ctx, cluster, bearer)
@@ -166,7 +169,7 @@ func (d *addonEndpoints) skillSources(ctx context.Context, cluster, bearer strin
 				return
 			}
 			endpoint := tools.WorkspaceMCPEndpoint(d.base.String(), cluster, t.group, version)
-			files, warnings, unavailable := d.readAddonSkillFiles(subCtx, endpoint, t.addonName, bearer)
+			files, warnings, unavailable := d.readAddonSkillFiles(subCtx, endpoint, t.addonName, bearer, d.autonomousAssertionFn(cluster, t.group, agentSA))
 			var src skills.Source
 			if len(files) > 0 || len(warnings) > 0 {
 				src = skills.NewAddonSource(t.addonName, files, warnings)
@@ -192,7 +195,7 @@ func (d *addonEndpoints) skillSources(ctx context.Context, cluster, bearer strin
 	return sources, nil
 }
 
-func (d *addonEndpoints) readAddonSkillFiles(ctx context.Context, endpoint, addonName, bearer string) (map[string][]byte, []skills.Warning, bool) {
+func (d *addonEndpoints) readAddonSkillFiles(ctx context.Context, endpoint, addonName, bearer string, assertionFn func(context.Context) (string, error)) (map[string][]byte, []skills.Warning, bool) {
 	httpClient := &http.Client{}
 	if d.client != nil {
 		copied := *d.client
@@ -202,7 +205,11 @@ func (d *addonEndpoints) readAddonSkillFiles(ctx context.Context, endpoint, addo
 	httpClient.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	refused := &forbiddenCheck{base: transportOf(httpClient)}
 	limited := &limitedBodyRoundTripper{base: refused, maxBytes: maxAddonSkillHTTPBodyBytes}
-	httpClient.Transport = &bearerRoundTripper{token: bearer, base: limited}
+	baseRT := http.RoundTripper(limited)
+	if assertionFn != nil {
+		baseRT = tools.NewTurnAssertionTransport(endpoint, assertionFn, baseRT)
+	}
+	httpClient.Transport = &bearerRoundTripper{token: bearer, base: baseRT}
 
 	cli := mcp.NewClient(&mcp.Implementation{Name: "railgrid-agents-skills", Version: "v1"}, nil)
 	session, err := cli.Connect(ctx, &mcp.StreamableClientTransport{
@@ -464,6 +471,7 @@ type agentSkillsSource struct {
 	addons  *addonEndpoints
 	cluster string
 	token   func(context.Context) (string, error)
+	agentSA string
 	// pinned is the Agent's spec.skills.
 	pinned []string
 	// selected is the turn's data.skills, what the person picked.
@@ -484,7 +492,7 @@ func (s agentSkillsSource) discoverAddonSources(ctx context.Context) []skills.So
 	if err != nil || bearer == "" {
 		return nil
 	}
-	sources, err := s.addons.skillSources(ctx, s.cluster, bearer, nil)
+	sources, err := s.addons.skillSources(ctx, s.cluster, bearer, s.agentSA, nil)
 	if err != nil {
 		return nil
 	}

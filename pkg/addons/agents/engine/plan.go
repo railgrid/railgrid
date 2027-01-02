@@ -252,7 +252,15 @@ func (a *Adapter) prepare(ctx context.Context, tc assistantengine.TurnContext) (
 		if sessionHasProject(tc.Session.Settings) {
 			eagerGroups = []string{appsv1alpha1.GroupName}
 		}
-		for _, src := range a.addons.sources(ctx, scope.Cluster, tp.Agent.Spec.EffectiveWorkspaceAccess() != agentsv1alpha1.WorkspaceAccessNone, tp.Background, token, a.signingKey, scope.OwnerUID, tc.Turn.ID, spillOutput, true, eagerGroups) {
+		turnAuth := turnAssertionParams{
+			signer:       a.turnSigner,
+			agentSA:      agentServiceAccount(tp.Agent),
+			turn:         tc.Turn,
+			visibility:   tc.Session.Visibility,
+			visibilityFn: a.sessionVisibilityLookup(scope, tc.Session.ID),
+			background:   tp.Background,
+		}
+		for _, src := range a.addons.sourcesWithTurn(ctx, scope.Cluster, tp.Agent.Spec.EffectiveWorkspaceAccess() != agentsv1alpha1.WorkspaceAccessNone, tp.Background, token, a.signingKey, scope.OwnerUID, tc.Turn.ID, turnAuth, spillOutput, true, eagerGroups) {
 			add(src)
 		}
 	}
@@ -450,6 +458,7 @@ func (a *Adapter) turnSkillsSource(
 		addons:       addons,
 		cluster:      tc.Session.Scope.Cluster,
 		token:        token,
+		agentSA:      agentServiceAccount(tp.Agent),
 		pinned:       tp.Skills,
 		selected:     turnData.Skills,
 		agentTags:    tp.SkillTags,

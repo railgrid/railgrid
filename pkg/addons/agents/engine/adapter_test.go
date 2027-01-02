@@ -1039,6 +1039,7 @@ func TestAHarnessTurnWiresRefreshMCPTokens(t *testing.T) {
 		Store:          f.turns,
 		KCP:            &rest.Config{Host: f.kcp.srv.URL + "/clusters/addon-workspace"},
 		HubExternalURL: "https://hub.example",
+		SigningKey:     []byte("test-signing-key"),
 		Runtimes: map[string]runtime.Runtime{
 			harness.Name: harness.New(harness.Options{NewRunner: func(cfg harness.Config) (dispatch.Runner, error) {
 				configs <- cfg

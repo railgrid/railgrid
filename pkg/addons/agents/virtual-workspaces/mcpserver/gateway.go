@@ -96,14 +96,36 @@ func isGatewayRequest(r *http.Request) bool {
 	return r.URL.Query().Get(engine.HarnessToolsParam) == engine.HarnessToolsWorkspace
 }
 
+// GatewayCache holds per-replica opened workspace tool sets for harness turns
+// and allows session visibility promotions to evict stale entries immediately.
+type GatewayCache struct {
+	kept *gateways
+}
+
+// NewGatewayCache returns a new GatewayCache.
+func NewGatewayCache() *GatewayCache {
+	return &GatewayCache{kept: newGateways()}
+}
+
+// InvalidateSession retires any cached workspace tool set belonging to
+// sessionID in cluster.
+func (c *GatewayCache) InvalidateSession(cluster, sessionID string) {
+	if c == nil || c.kept == nil || cluster == "" || sessionID == "" {
+		return
+	}
+	c.kept.invalidateSession(cluster, sessionID)
+}
+
 // opened is what one turn reaches, shared by the requests of that turn.
 type opened struct {
 	// ready is closed once set, approver and err are final.
-	ready    chan struct{}
-	set      tools.Set
-	approver tools.Approver
-	err      error
-	at       time.Time
+	ready      chan struct{}
+	set        tools.Set
+	approver   tools.Approver
+	err        error
+	at         time.Time
+	sessionID  string
+	visibility assistant.Visibility
 	// refs counts the requests being served from it; retired says no new
 	// one will be. It is closed when retired and unreferenced.
 	refs    int
@@ -143,15 +165,53 @@ func (g *gateways) expired(e *opened) bool {
 	return !e.at.IsZero() && g.now().Sub(e.at) >= g.ttl
 }
 
+// retireIfPromoted retires key when its cached entry was opened for a private
+// session that has since been promoted to shared.
+func (g *gateways) retireIfPromoted(key string, live assistant.Visibility) {
+	if live != assistant.VisibilityShared {
+		return
+	}
+	g.mu.Lock()
+	var closing []*opened
+	if e := g.entries[key]; e != nil && e.visibility != assistant.VisibilityShared {
+		delete(g.entries, key)
+		e.retired = true
+		if e.refs == 0 {
+			closing = append(closing, e)
+		}
+	}
+	g.mu.Unlock()
+	closeAll(context.Background(), closing)
+}
+
+// invalidateSession retires all cached entries for sessionID in cluster.
+func (g *gateways) invalidateSession(cluster, sessionID string) {
+	prefix := cluster + "\x00"
+	g.mu.Lock()
+	var closing []*opened
+	for key, e := range g.entries {
+		if !strings.HasPrefix(key, prefix) || e.sessionID != sessionID {
+			continue
+		}
+		delete(g.entries, key)
+		e.retired = true
+		if e.refs == 0 {
+			closing = append(closing, e)
+		}
+	}
+	g.mu.Unlock()
+	closeAll(context.Background(), closing)
+}
+
 // acquire is what key reaches, opening it when there is none or it is old.
 // The caller releases it when its request is served.
-func (g *gateways) acquire(ctx context.Context, key string, open func(context.Context) (tools.Set, tools.Approver, error)) (*opened, func(), error) {
+func (g *gateways) acquire(ctx context.Context, key, sessionID string, visibility assistant.Visibility, open func(context.Context) (tools.Set, tools.Approver, error)) (*opened, func(), error) {
 	g.mu.Lock()
 	closing := g.sweepLocked()
 	e := g.entries[key]
 	opener := e == nil
 	if opener {
-		e = &opened{ready: make(chan struct{})}
+		e = &opened{ready: make(chan struct{}), sessionID: sessionID, visibility: visibility}
 		g.entries[key] = e
 	}
 	e.refs++
@@ -269,13 +329,22 @@ func (o SelfConfigOptions) admit(r *http.Request, kept *gateways) (*gateway, fun
 	if err != nil {
 		return nil, nil, err
 	}
-	turn, err := o.turnOf(ctx, req.Cluster, agent, strings.TrimSpace(r.URL.Query().Get(engine.HarnessTurnParam)))
+	turnID := strings.TrimSpace(r.URL.Query().Get(engine.HarnessTurnParam))
+	if err := o.verifyTurnProof(req.Cluster, agent, turnID, r); err != nil {
+		return nil, nil, err
+	}
+	turn, err := o.turnOf(ctx, req.Cluster, agent, turnID)
 	if err != nil {
 		return nil, nil, err
 	}
 	scope := assistant.Scope{Cluster: req.Cluster, OwnerKind: engine.OwnerKind, Owner: agent.Name, OwnerUID: string(agent.UID)}
+	session, err := o.Turns.GetSession(ctx, scope, assistant.Viewer{System: true}, turn.SessionID)
+	if err != nil {
+		return nil, nil, fmt.Errorf("turn %s's session: %w", turn.ID, err)
+	}
 	key := req.Cluster + "\x00" + string(agent.UID) + "\x00" + turn.ID
-	entry, release, err := kept.acquire(ctx, key, func(ctx context.Context) (tools.Set, tools.Approver, error) {
+	kept.retireIfPromoted(key, session.Visibility)
+	entry, release, err := kept.acquire(ctx, key, session.ID, session.Visibility, func(ctx context.Context) (tools.Set, tools.Approver, error) {
 		return o.Workspace.HarnessWorkspaceTools(ctx, scope, turn)
 	})
 	if err != nil {
@@ -445,11 +514,34 @@ func callID() string {
 }
 
 // withGateway serves a request for the workspace's tools from what its turn
-// reaches, and every other request with next.
+// reaches, rejects Agent requests naming ?turn= with an invalid/missing proof,
+// and serves every other request with next.
 func (o SelfConfigOptions) withGateway(next http.Handler) http.Handler {
-	kept := newGateways()
+	var kept *gateways
+	if o.Gateways != nil {
+		kept = o.Gateways.kept
+	}
+	if kept == nil {
+		kept = newGateways()
+	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if !isGatewayRequest(r) {
+			if turnID := strings.TrimSpace(r.URL.Query().Get(engine.HarnessTurnParam)); turnID != "" && o.Clusters != nil {
+				ctx := r.Context()
+				if req, ok := virtualworkspace.RequestFrom(ctx); ok {
+					if who, ok := virtualworkspace.CallerFrom(ctx); ok {
+						if ws, err := o.Clusters.GetCluster(ctx, multicluster.ClusterName(req.Cluster)); err == nil {
+							if agent, err := agentOf(ctx, ws.GetClient(), who.GetName()); err == nil {
+								if err := o.verifyTurnProof(req.Cluster, agent, turnID, r); err != nil {
+									klog.FromContext(ctx).V(2).Info("Rejected self-config MCP request with invalid turn proof", "reason", err.Error())
+									http.Error(w, "invalid or missing turn proof: "+err.Error(), http.StatusForbidden)
+									return
+								}
+							}
+						}
+					}
+				}
+			}
 			next.ServeHTTP(w, r)
 			return
 		}

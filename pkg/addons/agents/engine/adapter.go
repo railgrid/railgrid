@@ -41,6 +41,7 @@ import (
 	assistanttitle "github.com/railgrid/railgrid/pkg/addons/ai/assistant/title"
 	"github.com/railgrid/railgrid/pkg/addons/ai/assistant/verbs"
 	appsbackend "github.com/railgrid/railgrid/pkg/addons/apps/backend"
+	"github.com/railgrid/railgrid/pkg/addons/sdk/turnauth"
 	"github.com/railgrid/railgrid/pkg/addons/sdk/virtualworkspace"
 )
 
@@ -78,6 +79,9 @@ type Options struct {
 	TitleModel assistanttitle.ModelFunc
 	// SigningKey signs per-turn, per-addon HMAC turnTokens for resolve-turn.
 	SigningKey []byte
+	// TurnSigner signs short-lived Ed25519 turn assertions (X-Railgrid-Turn-Assertion)
+	// attached to outbound workspace add-on MCP calls.
+	TurnSigner turnauth.Signer
 }
 
 // Adapter is the assistant engine with the agents add-on's hooks: what
@@ -95,6 +99,7 @@ type Adapter struct {
 	hubURL      string
 	titleModel  assistanttitle.ModelFunc
 	signingKey  []byte
+	turnSigner  turnauth.Signer
 
 	titleCtx            context.Context
 	titleCancel         context.CancelFunc
@@ -114,6 +119,30 @@ type Adapter struct {
 	codePRFlight         singleflight.Group
 	sessionFilesResolver func(ctx context.Context, cluster string, agent *agentsv1alpha1.Agent) (folderFilesResolver, error)
 	now                  func() time.Time
+	visInvalidatorMu     sync.RWMutex
+	visInvalidator       func(cluster, sessionID string)
+}
+
+// SetVisibilityInvalidator registers a callback invoked whenever a session's
+// visibility changes (e.g. private -> shared promotion) so per-replica gateway
+// caches can retire stale entries immediately.
+func (a *Adapter) SetVisibilityInvalidator(fn func(cluster, sessionID string)) {
+	a.visInvalidatorMu.Lock()
+	a.visInvalidator = fn
+	a.visInvalidatorMu.Unlock()
+}
+
+func (a *Adapter) sessionVisibilityLookup(scope assistant.Scope, sessionID string) func(context.Context) (assistant.Visibility, error) {
+	if a.store == nil || sessionID == "" {
+		return nil
+	}
+	return func(ctx context.Context) (assistant.Visibility, error) {
+		sess, err := a.store.GetSession(ctx, scope, assistant.Viewer{System: true}, sessionID)
+		if err != nil {
+			return "", err
+		}
+		return sess.Visibility, nil
+	}
 }
 
 type sessionProjectLock struct {
@@ -138,6 +167,7 @@ func New(opts Options) (*Adapter, error) {
 		hubURL:              strings.TrimRight(strings.TrimSpace(opts.HubExternalURL), "/"),
 		titleModel:          opts.TitleModel,
 		signingKey:          append([]byte(nil), opts.SigningKey...),
+		turnSigner:          opts.TurnSigner,
 		titleCtx:            titleCtx,
 		titleCancel:         titleCancel,
 		titleInFlight:       map[string]struct{}{},
@@ -150,6 +180,7 @@ func New(opts Options) (*Adapter, error) {
 			titleCancel()
 			return nil, fmt.Errorf("agents engine: reaching kcp: %w", err)
 		}
+		addons.turnSigner = opts.TurnSigner
 		a.addons = addons
 	}
 	e, err := assistantengine.New(assistantengine.Config{
@@ -454,6 +485,14 @@ func (a *Adapter) onSessionDeleted(ctx context.Context, scope assistant.Scope, i
 // It also allows the creator (or system) to retry a shared edit-session call to
 // promote any straggling private child sessions.
 func (a *Adapter) onSessionEdited(ctx context.Context, viewer assistant.Viewer, before, after assistant.Session, update assistantstore.SessionUpdate) error {
+	if before.Visibility != after.Visibility {
+		a.visInvalidatorMu.RLock()
+		inv := a.visInvalidator
+		a.visInvalidatorMu.RUnlock()
+		if inv != nil {
+			inv(after.Scope.Cluster, after.ID)
+		}
+	}
 	if IsHiddenChildSession(after.Settings) {
 		return nil
 	}

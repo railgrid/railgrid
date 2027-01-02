@@ -59,6 +59,9 @@ type AddonEndpoints struct {
 	// skip is the APIExport whose own endpoint a turn leaves out: the
 	// add-on's that runs it.
 	skip string
+	// TurnAssertion, when non-nil, returns a callback that mints
+	// X-Railgrid-Turn-Assertion for outbound MCP calls to group in cluster.
+	TurnAssertion func(cluster, group string) func(context.Context) (string, error)
 }
 
 // NewAddonEndpoints reaches kcp at config's host, without config's
@@ -102,6 +105,10 @@ func (d *AddonEndpoints) Sources(ctx context.Context, cluster string, token func
 				out = append(out, failingSource(fmt.Errorf("the %s add-on's tools: %w", b.addon, err)))
 				continue
 			}
+			var turnAssertion func(context.Context) (string, error)
+			if d.TurnAssertion != nil {
+				turnAssertion = d.TurnAssertion(cluster, group)
+			}
 			out = append(out, MCP{
 				Prefix:     b.addon,
 				Endpoint:   WorkspaceMCPEndpoint(d.base.String(), cluster, group, version),
@@ -111,6 +118,7 @@ func (d *AddonEndpoints) Sources(ctx context.Context, cluster string, token func
 				// and that is no failure: its mcp is a person's grant.
 				ForbiddenIsNone:     true,
 				AllowedSourceGroups: []string{group},
+				TurnAssertion:       turnAssertion,
 			})
 		}
 	}

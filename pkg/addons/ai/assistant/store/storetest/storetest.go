@@ -25,8 +25,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"reflect"
 	"runtime/debug"
 	"sort"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -63,6 +65,7 @@ func Run(t *testing.T, newStore Factory) {
 		{"TurnLease", testTurnLease},
 		{"TurnExpiredLeases", testTurnExpiredLeases},
 		{"TurnCancel", testTurnCancel},
+		{"TurnActorGroups", testTurnActorGroups},
 		{"TurnConcurrentCreate", testTurnConcurrentCreate},
 		{"TurnsWatch", testTurnsWatch},
 		{"Items", testItems},
@@ -1063,6 +1066,80 @@ func testTurnUpdateCAS(t *testing.T, s store.Store) {
 
 	_, err = s.UpdateTurn(ctx(t), assistant.Turn{Cluster: scope.Cluster, ID: "missing", Status: assistant.TurnFailed, Revision: 1})
 	wantErr(t, err, store.ErrNotFound)
+}
+
+func testTurnActorGroups(t *testing.T, s store.Store) {
+	scope := newScope()
+	sess := session(t, s, scope, "alice", assistant.VisibilityPrivate)
+	groups := []string{"system:authenticated", "team:eng"}
+	tr, created, err := s.CreateTurn(ctx(t), assistant.Turn{
+		Cluster:     scope.Cluster,
+		SessionID:   sess.ID,
+		Actor:       "alice",
+		ActorGroups: groups,
+		Trigger:     "chat",
+	})
+	if err != nil || !created {
+		t.Fatalf("create turn: created=%v err=%v", created, err)
+	}
+	if !reflect.DeepEqual(tr.ActorGroups, groups) {
+		t.Fatalf("created ActorGroups = %v, want %v", tr.ActorGroups, groups)
+	}
+	// JSON marshaling must never expose ActorGroups.
+	encoded, err := json.Marshal(tr)
+	if err != nil {
+		t.Fatalf("marshal turn: %v", err)
+	}
+	if strings.Contains(string(encoded), "actorGroups") || strings.Contains(string(encoded), "team:eng") {
+		t.Fatalf("Turn JSON leaked ActorGroups: %s", encoded)
+	}
+	// Mutating returned slice must not affect store state.
+	tr.ActorGroups[0] = "mutated"
+	got := must(s.GetTurn(ctx(t), scope.Cluster, tr.ID))
+	if !reflect.DeepEqual(got.ActorGroups, groups) {
+		t.Fatalf("GetTurn ActorGroups = %v, want %v", got.ActorGroups, groups)
+	}
+	active := must(s.ActiveTurn(ctx(t), scope.Cluster, sess.ID))
+	if !reflect.DeepEqual(active.ActorGroups, groups) {
+		t.Fatalf("ActiveTurn ActorGroups = %v, want %v", active.ActorGroups, groups)
+	}
+	got.Status = assistant.TurnRunning
+	updated := must(s.UpdateTurn(ctx(t), got))
+	if !reflect.DeepEqual(updated.ActorGroups, groups) {
+		t.Fatalf("UpdateTurn ActorGroups = %v, want %v", updated.ActorGroups, groups)
+	}
+	leased := must(s.AcquireLease(ctx(t), scope.Cluster, tr.ID, "worker-1", time.Minute))
+	if !reflect.DeepEqual(leased.ActorGroups, groups) {
+		t.Fatalf("AcquireLease ActorGroups = %v, want %v", leased.ActorGroups, groups)
+	}
+	renewed := must(s.RenewLease(ctx(t), scope.Cluster, tr.ID, "worker-1", time.Minute))
+	if !reflect.DeepEqual(renewed.ActorGroups, groups) {
+		t.Fatalf("RenewLease ActorGroups = %v, want %v", renewed.ActorGroups, groups)
+	}
+	snap := must(s.SessionSnapshot(ctx(t), scope, alice, sess.ID, store.ListOptions{}))
+	if len(snap.Turns) != 1 || !reflect.DeepEqual(snap.Turns[0].ActorGroups, groups) {
+		t.Fatalf("SessionSnapshot Turns.ActorGroups = %+v, want %v", snap.Turns, groups)
+	}
+	released := must(s.ReleaseLease(ctx(t), scope.Cluster, tr.ID, "worker-1"))
+	if !reflect.DeepEqual(released.ActorGroups, groups) {
+		t.Fatalf("ReleaseLease ActorGroups = %v, want %v", released.ActorGroups, groups)
+	}
+	finish(t, s, released)
+
+	// Empty slice normalizes to nil across stores.
+	emptyTurn, _, err := s.CreateTurn(ctx(t), assistant.Turn{
+		Cluster:     scope.Cluster,
+		SessionID:   sess.ID,
+		Actor:       "alice",
+		ActorGroups: []string{},
+		Trigger:     "chat",
+	})
+	if err != nil {
+		t.Fatalf("create empty ActorGroups turn: %v", err)
+	}
+	if emptyTurn.ActorGroups != nil {
+		t.Fatalf("empty ActorGroups = %#v, want nil", emptyTurn.ActorGroups)
+	}
 }
 
 func testTurnLease(t *testing.T, s store.Store) {

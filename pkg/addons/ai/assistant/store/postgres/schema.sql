@@ -42,6 +42,7 @@ CREATE TABLE IF NOT EXISTS assistant_turns (
     id                 text        NOT NULL,
     session_id         text        NOT NULL,
     actor              text        NOT NULL,
+    actor_groups       jsonb,
     trigger            text        NOT NULL DEFAULT '',
     -- NULL, not '', when the caller sent none, so the unique key below
     -- ignores it.
@@ -75,6 +76,7 @@ CREATE TABLE IF NOT EXISTS assistant_turns (
 ALTER TABLE assistant_turns ADD COLUMN IF NOT EXISTS running_since timestamptz;
 ALTER TABLE assistant_turns ADD COLUMN IF NOT EXISTS cache_read_tokens bigint NOT NULL DEFAULT 0;
 ALTER TABLE assistant_turns ADD COLUMN IF NOT EXISTS cache_write_tokens bigint NOT NULL DEFAULT 0;
+ALTER TABLE assistant_turns ADD COLUMN IF NOT EXISTS actor_groups jsonb;
 
 CREATE UNIQUE INDEX IF NOT EXISTS assistant_turns_client_request
     ON assistant_turns (cluster, session_id, client_request_id);

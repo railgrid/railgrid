@@ -703,7 +703,7 @@ func (s *Store) DeleteSession(ctx context.Context, scope assistant.Scope, id str
 
 // Turns.
 
-const turnColumns = `cluster, id, session_id, actor, trigger, client_request_id, mode, status, parent_turn_id,
+const turnColumns = `cluster, id, session_id, actor, actor_groups, trigger, client_request_id, mode, status, parent_turn_id,
 	checkpoint, revision, lease_owner, lease_until, cancel_requested,
 	input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, usd_micros, usage_completeness, cost_basis,
 	result, error, created_at, started_at, running_since, finished_at, worked_ms`
@@ -711,12 +711,20 @@ const turnColumns = `cluster, id, session_id, actor, trigger, client_request_id,
 func scanTurn(row scanner) (assistant.Turn, error) {
 	var t assistant.Turn
 	var clientRequestID sql.NullString
-	var checkpoint, result, turnErr []byte
+	var actorGroups, checkpoint, result, turnErr []byte
 	var leaseUntil, startedAt, runningSince, finishedAt sql.NullTime
-	err := row.Scan(&t.Cluster, &t.ID, &t.SessionID, &t.Actor, &t.Trigger, &clientRequestID, &t.Mode, &t.Status,
+	err := row.Scan(&t.Cluster, &t.ID, &t.SessionID, &t.Actor, &actorGroups, &t.Trigger, &clientRequestID, &t.Mode, &t.Status,
 		&t.ParentTurnID, &checkpoint, &t.Revision, &t.LeaseOwner, &leaseUntil, &t.CancelRequested,
 		&t.Usage.InputTokens, &t.Usage.OutputTokens, &t.Usage.CacheReadTokens, &t.Usage.CacheWriteTokens, &t.Usage.USDMicros, &t.Usage.Completeness, &t.Usage.CostBasis,
 		&result, &turnErr, &t.CreatedAt, &startedAt, &runningSince, &finishedAt, &t.WorkedMS)
+	if len(actorGroups) > 0 {
+		if unmarshalErr := json.Unmarshal(actorGroups, &t.ActorGroups); unmarshalErr != nil && err == nil {
+			err = fmt.Errorf("decode actor_groups: %w", unmarshalErr)
+		}
+		if len(t.ActorGroups) == 0 {
+			t.ActorGroups = nil
+		}
+	}
 	t.ClientRequestID = clientRequestID.String
 	t.Checkpoint, t.Result, t.Error = checkpoint, result, turnErr
 	t.LeaseUntil, t.StartedAt, t.RunningSince, t.FinishedAt = timeOf(leaseUntil), timeOf(startedAt), timeOf(runningSince), timeOf(finishedAt)
@@ -744,12 +752,20 @@ func (s *Store) CreateTurn(ctx context.Context, turn assistant.Turn) (assistant.
 			return assistant.Turn{}, false, fmt.Errorf("create turn: %w", err)
 		}
 	}
+	var actorGroupsJSON []byte
+	if len(turn.ActorGroups) > 0 {
+		var marshalErr error
+		actorGroupsJSON, marshalErr = json.Marshal(turn.ActorGroups)
+		if marshalErr != nil {
+			return assistant.Turn{}, false, fmt.Errorf("encode actor_groups: %w", marshalErr)
+		}
+	}
 	saved, err := scanTurn(s.db.QueryRowContext(ctx, `
 		INSERT INTO assistant_turns (`+turnColumns+`)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10::jsonb, $11, '', NULL, false,
-			$12, $13, $14, $15, $16, $17, $18, $19::jsonb, $20::jsonb, now(), $21, $22, $23, $24)
+		VALUES ($1, $2, $3, $4, $5::jsonb, $6, $7, $8, $9, $10, $11::jsonb, $12, '', NULL, false,
+			$13, $14, $15, $16, $17, $18, $19, $20::jsonb, $21::jsonb, now(), $22, $23, $24, $25)
 		RETURNING `+turnColumns,
-		turn.Cluster, turn.ID, turn.SessionID, turn.Actor, turn.Trigger, nullText(turn.ClientRequestID), turn.Mode,
+		turn.Cluster, turn.ID, turn.SessionID, turn.Actor, nullJSON(actorGroupsJSON), turn.Trigger, nullText(turn.ClientRequestID), turn.Mode,
 		turn.Status, turn.ParentTurnID, nullJSON(turn.Checkpoint), turn.Revision,
 		turn.Usage.InputTokens, turn.Usage.OutputTokens, turn.Usage.CacheReadTokens, turn.Usage.CacheWriteTokens, turn.Usage.USDMicros, turn.Usage.Completeness, turn.Usage.CostBasis,
 		nullJSON(turn.Result), nullJSON(turn.Error), nullTime(turn.StartedAt), nullTime(turn.RunningSince), nullTime(turn.FinishedAt), turn.WorkedMS))

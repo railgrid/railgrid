@@ -34,6 +34,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -949,8 +950,16 @@ func (e *Engine) startTurn(ctx context.Context, scope assistant.Scope, viewer as
 		return assistant.Turn{}, nil, err
 	}
 	actor := viewer.User
+	var actorGroups []string
+	if actor != "" && !viewer.System {
+		actorGroups = slices.Clone(viewer.Groups)
+	}
 	if actor == "" {
-		actor = session.CreatedBy
+		if viewer.System {
+			actor = "system"
+		} else {
+			actor = session.CreatedBy
+		}
 	}
 	if len(req.Attachments) > 0 {
 		if req.Data, err = withAttachments(req.Data, req.Attachments); err != nil {
@@ -966,7 +975,7 @@ func (e *Engine) startTurn(ctx context.Context, scope assistant.Scope, viewer as
 	}
 	createTurn := func() (assistant.Turn, bool, error) {
 		return e.cfg.Store.CreateTurn(ctx, assistant.Turn{
-			Cluster: scope.Cluster, SessionID: sessionID, Actor: actor, Trigger: req.Trigger,
+			Cluster: scope.Cluster, SessionID: sessionID, Actor: actor, ActorGroups: actorGroups, Trigger: req.Trigger,
 			ClientRequestID: req.ClientRequestID, Mode: req.Mode,
 			Status: assistant.TurnQueued, Checkpoint: ck,
 		})

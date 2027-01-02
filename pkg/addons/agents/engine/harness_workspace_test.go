@@ -221,6 +221,7 @@ func TestHarnessPlanInjectsSelectedAndPinnedSkills(t *testing.T) {
 		Store:          assistantmemory.New(),
 		KCP:            &rest.Config{Host: kcp.URL + "/clusters/root"},
 		HubExternalURL: "https://hub.example.test",
+		SigningKey:     []byte("test-signing-key"),
 		Runtimes:       map[string]runtime.Runtime{harnessruntime.Name: modelruntime.New(modelruntime.Options{})},
 	})
 	if err != nil {
@@ -487,6 +488,7 @@ func TestHarnessPlanForwardsAddonInstructionsAndAppsPlatformPrompt(t *testing.T)
 		Store:          assistantmemory.New(),
 		KCP:            &rest.Config{Host: kcp.URL + "/clusters/root"},
 		HubExternalURL: "https://hub.example.test",
+		SigningKey:     []byte("test-signing-key"),
 		Runtimes:       map[string]runtime.Runtime{harnessruntime.Name: modelruntime.New(modelruntime.Options{})},
 	})
 	if err != nil {
@@ -613,6 +615,7 @@ func TestHarnessPlanForwardsAddonInstructionsAndAppsPlatformPrompt(t *testing.T)
 		Store:          assistantmemory.New(),
 		KCP:            &rest.Config{Host: failKCP.URL + "/clusters/root"},
 		HubExternalURL: "https://hub.example.test",
+		SigningKey:     []byte("test-signing-key"),
 		Runtimes:       map[string]runtime.Runtime{harnessruntime.Name: modelruntime.New(modelruntime.Options{})},
 	})
 	if err != nil {

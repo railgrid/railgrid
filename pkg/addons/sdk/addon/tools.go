@@ -23,12 +23,17 @@ import (
 	"fmt"
 	"net/http"
 	"regexp"
+	"strings"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	authorizationv1 "k8s.io/api/authorization/v1"
+	"k8s.io/apiserver/pkg/authentication/user"
 
+	"github.com/railgrid/railgrid/pkg/addons/sdk/install"
 	"github.com/railgrid/railgrid/pkg/addons/sdk/mcpsources"
 	"github.com/railgrid/railgrid/pkg/addons/sdk/readtools"
+	"github.com/railgrid/railgrid/pkg/addons/sdk/turnauth"
+	"github.com/railgrid/railgrid/pkg/addons/sdk/virtualworkspace"
 )
 
 // Tool is one tool of the add-on's MCP endpoint: the workspace resource
@@ -118,20 +123,91 @@ var noArguments = map[string]any{"type": "object"}
 // to ask kcp with.
 var ErrNoReviewer = errors.New("the call has no way to ask kcp about its caller")
 
-// Allowed asks kcp whether the caller may do attrs in the call's workspace,
-// as kcp would decide had they asked it directly. It is a SubjectAccessReview
-// the add-on makes there, as itself; an answer is reused for a few seconds.
+// Allowed asks kcp whether this call is authorized for attrs in the call's
+// workspace. For non-autonomous turn assertions (Call.Actor != nil &&
+// Call.Actor.Mode != turnauth.ModeAutonomous), both Caller and Actor.User must
+// be allowed (strict intersection); a nil Actor.User fails closed.
 //
 // A tool needs it for anything beyond reaching the add-on: what it does
 // through Workspace, it does with the add-on's rights.
 func (c Call) Allowed(ctx context.Context, attrs authorizationv1.ResourceAttributes) (bool, error) {
+	ok, err := c.AllowedCaller(ctx, attrs)
+	if err != nil || !ok {
+		return ok, err
+	}
+	if c.Actor != nil && c.Actor.Mode != turnauth.ModeAutonomous {
+		return c.AllowedAs(ctx, c.Actor.User, attrs)
+	}
+	return true, nil
+}
+
+// AllowedCaller asks kcp whether Call.Caller alone may perform attrs.
+func (c Call) AllowedCaller(ctx context.Context, attrs authorizationv1.ResourceAttributes) (bool, error) {
+	return c.AllowedAs(ctx, c.Caller, attrs)
+}
+
+// AllowedAs asks kcp whether who may perform attrs in this call's workspace.
+func (c Call) AllowedAs(ctx context.Context, who user.Info, attrs authorizationv1.ResourceAttributes) (bool, error) {
 	if c.reviewer == nil {
 		return false, ErrNoReviewer
 	}
-	if c.Caller == nil {
+	if who == nil || strings.TrimSpace(who.GetName()) == "" {
 		return false, nil
 	}
-	return c.reviewer.Allowed(ctx, c.Cluster, c.Caller, attrs)
+	return c.reviewer.Allowed(ctx, c.Cluster, who, attrs)
+}
+
+func kubeVerbForMethod(method string) string {
+	switch method {
+	case http.MethodGet, http.MethodHead:
+		return "get"
+	case http.MethodPost:
+		return "create"
+	case http.MethodPut:
+		return "update"
+	case http.MethodPatch:
+		return "patch"
+	case http.MethodDelete:
+		return "delete"
+	default:
+		return ""
+	}
+}
+
+func authorizeTurnActor(r *http.Request, reviewer *virtualworkspace.Reviewer, req virtualworkspace.Request, actor user.Info) (int, string, string) {
+	verb := req.KubeVerb
+	if verb == "" {
+		verb = kubeVerbForMethod(r.Method)
+	}
+	if verb == "" {
+		return http.StatusForbidden, "Forbidden", "turn actor is not authorized for this request"
+	}
+	var checks []authorizationv1.ResourceAttributes
+	switch {
+	case req.Verb != "":
+		checks = []authorizationv1.ResourceAttributes{
+			{Group: req.Group, Version: req.Version, Resource: req.Resource, Subresource: req.Verb, Name: req.Name, Verb: verb},
+			{Group: req.Group, Version: req.Version, Resource: req.Resource, Name: req.Name, Verb: "get"},
+		}
+	case req.IsResource() && req.Resource == install.MCPResource:
+		checks = []authorizationv1.ResourceAttributes{
+			{Group: req.Group, Version: req.Version, Resource: req.Resource, Verb: verb},
+		}
+	default:
+		checks = []authorizationv1.ResourceAttributes{
+			{Group: req.Group, Version: req.Version, Resource: req.Resource, Name: req.Name, Verb: verb},
+		}
+	}
+	for _, attrs := range checks {
+		allowed, err := reviewer.Allowed(r.Context(), req.Cluster, actor, attrs)
+		if err != nil {
+			return http.StatusInternalServerError, "InternalError", "failed to authorize turn actor"
+		}
+		if !allowed {
+			return http.StatusForbidden, "Forbidden", "turn actor is not authorized for this request"
+		}
+	}
+	return 0, "", ""
 }
 
 type callKey struct{}

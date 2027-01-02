@@ -42,6 +42,7 @@ import (
 	aiv1alpha1 "github.com/railgrid/railgrid/pkg/addons/ai/apis/v1alpha1"
 	"github.com/railgrid/railgrid/pkg/addons/ai/assistant"
 	"github.com/railgrid/railgrid/pkg/addons/sdk/mcpsources"
+	"github.com/railgrid/railgrid/pkg/addons/sdk/turnauth"
 )
 
 // mcpResultMax is the largest result an MCP tool passes to the model inline.
@@ -141,6 +142,9 @@ type MCP struct {
 	// bound add-on can cryptographically verify the invoking turn via resolve-turn
 	// without exposing the token in URL query strings or transport errors.
 	TurnToken string
+	// TurnAssertion, when set, mints or returns a cached signed Ed25519 turn
+	// assertion JWT sent per HTTP request in X-Railgrid-Turn-Assertion.
+	TurnAssertion func(context.Context) (string, error)
 	// CatalogCache optionally caches listed tool catalogs and initialize
 	// instructions across turns so cache hits open with zero network calls and
 	// dial the server lazily on the first tool call.
@@ -497,6 +501,11 @@ func (m MCP) Open(ctx context.Context, turn TurnInfo) (Set, error) {
 			PreserveExisting: true,
 			ErrorPrefix:      fmt.Sprintf("token for MCP server %s", m.Prefix),
 		}
+		httpClient = &authed
+	}
+	if m.TurnAssertion != nil {
+		authed := *httpClient
+		authed.Transport = NewTurnAssertionTransport(endpoint, m.TurnAssertion, transport(httpClient))
 		httpClient = &authed
 	}
 	if len(headers) > 0 {
@@ -1078,7 +1087,7 @@ func (h headerTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 		return h.base.RoundTrip(clone)
 	}
 	for k, vals := range h.headers {
-		if aiv1alpha1.IsForbiddenHeader(k) {
+		if aiv1alpha1.IsForbiddenHeader(k) || strings.EqualFold(k, turnauth.HeaderTurnAssertion) {
 			continue
 		}
 		for i, v := range vals {
@@ -1093,6 +1102,91 @@ func (h headerTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 		clone.Header.Set("Authorization", "Bearer "+h.token)
 	}
 	return h.base.RoundTrip(clone)
+}
+
+// NewTurnAssertionTransport returns a RoundTripper that attaches a signed
+// X-Railgrid-Turn-Assertion header only on requests matching endpoint's
+// normalized origin (scheme + host with default ports stripped).
+func NewTurnAssertionTransport(endpoint string, assertion func(context.Context) (string, error), base http.RoundTripper) http.RoundTripper {
+	var scheme, host string
+	if parsed, err := url.Parse(strings.TrimSpace(endpoint)); err == nil {
+		scheme, host = normalizeOrigin(parsed.Scheme, parsed.Host)
+	}
+	return turnAssertionTransport{
+		assertion: assertion,
+		scheme:    scheme,
+		host:      host,
+		base:      base,
+	}
+}
+
+func normalizeOrigin(rawScheme, rawHost string) (string, string) {
+	scheme := strings.ToLower(strings.TrimSpace(rawScheme))
+	if scheme != "http" && scheme != "https" {
+		return "", ""
+	}
+	u, err := url.Parse(scheme + "://" + strings.TrimSpace(rawHost))
+	if err != nil || u.Hostname() == "" || u.Path != "" || u.RawQuery != "" || u.Fragment != "" || u.User != nil {
+		return "", ""
+	}
+	host := strings.ToLower(u.Hostname())
+	port := u.Port()
+	if port != "" && (scheme != "https" || port != "443") && (scheme != "http" || port != "80") {
+		return scheme, net.JoinHostPort(host, port)
+	}
+	if strings.Contains(host, ":") {
+		return scheme, "[" + host + "]"
+	}
+	return scheme, host
+}
+
+type turnAssertionTransport struct {
+	assertion func(context.Context) (string, error)
+	scheme    string
+	host      string
+	base      http.RoundTripper
+}
+
+func (t turnAssertionTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	base := t.base
+	if base == nil {
+		base = http.DefaultTransport
+	}
+	closeBody := func() {
+		if r.Body != nil {
+			_ = r.Body.Close()
+		}
+	}
+	clone := r.Clone(r.Context())
+	wantScheme, wantHost := normalizeOrigin(t.scheme, t.host)
+	if wantScheme == "" || wantHost == "" || clone.URL == nil {
+		clone.Header.Del(turnauth.HeaderTurnAssertion)
+		closeBody()
+		return nil, errors.New("signing turn assertion: invalid target origin")
+	}
+	reqScheme, reqHost := normalizeOrigin(clone.URL.Scheme, clone.URL.Host)
+	if reqScheme == "" || reqHost == "" || reqScheme != wantScheme || reqHost != wantHost {
+		clone.Header.Del(turnauth.HeaderTurnAssertion)
+		return base.RoundTrip(clone)
+	}
+	if t.assertion == nil {
+		clone.Header.Del(turnauth.HeaderTurnAssertion)
+		closeBody()
+		return nil, errors.New("signing turn assertion: no signer configured")
+	}
+	tok, err := t.assertion(clone.Context())
+	if err != nil {
+		clone.Header.Del(turnauth.HeaderTurnAssertion)
+		closeBody()
+		return nil, fmt.Errorf("signing turn assertion: %w", err)
+	}
+	if tok = strings.TrimSpace(tok); tok == "" {
+		clone.Header.Del(turnauth.HeaderTurnAssertion)
+		closeBody()
+		return nil, errors.New("signing turn assertion: empty token")
+	}
+	clone.Header.Set(turnauth.HeaderTurnAssertion, tok)
+	return base.RoundTrip(clone)
 }
 
 type deleteTimeoutTransport struct {

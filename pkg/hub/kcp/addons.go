@@ -70,6 +70,16 @@ func (b *Bootstrapper) extensions(path string) (extensionsclient.ExtensionsV1alp
 // started with, each a workspace under root:railgrid:system:addons.
 func (b *Bootstrapper) CoreAddons() []string { return b.coreAddons }
 
+// CoreAddonConfig returns a rest.Config scoped to a core add-on's workspace
+// (root:railgrid:system:addons:<name>). It panics if name is empty, contains
+// ':', or is not a valid DNS-1123 label.
+func (b *Bootstrapper) CoreAddonConfig(name string) *rest.Config {
+	if name == "" || strings.Contains(name, ":") || len(validation.IsDNS1123Label(name)) > 0 {
+		panic(fmt.Sprintf("invalid core add-on name %q", name))
+	}
+	return configForPath(b.config, systemAddonsPath+":"+name)
+}
+
 // CoreAddonUI says where the console reads the micro-frontend of the core
 // add-on name from: the "ui" resource of its export, in the add-on's own
 // workspace (which binds the export), read as the hub. nil for any other

@@ -53,7 +53,7 @@ func (allow) Allowed(context.Context, string, client.Object, authorizationv1.Res
 // server would after kcp let it through.
 func selfConfigServer(t *testing.T, c client.Client, turns assistantstore.Store, caller string) string {
 	t.Helper()
-	h := NewHandlerWithSelfConfig(nil, SelfConfigOptions{Clusters: fakes.Manager{C: c}, Review: allow{}, Turns: turns}, nil)
+	h := NewHandlerWithSelfConfig(nil, SelfConfigOptions{Clusters: fakes.Manager{C: c}, Review: allow{}, Turns: turns, SigningKey: testGatewaySigningKey}, nil)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		ctx := virtualworkspace.WithRequest(r.Context(), virtualworkspace.Request{Cluster: fakes.Cluster, Group: agentsv1alpha1.GroupName, Version: agentsv1alpha1.Version, Resource: ResourceName})
 		ctx = genericapirequest.WithUser(ctx, &user.DefaultInfo{Name: caller})
@@ -121,7 +121,14 @@ func TestAHarnessConfiguresItselfOverMCP(t *testing.T) {
 		t.Fatalf("a person was served self-configuration: %v %v", list, err)
 	}
 
-	cs := connect(t, selfConfigServer(t, c, turns, "system:serviceaccount:default:agent-coder-x")+"?turn="+turn.ID)
+	// Agent SA without turn proof is rejected with 403.
+	agentURL := selfConfigServer(t, c, turns, "system:serviceaccount:default:agent-coder-x")
+	if code, body := refused(t, agentURL+"?turn="+turn.ID); code != http.StatusForbidden {
+		t.Fatalf("self-config missing proof: got %d %s, want 403", code, body)
+	}
+	// Agent SA with valid proof reaches self-configuration tools.
+	proof := engine.ComputeGatewayTurnProof(testGatewaySigningKey, fakes.Cluster, "coder-uid", turn.ID)
+	cs := connect(t, agentURL+"?turn="+turn.ID+"&"+engine.HarnessTurnProofParam+"="+proof)
 	list, err := cs.ListTools(ctx, nil)
 	if err != nil {
 		t.Fatal(err)

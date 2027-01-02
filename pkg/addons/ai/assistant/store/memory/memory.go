@@ -1308,6 +1308,11 @@ func cloneSession(s assistant.Session) assistant.Session {
 }
 
 func cloneTurn(t assistant.Turn) assistant.Turn {
+	if len(t.ActorGroups) > 0 {
+		t.ActorGroups = append([]string(nil), t.ActorGroups...)
+	} else {
+		t.ActorGroups = nil
+	}
 	t.Checkpoint = storeutil.Clone(t.Checkpoint)
 	t.Result = storeutil.Clone(t.Result)
 	t.Error = storeutil.Clone(t.Error)

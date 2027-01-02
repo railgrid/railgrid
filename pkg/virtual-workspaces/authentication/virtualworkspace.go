@@ -43,6 +43,7 @@ import (
 	"github.com/gorilla/mux"
 	"k8s.io/klog/v2"
 
+	"github.com/railgrid/railgrid/pkg/addons/sdk/turnauth"
 	tenancyclient "github.com/railgrid/railgrid/pkg/client/clientset/versioned/typed/tenancy/v1alpha1"
 	"github.com/railgrid/railgrid/pkg/hub/telemetry"
 )
@@ -91,6 +92,9 @@ type Options struct {
 	// Apps signs people in to private apps (apps.go). Unset, there is no
 	// app access.
 	Apps *AppAccess
+	// TurnKeys publishes the hub's Ed25519 turn-assertion public keys at
+	// turnauth.PathTurnsJWKS. Unset omits the route.
+	TurnKeys turnauth.KeySource
 	// Telemetry records hub-confirmed sign-up events; nil records nothing.
 	Telemetry telemetry.Recorder
 	// InviteKey verifies stateless /join/<token> invite tokens on PathInviteLookup.
@@ -165,6 +169,10 @@ func (vw *VirtualWorkspace) NamedVirtualWorkspace() rootapiserver.NamedVirtualWo
 	if vw.opts.Apps != nil {
 		vw.opts.Apps.RegisterRoutes(router)
 		logger.Info("App access enabled")
+	}
+	if vw.opts.TurnKeys != nil {
+		router.HandleFunc(turnauth.PathTurnsJWKS, handleTurnJWKS(vw.opts.TurnKeys)).Methods(http.MethodGet, http.MethodHead)
+		logger.Info("Turn identity JWKS enabled", "path", turnauth.PathTurnsJWKS)
 	}
 	if vw.inviteLookup != nil {
 		router.Handle(PathInviteLookup, vw.inviteLookup).Methods(http.MethodPost)

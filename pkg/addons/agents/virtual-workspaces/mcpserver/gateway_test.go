@@ -86,11 +86,13 @@ func (w *workspace) calls() []string {
 	return append([]string(nil), w.ran...)
 }
 
+var testGatewaySigningKey = []byte("test-gateway-signing-key-0123456")
+
 // gatewayServer serves the mcp resource to caller, as the add-on's server
 // would after kcp let it through.
 func gatewayServer(t *testing.T, c client.Client, turns assistantstore.Store, ws WorkspaceTools, caller string) string {
 	t.Helper()
-	h := NewHandlerWithSelfConfig(nil, SelfConfigOptions{Clusters: fakes.Manager{C: c}, Review: allow{}, Turns: turns, Workspace: ws}, nil)
+	h := NewHandlerWithSelfConfig(nil, SelfConfigOptions{Clusters: fakes.Manager{C: c}, Review: allow{}, Turns: turns, Workspace: ws, SigningKey: testGatewaySigningKey}, nil)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		ctx := virtualworkspace.WithRequest(r.Context(), virtualworkspace.Request{Cluster: fakes.Cluster, Group: agentsv1alpha1.GroupName, Version: agentsv1alpha1.Version, Resource: ResourceName})
 		ctx = genericapirequest.WithUser(ctx, &user.DefaultInfo{Name: caller})
@@ -129,7 +131,16 @@ func harnessFixture(t *testing.T) (client.Client, assistantstore.Store, assistan
 }
 
 func workspaceURL(base, turnID string) string {
-	return base + "?" + engine.HarnessToolsParam + "=" + engine.HarnessToolsWorkspace + "&" + engine.HarnessTurnParam + "=" + turnID
+	proof := engine.ComputeGatewayTurnProof(testGatewaySigningKey, fakes.Cluster, "coder-uid", turnID)
+	return engine.HarnessWorkspaceMCPURLWithProof(base, fakes.Cluster, turnID, proof)
+}
+
+func rawWorkspaceURL(base, turnID, proof string) string {
+	u := base + "?" + engine.HarnessToolsParam + "=" + engine.HarnessToolsWorkspace + "&" + engine.HarnessTurnParam + "=" + turnID
+	if proof != "" {
+		u += "&" + engine.HarnessTurnProofParam + "=" + proof
+	}
+	return u
 }
 
 // refused reports that endpoint turns an MCP client away.
@@ -290,6 +301,110 @@ func TestTheGatewayServesOnlyAnAgentsRunningTurn(t *testing.T) {
 	}
 }
 
+func TestGatewayTurnProofBlocksCrossTurnHijacking(t *testing.T) {
+	ctx := context.Background()
+	c, turns, scope, aliceTurn := harnessFixture(t)
+	bobSession, err := turns.CreateSession(ctx, assistant.Session{Scope: scope, ID: "s-bob", CreatedBy: "bob", Visibility: assistant.VisibilityPrivate})
+	if err != nil {
+		t.Fatal(err)
+	}
+	bobTurn, _, err := turns.CreateTurn(ctx, assistant.Turn{Cluster: fakes.Cluster, SessionID: bobSession.ID, Status: assistant.TurnRunning, Actor: "bob"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ws := &workspace{autonomy: agentsv1alpha1.AutonomyAuto}
+	agentURL := gatewayServer(t, c, turns, ws, coderIdentity)
+
+	// Missing proof -> 403.
+	if code, body := refused(t, rawWorkspaceURL(agentURL, aliceTurn.ID, "")); code != http.StatusForbidden {
+		t.Fatalf("missing proof: got %d %s, want 403", code, body)
+	}
+	// Bob's valid proof replayed against Alice's active turn -> 403.
+	bobProof := engine.ComputeGatewayTurnProof(testGatewaySigningKey, fakes.Cluster, "coder-uid", bobTurn.ID)
+	if code, body := refused(t, rawWorkspaceURL(agentURL, aliceTurn.ID, bobProof)); code != http.StatusForbidden {
+		t.Fatalf("cross-turn proof replay: got %d %s, want 403", code, body)
+	}
+	// Proof signed with a different key -> 403.
+	wrongKeyProof := engine.ComputeGatewayTurnProof([]byte("wrong-key"), fakes.Cluster, "coder-uid", aliceTurn.ID)
+	if code, body := refused(t, rawWorkspaceURL(agentURL, aliceTurn.ID, wrongKeyProof)); code != http.StatusForbidden {
+		t.Fatalf("wrong key proof: got %d %s, want 403", code, body)
+	}
+	// No opens happened for any rejected request.
+	if n := ws.opens.Load(); n != 0 {
+		t.Fatalf("tools opened %d times for rejected proof requests, want 0", n)
+	}
+	// Alice's valid proof via query param succeeds.
+	cs := connect(t, workspaceURL(agentURL, aliceTurn.ID))
+	if res, err := cs.CallTool(ctx, &mcp.CallToolParams{Name: "shop__list_orders"}); err != nil || res.IsError {
+		t.Fatalf("valid query proof failed: %v %s", err, resultText(res))
+	}
+	// Alice's valid proof via X-Railgrid-Turn-Proof header succeeds.
+	aliceProof := engine.ComputeGatewayTurnProof(testGatewaySigningKey, fakes.Cluster, "coder-uid", aliceTurn.ID)
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, rawWorkspaceURL(agentURL, aliceTurn.ID, ""), strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"t","version":"0"}}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "application/json, text/event-stream")
+	req.Header.Set(engine.HarnessTurnProofHeader, aliceProof)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("valid header proof: got %d, want 200", resp.StatusCode)
+	}
+	// Session promotion from private -> shared retires cached gateway entry.
+	privSession, err := turns.CreateSession(ctx, assistant.Session{Scope: scope, ID: "s-priv", CreatedBy: "alice", Visibility: assistant.VisibilityPrivate})
+	if err != nil {
+		t.Fatal(err)
+	}
+	privTurn, _, err := turns.CreateTurn(ctx, assistant.Turn{Cluster: fakes.Cluster, SessionID: privSession.ID, Status: assistant.TurnRunning, Actor: "alice"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cache := NewGatewayCache()
+	h := NewHandlerWithSelfConfig(nil, SelfConfigOptions{Clusters: fakes.Manager{C: c}, Review: allow{}, Turns: turns, Workspace: ws, SigningKey: testGatewaySigningKey, Gateways: cache}, nil)
+	promoSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		rctx := virtualworkspace.WithRequest(r.Context(), virtualworkspace.Request{Cluster: fakes.Cluster, Group: agentsv1alpha1.GroupName, Version: agentsv1alpha1.Version, Resource: ResourceName})
+		rctx = genericapirequest.WithUser(rctx, &user.DefaultInfo{Name: coderIdentity})
+		h.ServeHTTP(w, r.WithContext(rctx))
+	}))
+	t.Cleanup(promoSrv.Close)
+	beforeOpens := ws.opens.Load()
+	csPriv := connect(t, workspaceURL(promoSrv.URL, privTurn.ID))
+	if _, err := csPriv.ListTools(ctx, nil); err != nil {
+		t.Fatal(err)
+	}
+	if ws.opens.Load() != beforeOpens+1 {
+		t.Fatalf("expected initial open, got %d", ws.opens.Load())
+	}
+	shared := assistant.VisibilityShared
+	if _, err := turns.UpdateSession(ctx, scope, privSession.ID, assistantstore.SessionUpdate{Visibility: &shared}); err != nil {
+		t.Fatal(err)
+	}
+	// Even without calling cache.InvalidateSession (cross-replica case), retireIfPromoted re-opens!
+	csAfter := connect(t, workspaceURL(promoSrv.URL, privTurn.ID))
+	if _, err := csAfter.ListTools(ctx, nil); err != nil {
+		t.Fatal(err)
+	}
+	if ws.opens.Load() != beforeOpens+2 {
+		t.Fatalf("expected gateway re-open after private->shared promotion, opens=%d want %d", ws.opens.Load(), beforeOpens+2)
+	}
+	// Explicit InvalidateSession retires the cached entry and closes it once
+	// the in-flight HTTP handler finishes releasing its ref.
+	beforeCloses := ws.closes.Load()
+	cache.InvalidateSession(fakes.Cluster, privSession.ID)
+	deadline := time.Now().Add(2 * time.Second)
+	for ws.closes.Load() <= beforeCloses && time.Now().Before(deadline) {
+		time.Sleep(time.Millisecond)
+	}
+	if ws.closes.Load() <= beforeCloses {
+		t.Fatalf("expected InvalidateSession to close cached tool set")
+	}
+}
+
 // What a turn reaches is opened once, served to every request of the turn
 // until it is old, and closed when the last request served from it is done.
 func TestGatewaysOpenOnceAndCloseWhenOld(t *testing.T) {
@@ -310,11 +425,11 @@ func TestGatewaysOpenOnceAndCloseWhenOld(t *testing.T) {
 		return tools.Set{Close: func() error { closes++; return nil }}, nil, nil
 	}
 
-	first, releaseFirst, err := g.acquire(ctx, "t1", open)
+	first, releaseFirst, err := g.acquire(ctx, "t1", "s1", assistant.VisibilityShared, open)
 	if err != nil {
 		t.Fatal(err)
 	}
-	second, releaseSecond, err := g.acquire(ctx, "t1", open)
+	second, releaseSecond, err := g.acquire(ctx, "t1", "s1", assistant.VisibilityShared, open)
 	if err != nil || second != first || opens != 1 {
 		t.Fatalf("a second request of the turn: opens %d, same %v, %v", opens, second == first, err)
 	}
@@ -323,7 +438,7 @@ func TestGatewaysOpenOnceAndCloseWhenOld(t *testing.T) {
 	// Old: the next request opens anew, and the one still being served
 	// keeps what it has until it is done.
 	now = now.Add(gatewayTTL)
-	third, releaseThird, err := g.acquire(ctx, "t1", open)
+	third, releaseThird, err := g.acquire(ctx, "t1", "s1", assistant.VisibilityShared, open)
 	if err != nil || third == first || opens != 2 {
 		t.Fatalf("after the ttl: opens %d, %v", opens, err)
 	}
@@ -338,7 +453,7 @@ func TestGatewaysOpenOnceAndCloseWhenOld(t *testing.T) {
 
 	// Another turn's request sweeps what nobody is served from.
 	now = now.Add(gatewayTTL)
-	if _, release, err := g.acquire(ctx, "t2", open); err != nil {
+	if _, release, err := g.acquire(ctx, "t2", "s2", assistant.VisibilityShared, open); err != nil {
 		t.Fatal(err)
 	} else {
 		release()
@@ -359,7 +474,7 @@ func TestGatewaysOpenOnceAndCloseWhenOld(t *testing.T) {
 	}
 	// A timer that fires while a request is still served leaves it to the
 	// request's end.
-	_, releaseBusy, err := g.acquire(ctx, "t4", open)
+	_, releaseBusy, err := g.acquire(ctx, "t4", "s4", assistant.VisibilityShared, open)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -375,7 +490,7 @@ func TestGatewaysOpenOnceAndCloseWhenOld(t *testing.T) {
 
 	// A failure is told to its request and not kept.
 	boom := errors.New("boom")
-	if _, _, err := g.acquire(ctx, "t3", func(context.Context) (tools.Set, tools.Approver, error) { return tools.Set{}, nil, boom }); !errors.Is(err, boom) {
+	if _, _, err := g.acquire(ctx, "t3", "s3", assistant.VisibilityShared, func(context.Context) (tools.Set, tools.Approver, error) { return tools.Set{}, nil, boom }); !errors.Is(err, boom) {
 		t.Fatalf("a failed opening: %v", err)
 	}
 	if _, kept := g.entries["t3"]; kept {

@@ -74,6 +74,12 @@ type SelfConfigOptions struct {
 	// Workspace opens what a harness turn reaches of its workspace
 	// (gateway.go). Nil serves a harness none of it.
 	Workspace WorkspaceTools
+	// SigningKey verifies the per-turn HMAC proof carried on harness MCP
+	// requests naming ?turn=<turnID> (engine.ComputeGatewayTurnProof).
+	SigningKey []byte
+	// Gateways, when non-nil, shares the replica's gateway cache so session
+	// visibility promotions can evict stale entries immediately.
+	Gateways *GatewayCache
 }
 
 // NewHandlerWithSelfConfig is NewHandler, and the self-configuration tools
@@ -128,7 +134,10 @@ func (o SelfConfigOptions) register(ctx context.Context, srv *mcp.Server, r *htt
 	if !agent.Spec.SelfConfigEnabled() {
 		return fmt.Errorf("agent %s has self-configuration off", agent.Name)
 	}
-	turnID := strings.TrimSpace(r.URL.Query().Get("turn"))
+	turnID := strings.TrimSpace(r.URL.Query().Get(engine.HarnessTurnParam))
+	if err := o.verifyTurnProof(req.Cluster, agent, turnID, r); err != nil {
+		return err
+	}
 	turn, err := o.turnOf(ctx, req.Cluster, agent, turnID)
 	if err != nil {
 		return err
@@ -199,6 +208,25 @@ func agentOf(ctx context.Context, c client.Reader, user string) (*agentsv1alpha1
 		return &agent, nil
 	}
 	return nil, errNotAnAgent
+}
+
+// verifyTurnProof checks the per-turn HMAC proof supplied via
+// X-Railgrid-Turn-Proof header or ?turnProof= query parameter.
+func (o SelfConfigOptions) verifyTurnProof(cluster string, agent *agentsv1alpha1.Agent, turnID string, r *http.Request) error {
+	if turnID == "" {
+		return errors.New("the request names no turn")
+	}
+	if len(o.SigningKey) == 0 {
+		return errors.New("turn proof verification is not configured")
+	}
+	proof := strings.TrimSpace(r.Header.Get(engine.HarnessTurnProofHeader))
+	if proof == "" {
+		proof = strings.TrimSpace(r.URL.Query().Get(engine.HarnessTurnProofParam))
+	}
+	if !engine.VerifyGatewayTurnProof(o.SigningKey, cluster, string(agent.UID), turnID, proof) {
+		return errors.New("invalid or missing turn proof")
+	}
+	return nil
 }
 
 // turnOf is the active turn turnID of agent's: the one a harness launch

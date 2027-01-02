@@ -44,6 +44,7 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	ctrlmetrics "sigs.k8s.io/controller-runtime/pkg/metrics"
 
+	"github.com/railgrid/railgrid/pkg/addons/sdk/turnauth"
 	"github.com/railgrid/railgrid/pkg/client/clientset/versioned"
 	"github.com/railgrid/railgrid/pkg/hub/controllers/addonrequest"
 	"github.com/railgrid/railgrid/pkg/hub/controllers/addonrequirements"
@@ -307,6 +308,18 @@ func (s *Server) Run(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("creating the app identity key store: %w", err)
 	}
+	turnKeys, err := authentication.NewKCPTurnKeys(bootstrapper.ControllersConfig())
+	if err != nil {
+		return fmt.Errorf("creating the turn identity key store: %w", err)
+	}
+	var mergedTurnKeys turnauth.KeySource = turnKeys
+	if slices.Contains(s.opts.CoreAddons, "agents") && !slices.Contains(s.opts.HostedAddons, "agents") {
+		agentsTurnKeys, err := turnauth.NewSecretKeySource(bootstrapper.CoreAddonConfig("agents"), "default", turnauth.TurnKeysSecretName)
+		if err != nil {
+			return fmt.Errorf("creating the agents turn identity key store: %w", err)
+		}
+		mergedTurnKeys = turnauth.MergeKeySources(turnKeys, agentsTurnKeys)
+	}
 	var (
 		deviceStore     *sharedstore.Store
 		authDeviceStore authentication.DeviceStore
@@ -324,6 +337,7 @@ func (s *Server) Run(ctx context.Context) error {
 	// makes one that is deleted later again (addonroles.Options.Keys).
 	hubKeys := map[string]func(context.Context) error{
 		authentication.IdentityKeysSecretName: identityKeys.Ensure,
+		authentication.TurnKeysSecretName:     turnKeys.Ensure,
 		kcp.TokenMarkKeySecret:                bootstrapper.EnsureTokenMarkKey,
 		kcp.AddonUIKeySecret:                  bootstrapper.EnsureAddonUIKey,
 		kcp.InviteKeySecret:                   bootstrapper.EnsureInviteKey,
@@ -439,6 +453,7 @@ func (s *Server) Run(ctx context.Context) error {
 			IdentityKeys:     identityKeys,
 			IdentityAccounts: authentication.TenancyIdentityAccounts(userClient),
 		}),
+		TurnKeys: mergedTurnKeys,
 	}, userClient)
 	if err != nil {
 		return fmt.Errorf("creating authentication virtual workspace: %w", err)
@@ -513,7 +528,7 @@ func (s *Server) Run(ctx context.Context) error {
 	// The add-ons the hub hosts, each at /services/<name> and acting as
 	// itself: kcp forwards their verbs here because their EndpointSlices say
 	// so, not through the front proxy's mappings.
-	hosted, err := s.startHostedAddons(ctx)
+	hosted, err := s.startHostedAddons(ctx, turnauth.NewSigner(turnKeys, nil))
 	if err != nil {
 		return err
 	}

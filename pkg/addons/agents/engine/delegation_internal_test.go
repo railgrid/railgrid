@@ -163,39 +163,50 @@ func TestADelegateNeedsTheGrantAndReadiness(t *testing.T) {
 }
 
 // A harness turn of a self-configuring agent gets the add-on's mcp resource,
-// through kcp's public address, naming the turn, with the agent's token.
+// through kcp's public address, naming the turn and its HMAC turn proof, with
+// the agent's token.
 func TestAHarnessTurnGetsTheSelfConfigServer(t *testing.T) {
-	a := &Adapter{hubURL: "https://kcp.example"}
+	signingKey := []byte("test-signing-key")
+	a := &Adapter{hubURL: "https://kcp.example", signingKey: signingKey}
 	agent := readyAgent("h")
 	tp := &TurnPlan{Agent: agent}
 	if got := a.harnessSelfMCP(tp, "c1", assistant.Turn{ID: "t 1"}, "tok"); len(got) != 0 {
 		t.Errorf("without self-configuration: %v", got)
 	}
 	agent.Spec.SelfConfiguration = &agentsv1alpha1.AgentSelfConfiguration{Enabled: true}
-	got := a.harnessSelfMCP(tp, "c1", assistant.Turn{ID: "t 1"}, "tok")
-	if len(got) != 1 || got[0].Name != HarnessSelfMCPName || got[0].Token != "tok" ||
-		got[0].URL != "https://kcp.example/clusters/c1/apis/agents.ai.railgrid.ai/v1alpha1/mcp?turn=t+1" {
-		t.Errorf("servers = %+v", got)
+	if got := (&Adapter{hubURL: "https://kcp.example"}).harnessSelfMCP(tp, "c1", assistant.Turn{ID: "t 1"}, "tok"); len(got) != 0 {
+		t.Errorf("without signing key: %v", got)
 	}
-	if got := (&Adapter{}).harnessSelfMCP(tp, "c1", assistant.Turn{ID: "t"}, "tok"); len(got) != 0 {
+	wantProof := ComputeGatewayTurnProof(signingKey, "c1", string(agent.UID), "t 1")
+	wantURL := HarnessSelfMCPURLWithProof("https://kcp.example", "c1", "t 1", wantProof)
+	got := a.harnessSelfMCP(tp, "c1", assistant.Turn{ID: "t 1"}, "tok")
+	if len(got) != 1 || got[0].Name != HarnessSelfMCPName || got[0].Token != "tok" || got[0].URL != wantURL {
+		t.Errorf("servers = %+v, want url %s", got, wantURL)
+	}
+	if got := (&Adapter{signingKey: signingKey}).harnessSelfMCP(tp, "c1", assistant.Turn{ID: "t"}, "tok"); len(got) != 0 {
 		t.Errorf("without kcp's public address: %v", got)
 	}
 }
 
 // A harness turn of an agent that reaches into its workspace gets the
 // add-on's mcp resource asking for the workspace's tools, through kcp's
-// public address, naming the turn, with the agent's token. The add-on gates
-// its calls, so the server names no pre-approved tools and every harness may
-// be given it.
+// public address, naming the turn and its HMAC turn proof, with the agent's
+// token. The add-on gates its calls, so the server names no pre-approved tools
+// and every harness may be given it.
 func TestAHarnessTurnGetsTheWorkspaceServer(t *testing.T) {
-	a := &Adapter{hubURL: "https://kcp.example", addons: &addonEndpoints{}}
+	signingKey := []byte("test-signing-key")
+	a := &Adapter{hubURL: "https://kcp.example", addons: &addonEndpoints{}, signingKey: signingKey}
 	agent := readyAgent("h")
 	tp := &TurnPlan{Agent: agent}
 	turn := assistant.Turn{ID: "t 1"}
+	if got := (&Adapter{hubURL: "https://kcp.example", addons: &addonEndpoints{}}).harnessWorkspaceMCP(tp, "c1", turn, "tok"); len(got) != 0 {
+		t.Errorf("without signing key: %v", got)
+	}
+	wantProof := ComputeGatewayTurnProof(signingKey, "c1", string(agent.UID), turn.ID)
+	wantURL := HarnessWorkspaceMCPURLWithProof("https://kcp.example", "c1", turn.ID, wantProof)
 	got := a.harnessWorkspaceMCP(tp, "c1", turn, "tok")
-	if len(got) != 1 || got[0].Name != HarnessWorkspaceMCPName || got[0].Token != "tok" ||
-		got[0].URL != "https://kcp.example/clusters/c1/apis/agents.ai.railgrid.ai/v1alpha1/mcp?tools=workspace&turn=t+1" {
-		t.Errorf("servers = %+v", got)
+	if len(got) != 1 || got[0].Name != HarnessWorkspaceMCPName || got[0].Token != "tok" || got[0].URL != wantURL {
+		t.Errorf("servers = %+v, want url %s", got, wantURL)
 	}
 	if len(got[0].AllowedTools) != 0 {
 		t.Errorf("pre-approved tools = %v, want none named: the add-on gates the calls", got[0].AllowedTools)
@@ -205,10 +216,10 @@ func TestAHarnessTurnGetsTheWorkspaceServer(t *testing.T) {
 		t.Errorf("without workspace access: %v", got)
 	}
 	agent.Spec.WorkspacePermissions = ""
-	if got := (&Adapter{addons: &addonEndpoints{}}).harnessWorkspaceMCP(tp, "c1", turn, "tok"); len(got) != 0 {
+	if got := (&Adapter{addons: &addonEndpoints{}, signingKey: signingKey}).harnessWorkspaceMCP(tp, "c1", turn, "tok"); len(got) != 0 {
 		t.Errorf("without kcp's public address: %v", got)
 	}
-	if got := (&Adapter{hubURL: "https://kcp.example"}).harnessWorkspaceMCP(tp, "c1", turn, "tok"); len(got) != 0 {
+	if got := (&Adapter{hubURL: "https://kcp.example", signingKey: signingKey}).harnessWorkspaceMCP(tp, "c1", turn, "tok"); len(got) != 0 {
 		t.Errorf("without a way to the add-ons: %v", got)
 	}
 }
