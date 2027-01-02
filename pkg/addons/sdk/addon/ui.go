@@ -22,14 +22,13 @@ import (
 	"fmt"
 	"io/fs"
 	"net/http"
-	"net/url"
 	"os"
-	"path"
 	"strings"
 
 	"k8s.io/client-go/dynamic"
 
 	extensionsv1alpha1 "github.com/railgrid/railgrid/apis/extensions/v1alpha1"
+	"github.com/railgrid/railgrid/pkg/addons/sdk/virtualworkspace"
 )
 
 const (
@@ -40,13 +39,27 @@ const (
 	EnvUIDir = "RAILGRID_ADDON_UI_DIR"
 	// UIScript is the micro-frontend's one script, which the console loads.
 	UIScript = "main.js"
+
+	// DefaultPublicRouteMaxBodyBytes is the default request body limit (1 MiB)
+	// enforced on a PublicRoute when POST is enabled and MaxBodyBytes is unset.
+	DefaultPublicRouteMaxBodyBytes int64 = virtualworkspace.DefaultUIRouteMaxBodyBytes
+	// MaxPublicRouteBodyBytes is the hard ceiling (4 MiB) on MaxBodyBytes for
+	// any PublicRoute.
+	MaxPublicRouteBodyBytes int64 = virtualworkspace.MaxUIRouteBodyBytes
+
+	// PublicRateLimitDefault, PublicRateLimitStrict, and PublicRateLimitWebhook
+	// are the supported non-empty RateLimitClass values for a PublicRoute.
+	PublicRateLimitDefault = virtualworkspace.RateLimitClassDefault
+	PublicRateLimitStrict  = virtualworkspace.RateLimitClassStrict
+	PublicRateLimitWebhook = virtualworkspace.RateLimitClassWebhook
 )
 
-// PublicCall carries add-on runtime helpers for a UI.Handlers request.
-// Because UI.Handlers are reachable without a user session through the hub's
-// console origin, handlers must authenticate each request themselves (for
-// example with an unguessable capability token or OAuth state) before reading
-// workspace data via WorkspaceFor.
+// PublicCall carries add-on runtime helpers for a UI.Handlers or
+// UI.PublicRoutes request. Because UI handlers are reachable without a user
+// session through the hub's console origin, handlers must authenticate each
+// request themselves (for example with an unguessable capability token,
+// webhook signature, or OAuth state) before reading or mutating workspace data
+// via WorkspaceFor.
 type PublicCall struct {
 	// WorkspaceFor returns a dynamic client for an engaged workspace logical
 	// cluster, acting as the add-on's own identity.
@@ -54,8 +67,29 @@ type PublicCall struct {
 }
 
 // UIHandler serves one named dynamic object of the add-on's ui resource
-// (GET /addons/<addon>/<name>).
+// (GET /addons/<addon>/<name> or /public/<org>/<addon>/<name>).
 type UIHandler func(w http.ResponseWriter, r *http.Request, call PublicCall)
+
+// PublicRoute configures a named dynamic route on the add-on's ui resource
+// (reachable through /addons/<addon>/<name> for core add-ons or
+// /public/<org>/<addon>/<name> for organization add-ons). Unlike static
+// UI.Files or legacy GET/HEAD-only UI.Handlers, a PublicRoute may opt into
+// POST requests with a bounded body size.
+type PublicRoute struct {
+	// Handler serves requests matched to this route.
+	Handler UIHandler
+	// Methods lists the HTTP methods permitted on this route. Allowed values
+	// are GET, HEAD, and POST. Empty defaults to GET and HEAD.
+	Methods []string
+	// MaxBodyBytes caps the request body size enforced via http.MaxBytesReader
+	// when POST is permitted. Zero defaults to DefaultPublicRouteMaxBodyBytes
+	// (1 MiB) when POST is enabled; values above MaxPublicRouteBodyBytes
+	// (4 MiB) or negative values fail validation.
+	MaxBodyBytes int64
+	// RateLimitClass declares the rate-limiting profile for this route:
+	// "", "default", "strict", or "webhook".
+	RateLimitClass string
+}
 
 // UI is the add-on's micro-frontend: its pages in the console. The console
 // loads one classic script, main.js, into its own document; the script
@@ -73,9 +107,14 @@ type UI struct {
 	// as it is, and init offers the add-on without pages.
 	Files fs.FS
 	// Handlers serve named objects of the ui resource that are not static
-	// files (GET /addons/<addon>/<name>), such as OAuth callbacks or
+	// files (GET/HEAD /addons/<addon>/<name>), such as OAuth callbacks or
 	// token-gated public share endpoints. A handler name cannot be main.js.
 	Handlers map[string]UIHandler
+	// PublicRoutes serve named dynamic routes on the ui resource with explicit
+	// HTTP methods (GET, HEAD, and opt-in POST), request body size bounds, and
+	// rate-limit classification. Route names cannot be main.js and cannot
+	// collide with Handlers.
+	PublicRoutes map[string]PublicRoute
 	// Section places the add-on in the console's workspace navigation ("work"
 	// or "workspace"). Unset leaves placement to the console's default.
 	Section extensionsv1alpha1.AddonUISection
@@ -92,19 +131,66 @@ type UI struct {
 	Dock bool
 }
 
+func (u *UI) hasDynamicRoutes() bool {
+	return u != nil && (len(u.Handlers) > 0 || len(u.PublicRoutes) > 0)
+}
+
+func validateUIHandlerName(name string) error {
+	if !virtualworkspace.ValidPathSegment(name) {
+		return errors.New("must be a single valid path segment")
+	}
+	if strings.EqualFold(name, UIScript) {
+		return fmt.Errorf("cannot shadow %s", UIScript)
+	}
+	return nil
+}
+
+func (r PublicRoute) validate() error {
+	if r.Handler == nil {
+		return errors.New("handler function is nil")
+	}
+	for _, method := range r.Methods {
+		switch method {
+		case http.MethodGet, http.MethodHead, http.MethodPost:
+		default:
+			return fmt.Errorf("unsupported method %q (allowed: GET, HEAD, POST)", method)
+		}
+	}
+	if r.MaxBodyBytes < 0 {
+		return fmt.Errorf("MaxBodyBytes %d must not be negative", r.MaxBodyBytes)
+	}
+	if r.MaxBodyBytes > MaxPublicRouteBodyBytes {
+		return fmt.Errorf("MaxBodyBytes %d exceeds maximum %d", r.MaxBodyBytes, MaxPublicRouteBodyBytes)
+	}
+	switch r.RateLimitClass {
+	case "", PublicRateLimitDefault, PublicRateLimitStrict, PublicRateLimitWebhook:
+	default:
+		return fmt.Errorf("unsupported RateLimitClass %q (allowed: \"\", %q, %q, %q)", r.RateLimitClass, PublicRateLimitDefault, PublicRateLimitStrict, PublicRateLimitWebhook)
+	}
+	return nil
+}
+
 func (u *UI) validate() error {
 	if u.Files == nil {
 		return errors.New("UI.Files is required: the built bundle, main.js at its root")
 	}
 	for name, fn := range u.Handlers {
-		if name == "" || len(name) > 253 || name == "." || name == ".." || strings.Contains(name, "/") || path.Clean("/"+name) != "/"+name || url.PathEscape(name) != name {
-			return fmt.Errorf("UI handler %q: must be a single valid path segment", name)
-		}
-		if name == UIScript {
-			return fmt.Errorf("UI handler %q: cannot shadow %s", name, UIScript)
+		if err := validateUIHandlerName(name); err != nil {
+			return fmt.Errorf("UI handler %q: %w", name, err)
 		}
 		if fn == nil {
 			return fmt.Errorf("UI handler %q: handler function is nil", name)
+		}
+	}
+	for name, route := range u.PublicRoutes {
+		if err := validateUIHandlerName(name); err != nil {
+			return fmt.Errorf("UI public route %q: %w", name, err)
+		}
+		if _, exists := u.Handlers[name]; exists {
+			return fmt.Errorf("UI public route %q: collides with UI.Handlers", name)
+		}
+		if err := route.validate(); err != nil {
+			return fmt.Errorf("UI public route %q: %w", name, err)
 		}
 	}
 	switch u.Section {

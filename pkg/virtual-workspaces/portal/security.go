@@ -31,8 +31,17 @@ func isPublicSharePath(rawPath string) bool {
 		cleanedPath == "/join" || strings.HasPrefix(cleanedPath, "/join/")
 }
 
+func isPublicHandlerPath(rawPath string) bool {
+	cleanedPath := strings.ToLower(path.Clean("/" + rawPath))
+	return cleanedPath == "/public" || strings.HasPrefix(cleanedPath, PublicHandlersPrefix)
+}
+
 func isShareTokenAddonRequest(r *http.Request) bool {
-	return strings.HasPrefix(r.URL.Path, AddonsPrefix) && r.Header.Get(ShareTokenHeader) != ""
+	if isPublicHandlerPath(r.URL.Path) {
+		return true
+	}
+	return strings.HasPrefix(r.URL.Path, AddonsPrefix) &&
+		(r.Header.Get(ShareTokenHeader) != "" || r.Method == http.MethodPost)
 }
 
 // WithSecurityHeaders sets the console's Content-Security-Policy and related

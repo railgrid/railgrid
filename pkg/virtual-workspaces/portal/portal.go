@@ -28,6 +28,9 @@ import (
 	"net/http/httputil"
 	"net/url"
 	"strings"
+	"time"
+
+	"github.com/railgrid/railgrid/pkg/util/ratelimit"
 )
 
 // Options configures the console.
@@ -47,10 +50,27 @@ type Options struct {
 	// micro-frontends, to the holders of a grant (orgaddons.go). Unset, it
 	// serves none: the platform does not allow them.
 	OrganizationAddons *OrganizationAddons
+	// PublicHandlerUI resolves where an organization's add-on serves its
+	// public UI handlers under PublicHandlersPrefix
+	// (/public/<org>/<addon>/<handler>). When unset and OrganizationAddons is
+	// configured, OrganizationAddons' resolver is used.
+	PublicHandlerUI OrganizationAddonUI
 	// ShareTokenLimiter, when set, rate-limits requests to /addons/<name>/*
-	// carrying X-Railgrid-Share-Token by client IP.
+	// carrying X-Railgrid-Share-Token by client IP, and serves as the fallback
+	// limiter for PublicHandlerLimiter when unset.
 	ShareTokenLimiter func(ip string) bool
-	// ClientIP resolves the caller's IP for ShareTokenLimiter.
+	// PublicHandlerLimiter, when set, rate-limits requests to /public/* and
+	// POST requests to /addons/* by a key scoped to (clientIP, org/addon) once
+	// the target has been resolved. Falls back to ShareTokenLimiter when unset.
+	PublicHandlerLimiter func(key string) bool
+	// PublicLookupLimiter, when set, rate-limits uncached/unknown target
+	// lookups on /public/* and POST /addons/* strictly by client IP before
+	// invoking resolvers, preventing random org/add-on name rotation from
+	// flooding kcp or churning PublicHandlerLimiter. When unset and
+	// PublicHandlerLimiter (or fallback) is active, defaults to 10 req/s
+	// (burst 60) per IP.
+	PublicLookupLimiter func(ip string) bool
+	// ClientIP resolves the caller's IP for rate limiters.
 	ClientIP func(*http.Request) string
 }
 
@@ -61,6 +81,19 @@ type Options struct {
 // add-ons' micro-frontends alone, which do not depend on the console's
 // build, and answers anything else with ServiceUnavailable.
 func New(opts Options) (http.Handler, error) {
+	publicUI := opts.PublicHandlerUI
+	if publicUI == nil && opts.OrganizationAddons != nil {
+		publicUI = opts.OrganizationAddons.resolver()
+	}
+	publicLimiter := opts.PublicHandlerLimiter
+	if publicLimiter == nil {
+		publicLimiter = opts.ShareTokenLimiter
+	}
+	publicLookupLimiter := opts.PublicLookupLimiter
+	if publicLookupLimiter == nil && publicLimiter != nil {
+		publicLookupLimiter = ratelimit.NewIPRateLimiter(time.Second/10, 60).Allow
+	}
+
 	var handler http.Handler
 	if opts.DevURL != "" {
 		target, err := url.Parse(opts.DevURL)
@@ -89,7 +122,7 @@ func New(opts Options) (http.Handler, error) {
 		switch {
 		case err == nil:
 			handler = spaHandler(dist)
-		case opts.AddonUI == nil && opts.OrganizationAddons == nil:
+		case opts.AddonUI == nil && opts.OrganizationAddons == nil && publicUI == nil:
 			return nil, err
 		default:
 			reason := err.Error()
@@ -99,18 +132,34 @@ func New(opts Options) (http.Handler, error) {
 		}
 	}
 	if opts.AddonUI != nil {
-		console, addons := handler, addonsHandler(opts.AddonUI, opts.ShareTokenLimiter, opts.ClientIP)
+		next, addons := handler, addonsHandler(opts.AddonUI, opts.ShareTokenLimiter, publicLookupLimiter, publicLimiter, opts.ClientIP)
 		handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if strings.HasPrefix(r.URL.Path, AddonsPrefix) {
 				addons.ServeHTTP(w, r)
 				return
 			}
-			console.ServeHTTP(w, r)
+			next.ServeHTTP(w, r)
 		})
 	}
+	// The /public/ prefix is the hub's whether or not a resolver is configured:
+	// the console's router never sees it.
+	nextForPublic, publicHandlers := handler, http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		stampPublicResponseHeaders(w.Header())
+		http.NotFound(w, r)
+	}))
+	if publicUI != nil {
+		publicHandlers = publicHandlersHandler(publicUI, publicLookupLimiter, publicLimiter, opts.ClientIP)
+	}
+	handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, PublicHandlersPrefix) {
+			publicHandlers.ServeHTTP(w, r)
+			return
+		}
+		nextForPublic.ServeHTTP(w, r)
+	})
 	// The prefix is the hub's whether or not the platform allows
 	// organizations' add-ons: the console's router never sees it.
-	console, organizationAddons := handler, http.NotFoundHandler()
+	nextForOrg, organizationAddons := handler, http.NotFoundHandler()
 	if opts.OrganizationAddons != nil {
 		organizationAddons = opts.OrganizationAddons.handler()
 	}
@@ -119,7 +168,7 @@ func New(opts Options) (http.Handler, error) {
 			organizationAddons.ServeHTTP(w, r)
 			return
 		}
-		console.ServeHTTP(w, r)
+		nextForOrg.ServeHTTP(w, r)
 	})
 	// The MCP App proxy document has a policy of its own (mcpapp.go).
 	return withMCPAppSandbox(WithSecurityHeaders(handler, opts.APIURL, opts.FrameSources...)), nil

@@ -477,8 +477,10 @@ func (s *Server) Run(ctx context.Context) error {
 	// extensions virtual workspace decides who runs one and hands out the
 	// address, the portal virtual workspace serves it.
 	var organizationAddons *portal.OrganizationAddons
+	var publicHandlerUI portal.OrganizationAddonUI
 	if s.opts.OrganizationAddonUI {
 		organizationAddons = portal.NewOrganizationAddons(bootstrapper.OrganizationAddonUI, bootstrapper.AddonUIKey)
+		publicHandlerUI = organizationPublicHandlerUI(bootstrapper.OrganizationAddonUI, bootstrapper.IsDevelopmentAddon)
 		extensionsManager.WithAddonUI(organizationAddons)
 	}
 
@@ -519,16 +521,28 @@ func (s *Server) Run(ctx context.Context) error {
 	}
 	virtualWorkspaces = append(virtualWorkspaces, hosted.virtualWorkspaces...)
 	// The web console, at the root of the hub's public address.
+	// publicLookupLimiter enforces a pure per-IP DoS floor on uncached/unknown
+	// target lookups before touching kcp or PublicHandlerLimiter. Once a target
+	// resolves, publicLimiter is keyed by (clientIP, org/addon) and sits above
+	// the webhook route class ceiling (20 req/s, burst 100) so one busy tenant
+	// on a shared webhook IP cannot exhaust another tenant's budget while
+	// per-route RateLimitClass enforcement in the add-on's virtual workspace
+	// governs strict/default/webhook limits.
 	var web http.Handler
 	shareLimiter := ratelimit.NewIPRateLimiter(time.Second/2, 30)
+	publicLookupLimiter := ratelimit.NewIPRateLimiter(time.Second/10, 60)
+	publicLimiter := ratelimit.NewIPRateLimiter(time.Second/20, 120)
 	if console, err := portal.New(portal.Options{
-		DevURL:             s.opts.PortalDevURL,
-		APIURL:             s.opts.APIURL,
-		FrameSources:       s.opts.PortalFrameSources,
-		AddonUI:            bootstrapper.CoreAddonUI,
-		OrganizationAddons: organizationAddons,
-		ShareTokenLimiter:  shareLimiter.Allow,
-		ClientIP:           s.clientIP,
+		DevURL:               s.opts.PortalDevURL,
+		APIURL:               s.opts.APIURL,
+		FrameSources:         s.opts.PortalFrameSources,
+		AddonUI:              bootstrapper.CoreAddonUI,
+		OrganizationAddons:   organizationAddons,
+		PublicHandlerUI:      publicHandlerUI,
+		ShareTokenLimiter:    shareLimiter.Allow,
+		PublicLookupLimiter:  publicLookupLimiter.Allow,
+		PublicHandlerLimiter: publicLimiter.Allow,
+		ClientIP:             s.clientIP,
 	}); err != nil {
 		logger.Info("Portal not available", "reason", err.Error())
 	} else {
@@ -814,4 +828,23 @@ func servingCA(config *rest.Config) ([]byte, error) {
 		return nil, nil
 	}
 	return os.ReadFile(config.CAFile)
+}
+
+// organizationPublicHandlerUI resolves an organization add-on's UI endpoint
+// for /public/<org>/<addon>/<handler>, refusing development sandbox add-ons so
+// unreviewed dev builds are never exposed on the public internet.
+func organizationPublicHandlerUI(
+	resolve portal.OrganizationAddonUI,
+	isDev func(ctx context.Context, orgUUID, name string) (bool, error),
+) portal.OrganizationAddonUI {
+	return func(ctx context.Context, orgUUID, name string) (*portal.AddonUIFiles, error) {
+		dev, err := isDev(ctx, orgUUID, name)
+		if err != nil {
+			return nil, err
+		}
+		if dev {
+			return nil, nil
+		}
+		return resolve(ctx, orgUUID, name)
+	}
 }

@@ -21,12 +21,14 @@ import (
 	"compress/gzip"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/fstest"
 	"time"
@@ -515,5 +517,296 @@ func TestUICacheInvalidationAndIdentityFallback(t *testing.T) {
 	code304, _, _ := readGzip(etag2)
 	if code304 != http.StatusNotModified {
 		t.Fatalf("v2 If-None-Match: code=%d, want 304", code304)
+	}
+}
+
+func TestUIRoutesPostAuthorizationAndMaxBody(t *testing.T) {
+	reviews := &fakeReviews{}
+	var getOnlyHits, postOnlyHits atomic.Int32
+	server, err := New(Options{
+		Name:         "ui-routes",
+		ClientCAFile: kcp().CAFile,
+		VirtualWorkspaces: []rootapiserver.NamedVirtualWorkspace{
+			Workspaces("things", http.NotFoundHandler(), WorkspacesOptions{
+				Group:    testGroup,
+				Reviewer: NewReviewer(reviews),
+				UI:       fstest.MapFS{"main.js": {Data: []byte("bundle")}},
+				UIHandlers: map[string]http.Handler{
+					"get-only": http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+						getOnlyHits.Add(1)
+						_, _ = w.Write([]byte("get-only-ok"))
+					}),
+				},
+				UIRoutes: map[string]UIRoute{
+					"post-only": {
+						Methods:      []string{http.MethodPost},
+						MaxBodyBytes: 32,
+						Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+							postOnlyHits.Add(1)
+							body, err := io.ReadAll(r.Body)
+							if err != nil {
+								var maxErr *http.MaxBytesError
+								if errors.As(err, &maxErr) {
+									http.Error(w, "too large", http.StatusRequestEntityTooLarge)
+									return
+								}
+								http.Error(w, err.Error(), http.StatusBadRequest)
+								return
+							}
+							w.WriteHeader(http.StatusCreated)
+							_, _ = w.Write(body)
+						}),
+					},
+					"default-limit": {
+						Methods: []string{http.MethodGet, http.MethodPost},
+						Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+							_, _ = io.Copy(io.Discard, r.Body)
+							w.WriteHeader(http.StatusOK)
+						}),
+					},
+					"clamped-limit": {
+						Methods:      []string{http.MethodPost},
+						MaxBodyBytes: 10 << 20, // clamped to MaxUIRouteBodyBytes (4 MiB)
+						Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+							_, _ = io.Copy(io.Discard, r.Body)
+							w.WriteHeader(http.StatusOK)
+						}),
+					},
+				},
+			}),
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := server.Handler()
+	ui := "/clusters/" + testCluster + "/apis/" + testGroup + "/v1alpha1/ui/"
+
+	call := func(method, path, token string, body io.Reader, contentLength int64) *httptest.ResponseRecorder {
+		t.Helper()
+		req := httptest.NewRequest(method, path, body)
+		if contentLength >= -1 {
+			req.ContentLength = contentLength
+		}
+		if token != "" {
+			req.Header.Set("Authorization", "Bearer "+token)
+		}
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		return rec
+	}
+
+	// POST to registered POST route succeeds and checks create SAR on ui/<name>.
+	reviews.asked = nil
+	rec := call(http.MethodPost, ui+"post-only", "alice", strings.NewReader(`{"a":1}`), 7)
+	if rec.Code != http.StatusCreated || rec.Body.String() != `{"a":1}` {
+		t.Fatalf("POST post-only: %d %q", rec.Code, rec.Body.String())
+	}
+	reviews.mu.Lock()
+	if len(reviews.asked) != 1 || reviews.asked[0].Resource != UIResource || reviews.asked[0].Name != "post-only" || reviews.asked[0].Verb != "create" {
+		t.Fatalf("POST SAR attributes = %+v, want create on ui/post-only", reviews.asked)
+	}
+	reviews.mu.Unlock()
+
+	// POST over MaxBodyBytes fails with 413 for both known ContentLength and chunked body.
+	beforePost := postOnlyHits.Load()
+	big := bytes.Repeat([]byte("z"), 33)
+	if rec := call(http.MethodPost, ui+"post-only", "alice", bytes.NewReader(big), int64(len(big))); rec.Code != http.StatusRequestEntityTooLarge {
+		t.Fatalf("POST over limit (known len): %d, want 413", rec.Code)
+	}
+	if postOnlyHits.Load() != beforePost {
+		t.Fatal("oversized known-length POST should not invoke handler")
+	}
+	if rec := call(http.MethodPost, ui+"post-only", "alice", io.NopCloser(bytes.NewReader(big)), -1); rec.Code != http.StatusRequestEntityTooLarge {
+		t.Fatalf("POST over limit (chunked): %d, want 413", rec.Code)
+	}
+
+	// GET on POST-only route returns 405 with Allow: POST; handler not invoked.
+	beforePost = postOnlyHits.Load()
+	if rec := call(http.MethodGet, ui+"post-only", "alice", nil, 0); rec.Code != http.StatusMethodNotAllowed || rec.Header().Get("Allow") != "POST" {
+		t.Fatalf("GET post-only: %d Allow=%q, want 405 Allow=POST", rec.Code, rec.Header().Get("Allow"))
+	}
+	if postOnlyHits.Load() != beforePost {
+		t.Fatal("GET on POST-only route invoked handler")
+	}
+
+	// POST on GET-only handler returns 405 with Allow: GET, HEAD for authorized caller, 403 for unauthorized caller.
+	beforeGet := getOnlyHits.Load()
+	if rec := call(http.MethodPost, ui+"get-only", "alice", strings.NewReader("x"), 1); rec.Code != http.StatusMethodNotAllowed || rec.Header().Get("Allow") != "GET, HEAD" {
+		t.Fatalf("POST get-only as alice: %d Allow=%q, want 405 Allow=GET, HEAD", rec.Code, rec.Header().Get("Allow"))
+	}
+	if getOnlyHits.Load() != beforeGet {
+		t.Fatal("POST on GET-only handler invoked handler")
+	}
+	if rec := call(http.MethodPost, ui+"get-only", "bob", strings.NewReader("x"), 1); rec.Code != http.StatusForbidden {
+		t.Fatalf("POST get-only as bob: %d, want 403", rec.Code)
+	}
+
+	// Static files, unknown routes, unsupported HTTP methods, subresources, and unauthorized callers are denied.
+	for _, tc := range []struct {
+		method, path, token string
+		want                int
+	}{
+		{http.MethodPost, ui + "main.js", "alice", http.StatusForbidden},
+		{http.MethodPost, ui + "unknown", "alice", http.StatusForbidden},
+		{http.MethodPost, ui + "post-only", "bob", http.StatusForbidden},
+		{http.MethodPost, ui + "post-only", "", http.StatusUnauthorized},
+		{http.MethodPut, ui + "post-only", "alice", http.StatusForbidden},
+		{http.MethodDelete, ui + "post-only", "alice", http.StatusForbidden},
+		{http.MethodPatch, ui + "post-only", "alice", http.StatusForbidden},
+		{http.MethodPost, ui + "post-only/extra", "alice", http.StatusForbidden},
+	} {
+		if rec := call(tc.method, tc.path, tc.token, nil, 0); rec.Code != tc.want {
+			t.Errorf("%s %s as %q: %d, want %d", tc.method, tc.path, tc.token, rec.Code, tc.want)
+		}
+	}
+
+	// Default 1 MiB ceiling and 4 MiB clamp.
+	over1MiB := bytes.Repeat([]byte("a"), int(DefaultUIRouteMaxBodyBytes)+1)
+	if rec := call(http.MethodPost, ui+"default-limit", "alice", bytes.NewReader(over1MiB), int64(len(over1MiB))); rec.Code != http.StatusRequestEntityTooLarge {
+		t.Fatalf("POST default-limit 1MiB+1: %d, want 413", rec.Code)
+	}
+	over4MiB := bytes.Repeat([]byte("a"), int(MaxUIRouteBodyBytes)+1)
+	if rec := call(http.MethodPost, ui+"clamped-limit", "alice", bytes.NewReader(over4MiB), int64(len(over4MiB))); rec.Code != http.StatusRequestEntityTooLarge {
+		t.Fatalf("POST clamped-limit 4MiB+1: %d, want 413", rec.Code)
+	}
+}
+
+// TestUIRoutesRateLimitClassesAndPublicStaticBlock verifies that:
+//  1. UIRoute RateLimitClass enforces strict (5) < default (30) < webhook (100),
+//     and direct bearer callers cannot spoof X-Railgrid-Client-IP to bypass
+//     limits while kcp-vouched mTLS requests isolate buckets by X-Railgrid-Client-IP.
+//  2. Requests carrying X-Railgrid-Public-Route: true never fall back to static
+//     UI.Files (even extensionless static files).
+func TestUIRoutesRateLimitClassesAndPublicStaticBlock(t *testing.T) {
+	reviews := &fakeReviews{}
+	okHandler := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	})
+	server, err := New(Options{
+		Name:         "ui-ratelimit",
+		ClientCAFile: kcp().CAFile,
+		VirtualWorkspaces: []rootapiserver.NamedVirtualWorkspace{
+			Workspaces("things", http.NotFoundHandler(), WorkspacesOptions{
+				Group:    testGroup,
+				Reviewer: NewReviewer(reviews),
+				UI: fstest.MapFS{
+					"main.js":     {Data: []byte("bundle")},
+					"main.js.map": {Data: []byte("sourcemap")},
+					"LICENSE":     {Data: []byte("apache-2")},
+				},
+				UIRoutes: map[string]UIRoute{
+					"strict-ep":  {Handler: okHandler, Methods: []string{http.MethodGet}, RateLimitClass: RateLimitClassStrict},
+					"default-ep": {Handler: okHandler, Methods: []string{http.MethodGet}, RateLimitClass: RateLimitClassDefault},
+					"webhook-ep": {Handler: okHandler, Methods: []string{http.MethodPost}, RateLimitClass: RateLimitClassWebhook},
+				},
+			}),
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := server.Handler()
+	ui := "/clusters/" + testCluster + "/apis/" + testGroup + "/v1alpha1/ui/"
+
+	// 1. X-Railgrid-Public-Route: true refuses static files (including extensionless LICENSE) with 404.
+	for _, staticFile := range []string{"main.js", "main.js.map", "LICENSE"} {
+		req := httptest.NewRequest(http.MethodGet, ui+staticFile, nil)
+		req.Header.Set("Authorization", "Bearer alice")
+		req.Header.Set(PublicRouteHeader, "true")
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code != http.StatusNotFound {
+			t.Errorf("GET %s with %s=true: %d, want 404", staticFile, PublicRouteHeader, rec.Code)
+		}
+	}
+	// Without PublicRouteHeader, static files remain accessible as usual.
+	normalReq := httptest.NewRequest(http.MethodGet, ui+"main.js", nil)
+	normalReq.Header.Set("Authorization", "Bearer alice")
+	normalRec := httptest.NewRecorder()
+	h.ServeHTTP(normalRec, normalReq)
+	if normalRec.Code != http.StatusOK || normalRec.Body.String() != "bundle" {
+		t.Fatalf("GET main.js without PublicRouteHeader: %d %q", normalRec.Code, normalRec.Body.String())
+	}
+
+	// 2. Per-route RateLimitClass budgets satisfy strict < default < webhook
+	// (both in configured profile parameters and observed live throttling).
+	strictInt, strictBurst := rateLimitProfile(RateLimitClassStrict)
+	defaultInt, defaultBurst := rateLimitProfile(RateLimitClassDefault)
+	webhookInt, webhookBurst := rateLimitProfile(RateLimitClassWebhook)
+	if strictBurst >= defaultBurst || defaultBurst >= webhookBurst ||
+		strictInt <= defaultInt || defaultInt <= webhookInt {
+		t.Fatalf("unexpected rateLimitProfile ordering: strict=(%v,%d) default=(%v,%d) webhook=(%v,%d)",
+			strictInt, strictBurst, defaultInt, defaultBurst, webhookInt, webhookBurst)
+	}
+
+	countUntil429 := func(method, route string, maxAttempts int) int {
+		t.Helper()
+		allowed := 0
+		for i := 0; i < maxAttempts; i++ {
+			req := httptest.NewRequest(method, ui+route, nil)
+			req.RemoteAddr = "198.51.100.10:12345"
+			req.Header.Set("Authorization", "Bearer alice")
+			// Attempt to spoof a different client IP on each direct bearer request;
+			// must be ignored because the connection is not kcp-vouched mTLS.
+			req.Header.Set(ClientIPHeader, "203.0.113."+string(rune('1'+i%9)))
+			rec := httptest.NewRecorder()
+			h.ServeHTTP(rec, req)
+			if rec.Code == http.StatusOK {
+				allowed++
+				continue
+			}
+			if rec.Code != http.StatusTooManyRequests || rec.Header().Get("Retry-After") != "1" ||
+				rec.Header().Get("Cache-Control") != "no-store" || rec.Header().Get("X-Robots-Tag") != "noindex, nofollow" {
+				t.Fatalf("%s %s attempt %d: code=%d headers=%v, want 429", method, route, i+1, rec.Code, rec.Header())
+			}
+			return allowed
+		}
+		t.Fatalf("%s %s did not hit 429 within %d attempts", method, route, maxAttempts)
+		return allowed
+	}
+
+	strictCount := countUntil429(http.MethodGet, "strict-ep", 20)
+	defaultCount := countUntil429(http.MethodGet, "default-ep", 60)
+	webhookCount := countUntil429(http.MethodPost, "webhook-ep", 200)
+	if strictCount < strictBurst || defaultCount < defaultBurst || webhookCount < webhookBurst {
+		t.Fatalf("burst counts below floor: (strict=%d, default=%d, webhook=%d), floors=(%d, %d, %d)",
+			strictCount, defaultCount, webhookCount, strictBurst, defaultBurst, webhookBurst)
+	}
+	if strictCount >= defaultCount || defaultCount >= webhookCount {
+		t.Fatalf("expected strict (%d) < default (%d) < webhook (%d)", strictCount, defaultCount, webhookCount)
+	}
+
+	// 3. kcp-vouched mTLS requests isolate buckets by X-Railgrid-Client-IP.
+	saw429 := false
+	for i := 0; i < strictBurst+5; i++ {
+		req := httptest.NewRequest(http.MethodGet, ui+"strict-ep", nil)
+		req.RemoteAddr = "10.0.0.1:4444"
+		kcp().Vouch(req)
+		req.Header.Set("X-Remote-User", "alice")
+		req.Header.Set(ClientIPHeader, "203.0.113.55")
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code == http.StatusTooManyRequests {
+			saw429 = true
+			break
+		}
+		if rec.Code != http.StatusOK {
+			t.Fatalf("kcp IP1 attempt %d: code=%d, want 200 or 429", i+1, rec.Code)
+		}
+	}
+	if !saw429 {
+		t.Fatal("expected kcp IP1 to hit 429 on strict route")
+	}
+	// A distinct end-user IP over kcp mTLS gets its own fresh bucket.
+	reqOtherIP := httptest.NewRequest(http.MethodGet, ui+"strict-ep", nil)
+	reqOtherIP.RemoteAddr = "10.0.0.1:4444"
+	kcp().Vouch(reqOtherIP)
+	reqOtherIP.Header.Set("X-Remote-User", "alice")
+	reqOtherIP.Header.Set(ClientIPHeader, "203.0.113.56")
+	recOtherIP := httptest.NewRecorder()
+	h.ServeHTTP(recOtherIP, reqOtherIP)
+	if recOtherIP.Code != http.StatusOK {
+		t.Fatalf("kcp IP2 fresh bucket: code=%d, want 200", recOtherIP.Code)
 	}
 }

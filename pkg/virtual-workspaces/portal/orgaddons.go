@@ -129,6 +129,15 @@ func NewOrganizationAddons(files OrganizationAddonUI, key func(ctx context.Conte
 	}
 }
 
+// resolver returns the underlying OrganizationAddonUI lookup for non-script
+// public handler routing under PublicHandlersPrefix.
+func (o *OrganizationAddons) resolver() OrganizationAddonUI {
+	if o == nil {
+		return nil
+	}
+	return o.files
+}
+
 // Bundle reads the add-on's main.js as it is now: nil for an add-on without
 // a micro-frontend.
 func (o *OrganizationAddons) Bundle(ctx context.Context, org, name string) (*AddonBundle, error) {

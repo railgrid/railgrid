@@ -17,7 +17,9 @@ limitations under the License.
 package addon
 
 import (
+	"bytes"
 	"context"
+	"errors"
 	"io"
 	"io/fs"
 	"net/http"
@@ -25,6 +27,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"testing/fstest"
 
@@ -171,6 +174,43 @@ func TestTheUIIsValidated(t *testing.T) {
 		"handler needing escaping": widgetsAddon(&UI{Files: bundle, Handlers: map[string]UIHandler{"public share": func(http.ResponseWriter, *http.Request, PublicCall) {}}}),
 		"handler too long":         widgetsAddon(&UI{Files: bundle, Handlers: map[string]UIHandler{strings.Repeat("a", 254): func(http.ResponseWriter, *http.Request, PublicCall) {}}}),
 		"nil handler":              widgetsAddon(&UI{Files: bundle, Handlers: map[string]UIHandler{"public-share": nil}}),
+		"public route shadowing main": widgetsAddon(&UI{Files: bundle, PublicRoutes: map[string]PublicRoute{
+			UIScript: {Handler: func(http.ResponseWriter, *http.Request, PublicCall) {}},
+		}}),
+		"public route shadowing MAIN.JS": widgetsAddon(&UI{Files: bundle, PublicRoutes: map[string]PublicRoute{
+			"MAIN.JS": {Handler: func(http.ResponseWriter, *http.Request, PublicCall) {}},
+		}}),
+		"public route with slash": widgetsAddon(&UI{Files: bundle, PublicRoutes: map[string]PublicRoute{
+			"a/b": {Handler: func(http.ResponseWriter, *http.Request, PublicCall) {}},
+		}}),
+		"public route dotdot": widgetsAddon(&UI{Files: bundle, PublicRoutes: map[string]PublicRoute{
+			"..": {Handler: func(http.ResponseWriter, *http.Request, PublicCall) {}},
+		}}),
+		"public route colliding with handler": widgetsAddon(&UI{
+			Files:    bundle,
+			Handlers: map[string]UIHandler{"share": func(http.ResponseWriter, *http.Request, PublicCall) {}},
+			PublicRoutes: map[string]PublicRoute{
+				"share": {Handler: func(http.ResponseWriter, *http.Request, PublicCall) {}},
+			},
+		}),
+		"public route nil handler": widgetsAddon(&UI{Files: bundle, PublicRoutes: map[string]PublicRoute{
+			"submit": {Methods: []string{http.MethodPost}},
+		}}),
+		"public route invalid method PUT": widgetsAddon(&UI{Files: bundle, PublicRoutes: map[string]PublicRoute{
+			"submit": {Handler: func(http.ResponseWriter, *http.Request, PublicCall) {}, Methods: []string{http.MethodPut}},
+		}}),
+		"public route lowercase method": widgetsAddon(&UI{Files: bundle, PublicRoutes: map[string]PublicRoute{
+			"submit": {Handler: func(http.ResponseWriter, *http.Request, PublicCall) {}, Methods: []string{"post"}},
+		}}),
+		"public route negative max body": widgetsAddon(&UI{Files: bundle, PublicRoutes: map[string]PublicRoute{
+			"submit": {Handler: func(http.ResponseWriter, *http.Request, PublicCall) {}, Methods: []string{http.MethodPost}, MaxBodyBytes: -1},
+		}}),
+		"public route max body over 4MiB": widgetsAddon(&UI{Files: bundle, PublicRoutes: map[string]PublicRoute{
+			"submit": {Handler: func(http.ResponseWriter, *http.Request, PublicCall) {}, Methods: []string{http.MethodPost}, MaxBodyBytes: MaxPublicRouteBodyBytes + 1},
+		}}),
+		"public route invalid rate limit class": widgetsAddon(&UI{Files: bundle, PublicRoutes: map[string]PublicRoute{
+			"submit": {Handler: func(http.ResponseWriter, *http.Request, PublicCall) {}, Methods: []string{http.MethodPost}, RateLimitClass: "unlimited"},
+		}}),
 		"spec.ui written by hand": func() Addon {
 			a := widgetsAddon(&UI{Files: bundle})
 			a.Spec.UI = &extensionsv1alpha1.AddonUI{Group: "example.dev", Version: "v1"}
@@ -345,5 +385,205 @@ func TestUIHandlersAreServed(t *testing.T) {
 	failClosedServer.Handler().ServeHTTP(failClosedRec, failClosedReq)
 	if failClosedRec.Code != http.StatusNotFound {
 		t.Fatalf("public-share (empty ownCluster): %d %q, want 404", failClosedRec.Code, failClosedRec.Body.String())
+	}
+}
+
+func TestUIPublicRoutesAreValidatedAndServed(t *testing.T) {
+	var legacyHits, defaultGetHits, submitHits, webhookHits atomic.Int32
+	a := widgetsAddon(&UI{
+		Files: bundle,
+		Handlers: map[string]UIHandler{
+			"legacy-share": func(w http.ResponseWriter, _ *http.Request, _ PublicCall) {
+				legacyHits.Add(1)
+				_, _ = w.Write([]byte("legacy-ok"))
+			},
+		},
+		PublicRoutes: map[string]PublicRoute{
+			"read-default": {
+				Handler: func(w http.ResponseWriter, _ *http.Request, _ PublicCall) {
+					defaultGetHits.Add(1)
+					_, _ = w.Write([]byte("read-ok"))
+				},
+				RateLimitClass: PublicRateLimitDefault,
+			},
+			"submit": {
+				Methods:        []string{http.MethodGet, http.MethodPost},
+				MaxBodyBytes:   64,
+				RateLimitClass: PublicRateLimitStrict,
+				Handler: func(w http.ResponseWriter, r *http.Request, call PublicCall) {
+					submitHits.Add(1)
+					if call.WorkspaceFor == nil {
+						http.Error(w, "missing WorkspaceFor", http.StatusInternalServerError)
+						return
+					}
+					if r.Method == http.MethodGet {
+						_, _ = w.Write([]byte("form"))
+						return
+					}
+					body, err := io.ReadAll(r.Body)
+					if err != nil {
+						var maxErr *http.MaxBytesError
+						if errors.As(err, &maxErr) {
+							http.Error(w, "payload too large", http.StatusRequestEntityTooLarge)
+							return
+						}
+						http.Error(w, err.Error(), http.StatusBadRequest)
+						return
+					}
+					w.Header().Set("Content-Type", "application/json")
+					w.WriteHeader(http.StatusCreated)
+					_, _ = w.Write(body)
+				},
+			},
+			"webhook": {
+				Methods:        []string{http.MethodPost},
+				RateLimitClass: PublicRateLimitWebhook,
+				Handler: func(w http.ResponseWriter, r *http.Request, _ PublicCall) {
+					webhookHits.Add(1)
+					if _, err := io.ReadAll(r.Body); err != nil {
+						var maxErr *http.MaxBytesError
+						if errors.As(err, &maxErr) {
+							http.Error(w, "too big", http.StatusRequestEntityTooLarge)
+							return
+						}
+						http.Error(w, err.Error(), http.StatusBadRequest)
+						return
+					}
+					w.Header().Set("Content-Type", "application/json")
+					_, _ = w.Write([]byte(`{"accepted":true}`))
+				},
+			},
+			"max-cap": {
+				Methods:      []string{http.MethodPost},
+				MaxBodyBytes: MaxPublicRouteBodyBytes,
+				Handler:      func(w http.ResponseWriter, _ *http.Request, _ PublicCall) { w.WriteHeader(http.StatusNoContent) },
+			},
+		},
+	})
+	if err := a.validate(); err != nil {
+		t.Fatalf("validate valid PublicRoutes: %v", err)
+	}
+
+	// hasDynamicRoutes is true even when only PublicRoutes is populated.
+	onlyPublic := &UI{
+		Files: bundle,
+		PublicRoutes: map[string]PublicRoute{
+			"hook": {Handler: func(http.ResponseWriter, *http.Request, PublicCall) {}, Methods: []string{http.MethodPost}},
+		},
+	}
+	if !onlyPublic.hasDynamicRoutes() {
+		t.Fatal("hasDynamicRoutes() = false with PublicRoutes configured, want true")
+	}
+
+	certs, err := vwtest.Generate(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	reviewer := virtualworkspace.NewReviewer(uiReviews{})
+	server, err := virtualworkspace.New(virtualworkspace.Options{
+		Name:         a.Name,
+		ClientCAFile: certs.CAFile,
+		VirtualWorkspaces: []rootapiserver.NamedVirtualWorkspace{
+			virtualworkspace.Workspaces(a.Name, http.NotFoundHandler(), a.workspacesOptions(nil, reviewer, nil, "addon-own")),
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := server.Handler()
+
+	send := func(method, cluster, route string, body io.Reader, contentLength int64, user string) *httptest.ResponseRecorder {
+		t.Helper()
+		req := httptest.NewRequest(method, "/clusters/"+cluster+"/apis/example.dev/v1/ui/"+route, body)
+		if contentLength >= -1 {
+			req.ContentLength = contentLength
+		}
+		if user != "" {
+			req.Header.Set("Authorization", "Bearer "+user)
+		}
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		return rec
+	}
+
+	// Legacy GET/HEAD handler stays backward-compatible and rejects POST with 405.
+	if rec := send(http.MethodGet, "addon-own", "legacy-share", nil, 0, "alice"); rec.Code != http.StatusOK || rec.Body.String() != "legacy-ok" {
+		t.Fatalf("GET legacy-share: %d %q", rec.Code, rec.Body.String())
+	}
+	if rec := send(http.MethodHead, "addon-own", "legacy-share", nil, 0, "alice"); rec.Code != http.StatusOK {
+		t.Fatalf("HEAD legacy-share: %d", rec.Code)
+	}
+	beforeLegacy := legacyHits.Load()
+	if rec := send(http.MethodPost, "addon-own", "legacy-share", strings.NewReader(`{}`), 2, "alice"); rec.Code != http.StatusMethodNotAllowed || rec.Header().Get("Allow") != "GET, HEAD" {
+		t.Fatalf("POST legacy-share: %d Allow=%q, want 405 Allow=GET, HEAD", rec.Code, rec.Header().Get("Allow"))
+	}
+	if legacyHits.Load() != beforeLegacy {
+		t.Fatal("POST to GET-only legacy handler invoked handler")
+	}
+
+	// PublicRoute with empty Methods defaults to GET/HEAD and rejects POST with 405.
+	if rec := send(http.MethodGet, "addon-own", "read-default", nil, 0, "alice"); rec.Code != http.StatusOK || rec.Body.String() != "read-ok" {
+		t.Fatalf("GET read-default: %d %q", rec.Code, rec.Body.String())
+	}
+	beforeDefault := defaultGetHits.Load()
+	if rec := send(http.MethodPost, "addon-own", "read-default", strings.NewReader(`{}`), 2, "alice"); rec.Code != http.StatusMethodNotAllowed || rec.Header().Get("Allow") != "GET, HEAD" {
+		t.Fatalf("POST read-default: %d Allow=%q, want 405 Allow=GET, HEAD", rec.Code, rec.Header().Get("Allow"))
+	}
+	if defaultGetHits.Load() != beforeDefault {
+		t.Fatal("POST to GET/HEAD default PublicRoute invoked handler")
+	}
+
+	// GET + POST PublicRoute enforces MaxBodyBytes on both Content-Length and chunked bodies.
+	if rec := send(http.MethodGet, "addon-own", "submit", nil, 0, "alice"); rec.Code != http.StatusOK || rec.Body.String() != "form" {
+		t.Fatalf("GET submit: %d %q", rec.Code, rec.Body.String())
+	}
+	if rec := send(http.MethodPost, "addon-own", "submit", strings.NewReader(`{"ok":true}`), 11, "alice"); rec.Code != http.StatusCreated || rec.Body.String() != `{"ok":true}` {
+		t.Fatalf("POST submit valid: %d %q", rec.Code, rec.Body.String())
+	}
+	beforeSubmit := submitHits.Load()
+	oversized := bytes.Repeat([]byte("a"), 65)
+	if rec := send(http.MethodPost, "addon-own", "submit", bytes.NewReader(oversized), int64(len(oversized)), "alice"); rec.Code != http.StatusRequestEntityTooLarge {
+		t.Fatalf("POST submit oversized (known ContentLength): %d, want 413", rec.Code)
+	}
+	if submitHits.Load() != beforeSubmit {
+		t.Fatal("oversized Content-Length POST invoked handler")
+	}
+	// Chunked body (ContentLength = -1) still hits http.MaxBytesReader -> 413.
+	if rec := send(http.MethodPost, "addon-own", "submit", io.NopCloser(bytes.NewReader(oversized)), -1, "alice"); rec.Code != http.StatusRequestEntityTooLarge {
+		t.Fatalf("POST submit oversized (chunked): %d, want 413", rec.Code)
+	}
+
+	// POST-only PublicRoute rejects GET with 405 and defaults MaxBodyBytes to 1 MiB.
+	beforeWebhook := webhookHits.Load()
+	if rec := send(http.MethodGet, "addon-own", "webhook", nil, 0, "alice"); rec.Code != http.StatusMethodNotAllowed || rec.Header().Get("Allow") != "POST" {
+		t.Fatalf("GET webhook: %d Allow=%q, want 405 Allow=POST", rec.Code, rec.Header().Get("Allow"))
+	}
+	if webhookHits.Load() != beforeWebhook {
+		t.Fatal("GET to POST-only route invoked handler")
+	}
+	oneMiB := bytes.Repeat([]byte("b"), int(DefaultPublicRouteMaxBodyBytes))
+	if rec := send(http.MethodPost, "addon-own", "webhook", bytes.NewReader(oneMiB), int64(len(oneMiB)), "alice"); rec.Code != http.StatusOK {
+		t.Fatalf("POST webhook 1MiB: %d, want 200", rec.Code)
+	}
+	overOneMiB := bytes.Repeat([]byte("b"), int(DefaultPublicRouteMaxBodyBytes)+1)
+	if rec := send(http.MethodPost, "addon-own", "webhook", bytes.NewReader(overOneMiB), int64(len(overOneMiB)), "alice"); rec.Code != http.StatusRequestEntityTooLarge {
+		t.Fatalf("POST webhook 1MiB+1: %d, want 413", rec.Code)
+	}
+
+	// Static files reject POST at authorization (403); tenant cluster fails closed (404); unauthorized caller gets 403.
+	if rec := send(http.MethodPost, "addon-own", UIScript, strings.NewReader(`{}`), 2, "alice"); rec.Code != http.StatusForbidden {
+		t.Fatalf("POST main.js: %d, want 403", rec.Code)
+	}
+	if rec := send(http.MethodPost, "team1", "submit", strings.NewReader(`{}`), 2, "alice"); rec.Code != http.StatusNotFound {
+		t.Fatalf("POST submit on tenant cluster: %d, want 404", rec.Code)
+	}
+	if rec := send(http.MethodPost, "addon-own", "submit", strings.NewReader(`{}`), 2, "bob"); rec.Code != http.StatusForbidden {
+		t.Fatalf("POST submit as bob: %d, want 403", rec.Code)
+	}
+
+	// Strict RateLimitClass (burst 5) rejects the 6th request with 429 + Retry-After + no-store.
+	if rec := send(http.MethodGet, "addon-own", "submit", nil, 0, "alice"); rec.Code != http.StatusTooManyRequests ||
+		rec.Header().Get("Retry-After") != "1" || rec.Header().Get("Cache-Control") != "no-store" || rec.Header().Get("X-Robots-Tag") != "noindex, nofollow" {
+		t.Fatalf("6th request to strict route: code=%d headers=%v, want 429 with Retry-After/no-store/noindex", rec.Code, rec.Header())
 	}
 }
