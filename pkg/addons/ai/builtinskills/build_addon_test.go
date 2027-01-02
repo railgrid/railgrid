@@ -44,7 +44,7 @@ func TestBuildAddonSkillAndUIGuideAreEmbedded(t *testing.T) {
 			t.Fatalf("build-addon SKILL.md should not mention obsolete %s", stale)
 		}
 	}
-	for _, want := range []string{"ui-guide.md", "portal/src/agentkit", "request-development-addon", "addon.SVGLogo", "Tabs.vue"} {
+	for _, want := range []string{"ui-guide.md", "portal/src/agentkit", "request-development-addon", "addon.SVGLogo", "Tabs.vue", "permissionClaims"} {
 		if !strings.Contains(entry.Content, want) {
 			t.Errorf("expected %q in system:build-addon SKILL.md", want)
 		}
@@ -62,6 +62,7 @@ func TestBuildAddonSkillAndUIGuideAreEmbedded(t *testing.T) {
 		".k-btn--ghost",
 		"@portal/agentkit/agentClient",
 		"@portal/portalkit/Tabs.vue",
+		"@portal/portalkit/FirstRunGuide.vue",
 		"addon.SVGLogo",
 		"Spec.Logo",
 	} {

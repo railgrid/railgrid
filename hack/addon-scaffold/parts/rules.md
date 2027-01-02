@@ -6,10 +6,11 @@
    requeue. `RequeueAfter` only paces polling of an external system that
    cannot be watched, or backs off a failed call.
 2. **State lives in `status`.** Every durable fact (progress, external IDs,
-   last error) is a field on the object. Never process memory, local files or
-   a ConfigMap of the add-on's own. Reconcile idempotently: compare first,
-   write `status` only on change, set `observedGeneration` and a `Ready`
-   condition.
+   last error, and observed state of referenced objects from other add-ons)
+   is a field in `status`, never snapshotted into `spec` on write and never
+   kept in process memory, local files or a ConfigMap of the add-on's own.
+   Reconcile idempotently: compare first, write `status` only on change, set
+   `observedGeneration` and a `Ready` condition.
 3. **The add-on acts as itself in bound workspaces.** It never holds a
    caller's credential. It can reach its own kinds there and what it claims,
    nothing else. Anything more (e.g. `Secrets` with a label, another add-on's
